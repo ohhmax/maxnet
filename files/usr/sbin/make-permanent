@@ -3,6 +3,12 @@ echo "========================================="
 echo "  MaxNet Permanent NAND Setup   "
 echo "========================================="
 
+. /lib/functions.sh
+if [ -z "$(find_mtd_index 0:APPSBLENV 2>/dev/null)" ]; then
+	echo "[!] Unsupported board: 0:APPSBLENV not found (Qualcomm IPQ boards only)."
+	exit 1
+fi
+
 if [ ! -f /tmp/initramfs.itb ]; then
 	echo "[!] /tmp/initramfs.itb not found in RAM."
 	echo "    Copy it from your Linux PC:"

@@ -608,7 +608,7 @@
             <div class="spec-tile">
               <div class="spec-head">MediaTek Filogic MT7986A Series</div>
               <div class="spec-models">JIDU6801 &bull; JIDU6401 &bull; JIDU6101 &bull; JIDU6J01 &bull; JIDU6601 &bull; JIDU6701</div>
-              <div class="spec-desc">Quad-core ARM Cortex-A53 @ 2.0 GHz, 512MB DDR3/DDR4 RAM, 1x 1Gbps WAN + 3x/4x 1Gbps LAN (MT7531 switch), USB 2.0 HighSpeed (480 Mbps), MediaTek WED/PPE hardware offload, 256MB SPI-NAND dual UBI.</div>
+              <div class="spec-desc">Quad-core ARM Cortex-A53 @ 2.0 GHz, 512MB DDR3/DDR4 RAM, 1x 1Gbps WAN + 4x 1Gbps LAN (MT7531 switch @ 2.5G CPU link), USB 2.0 HighSpeed (480 Mbps), MediaTek WED/PPE hardware offload, 256MB SPI-NAND dual UBI.</div>
             </div>
             <div class="spec-tile">
               <div class="spec-head">Future Multi-Vendor Platform Support</div>
@@ -643,7 +643,7 @@
             <div class="qa-entry">
               <div class="qa-q">Q: What Ethernet ports and speeds are supported?</div>
               <div class="qa-a">
-                All supported router models feature <strong>1 Gbps Gigabit Ethernet</strong> on both the WAN port and LAN ports. On Qualcomm models, Ethernet is powered by the Qualcomm QCA8075 Gigabit switch PHY (1 WAN + 4 LAN). On MediaTek models, Ethernet is powered by the MediaTek MT7531 switch (1 WAN + 3 LAN or 4 LAN). Hardware flow offloading ensures wire-speed 1 Gbps NAT without packet drops.
+                All supported router models feature <strong>1 Gbps Gigabit Ethernet</strong> on both the WAN port and LAN ports. On Qualcomm models, Ethernet is powered by the Qualcomm QCA8075 Gigabit switch PHY (1 WAN + 4 LAN). On MediaTek models, Ethernet is powered by the MediaTek MT7531 switch (1 WAN + 4 LAN over a 2.5 Gbps SoC conduit). Hardware flow offloading ensures wire-speed 1 Gbps NAT without packet drops.
               </div>
             </div>
 
@@ -657,7 +657,7 @@
             <div class="qa-entry">
               <div class="qa-q">Q: Can I test Maxnet without risking a brick?</div>
               <div class="qa-a">
-                <strong>Yes, 100% risk-free.</strong> Qualcomm models support safe RAM booting via U-Boot TFTP. You download the initramfs boot image to your PC, send it to the router over Ethernet, and boot Maxnet purely into RAM. If you power off or reboot, the router returns to its exact original stock state untouched. Only when you are completely satisfied do you run the permanent installation command.
+                <strong>Yes, 100% risk-free.</strong> Both Qualcomm IPQ95xx and MediaTek Filogic MT7986A models support safe RAM booting via U-Boot TFTP. You download the initramfs boot image to your PC, send it to the router over Ethernet, and boot Maxnet purely into RAM. If you power off or reboot, the router returns to its exact original stock state untouched. Only when you are completely satisfied do you run the permanent installation command.
               </div>
             </div>
 
@@ -822,6 +822,6 @@
     </div>
   </dialog>
 
-  <script src="./assets/js/app.js?v=20261124-02"></script>
+  <script src="./assets/js/app.js?v=20261130-01"></script>
 </body>
 </html>

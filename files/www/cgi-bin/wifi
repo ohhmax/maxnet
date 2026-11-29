@@ -234,6 +234,34 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
         [ -n "$CH_5G" ] && uci set wireless.radio1.channel="$CH_5G" 2>/dev/null || true
         [ -n "$HT_5G" ] && uci set wireless.radio1.htmode="$HT_5G" 2>/dev/null || true
         [ -n "$HIDDEN_5G" ] && uci set wireless.default_radio1.hidden="$HIDDEN_5G" 2>/dev/null || true
+
+        # Ensure regulatory domain & channel/bandwidth combination can actually start 5 GHz AP
+        CUR_CC1=$(uci -q get wireless.radio1.country)
+        CUR_CH1=$(uci -q get wireless.radio1.channel)
+        CUR_HT1=$(uci -q get wireless.radio1.htmode)
+        if grep -qiE 'mediatek|filogic' /proc/device-tree/compatible 2>/dev/null; then
+            CUR_CC0=$(uci -q get wireless.radio0.country)
+            if [ -z "$CUR_CC0" ] || [ "$CUR_CC0" = "00" ]; then
+                uci set wireless.radio0.country="US" 2>/dev/null || true
+            fi
+            if [ -z "$CUR_CC1" ] || [ "$CUR_CC1" = "00" ]; then
+                uci set wireless.radio1.country="US" 2>/dev/null || true
+                CUR_CC1="US"
+            fi
+        fi
+        case "$CUR_HT1" in
+            HE160|VHT160)
+                # 160 MHz requires DFS region support (IN/00 lack DFS domain) and cannot fit inside UNII-3 (149-165)
+                if [ -z "$CUR_CC1" ] || [ "$CUR_CC1" = "00" ] || [ "$CUR_CC1" = "IN" ]; then
+                    uci set wireless.radio1.country="US" 2>/dev/null || true
+                fi
+                case "$CUR_CH1" in
+                    149|153|157|161|165)
+                        uci set wireless.radio1.htmode="HE80" 2>/dev/null || true
+                        ;;
+                esac
+                ;;
+        esac
     fi
 
     uci commit wireless 2>/dev/null || true
@@ -246,8 +274,13 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
 fi
 
 # 2. READ CURRENT CONFIGURATION & CLIENT STATUS (GET)
-R0_DIS=$(uci get wireless.radio0.disabled 2>/dev/null || echo "1")
-IF0_DIS=$(uci get wireless.default_radio0.disabled 2>/dev/null || echo "$R0_DIS")
+if uci -q get wireless.radio0 >/dev/null 2>&1; then
+    R0_DIS=$(uci -q get wireless.radio0.disabled || echo "0")
+    IF0_DIS=$(uci -q get wireless.default_radio0.disabled || echo "0")
+else
+    R0_DIS="1"
+    IF0_DIS="1"
+fi
 EN_2G=1
 [ "$R0_DIS" = "1" ] || [ "$IF0_DIS" = "1" ] && EN_2G=0
 
@@ -258,8 +291,13 @@ CH_2G=$(uci get wireless.radio0.channel 2>/dev/null || echo "1")
 HT_2G=$(uci get wireless.radio0.htmode 2>/dev/null || echo "HE20")
 HIDDEN_2G=$(uci get wireless.default_radio0.hidden 2>/dev/null || echo "0")
 
-R1_DIS=$(uci get wireless.radio1.disabled 2>/dev/null || echo "1")
-IF1_DIS=$(uci get wireless.default_radio1.disabled 2>/dev/null || echo "$R1_DIS")
+if uci -q get wireless.radio1 >/dev/null 2>&1; then
+    R1_DIS=$(uci -q get wireless.radio1.disabled || echo "0")
+    IF1_DIS=$(uci -q get wireless.default_radio1.disabled || echo "0")
+else
+    R1_DIS="1"
+    IF1_DIS="1"
+fi
 EN_5G=1
 [ "$R1_DIS" = "1" ] || [ "$IF1_DIS" = "1" ] && EN_5G=0
 

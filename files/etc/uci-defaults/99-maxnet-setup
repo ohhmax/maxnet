@@ -38,10 +38,17 @@ if [ ! -s /etc/config/wireless ]; then
 fi
 
 # Set Default High-Performance Wi-Fi SSIDs & Balanced Tx-Power ONLY if unconfigured or default OpenWrt
+IS_MTK_FILOGIC=0
+grep -qiE 'mediatek|filogic' /proc/device-tree/compatible /tmp/sysinfo/board_name 2>/dev/null && IS_MTK_FILOGIC=1
 for radio in $(uci -q show wireless | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
 	band=$(uci -q get "wireless.${radio}.band")
 	iface="default_${radio}"
 	cur_ssid=$(uci -q get "wireless.${iface}.ssid")
+	cur_cc=$(uci -q get "wireless.${radio}.country")
+	if [ "$IS_MTK_FILOGIC" -eq 1 ] && { [ -z "$cur_cc" ] || [ "$cur_cc" = "00" ]; }; then
+		# World domain '00' marks UNII-3 as no-IR and blocks HE160 on MT7986; US unlocks UNII-1/3 + DFS-FCC
+		uci set "wireless.${radio}.country=US" 2>/dev/null || true
+	fi
 	if [ -z "$cur_ssid" ] || [ "$cur_ssid" = "OpenWrt" ]; then
 		if [ "$band" = "5g" ]; then
 			uci set "wireless.${iface}.ssid=MAXNET-5G" 2>/dev/null || true
@@ -50,6 +57,8 @@ for radio in $(uci -q show wireless | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-
 		fi
 		uci set "wireless.${iface}.encryption=none" 2>/dev/null || true
 		uci delete "wireless.${iface}.key" 2>/dev/null || true
+		uci set "wireless.${iface}.disabled=0" 2>/dev/null || true
+		uci delete "wireless.${radio}.disabled" 2>/dev/null || true
 	fi
 	if [ -z "$(uci -q get "wireless.${radio}.txpower")" ]; then
 		[ "$band" = "5g" ] && uci set "wireless.${radio}.txpower=23" 2>/dev/null || uci set "wireless.${radio}.txpower=20" 2>/dev/null || true
@@ -61,10 +70,68 @@ uci commit wireless 2>/dev/null || true
 rm -f /etc/rc.d/S19dnsmasq 2>/dev/null || true
 [ -x /etc/init.d/dnsmasq ] && ln -sf ../init.d/dnsmasq /etc/rc.d/S60dnsmasq 2>/dev/null || true
 
-# Setup U-Boot fw_env.config for OpenWrt APPSBLENV
+# Setup U-Boot fw_env.config for OpenWrt APPSBLENV (Qualcomm) or UBI u-boot-env fallback (MediaTek)
 . /lib/functions.sh
 mtdnum=$(find_mtd_index 0:APPSBLENV)
-[ -n "$mtdnum" ] && echo "/dev/mtd$mtdnum 0x0 0x40000 0x20000" > /etc/fw_env.config
+if [ -n "$mtdnum" ]; then
+	echo "/dev/mtd$mtdnum 0x0 0x40000 0x20000" > /etc/fw_env.config
+elif grep -qiE 'jiorouter|mt7986|filogic' /tmp/sysinfo/board_name /proc/device-tree/compatible 2>/dev/null; then
+	if [ ! -s /etc/fw_env.config ] && [ -f /lib/upgrade/nand.sh ]; then
+		. /lib/upgrade/nand.sh
+		envubi=$(nand_find_ubi ubi 2>/dev/null)
+		[ -z "$envubi" ] && envubi=$(nand_find_ubi ubi2 2>/dev/null)
+		if [ -n "$envubi" ]; then
+			envvol=$(nand_find_volume "$envubi" u-boot-env 2>/dev/null)
+			[ -n "$envvol" ] && echo "/dev/$envvol 0x0 0x80000 0x1f000 5" > /etc/fw_env.config
+		fi
+	fi
+fi
+
+# On MediaTek Filogic boards, ROM /etc/config/network bypasses config_generate; apply factory MACs from /etc/board.json
+if grep -qiE 'mediatek|filogic' /proc/device-tree/compatible 2>/dev/null && [ -s /etc/board.json ] && [ -f /usr/share/libubox/jshn.sh ]; then
+	set_net_dev_mac() {
+		local target="$1" mac="$2" i=0 found=0
+		while uci -q get "network.@device[$i]" >/dev/null 2>&1; do
+			if [ "$(uci -q get "network.@device[$i].name")" = "$target" ]; then
+				found=1
+				[ -z "$(uci -q get "network.@device[$i].macaddr")" ] && uci set "network.@device[$i].macaddr=$mac"
+				break
+			fi
+			i=$((i + 1))
+		done
+		if [ "$found" -eq 0 ]; then
+			uci add network device >/dev/null
+			uci set "network.@device[-1].name=$target"
+			uci set "network.@device[-1].macaddr=$mac"
+		fi
+	}
+
+	. /usr/share/libubox/jshn.sh
+	json_init
+	if json_load_file /etc/board.json 2>/dev/null && json_select network 2>/dev/null; then
+		wan_mac="" wan_dev="wan" lan_mac="" lan_ports=""
+		if json_select wan 2>/dev/null; then
+			json_get_var wan_mac macaddr
+			json_get_var wan_dev device
+			[ -z "$wan_dev" ] && wan_dev="wan"
+			json_select ..
+		fi
+		if json_select lan 2>/dev/null; then
+			json_get_var lan_mac macaddr
+			json_get_values lan_ports ports
+			json_select ..
+		fi
+		if [ -n "$lan_mac" ]; then
+			set_net_dev_mac "br-lan" "$lan_mac"
+			for lan_port in ${lan_ports:-lan1 lan2 lan3 lan4}; do
+				[ -d "/sys/class/net/$lan_port" ] || [ -n "$lan_ports" ] || continue
+				set_net_dev_mac "$lan_port" "$lan_mac"
+			done
+		fi
+		[ -n "$wan_mac" ] && set_net_dev_mac "$wan_dev" "$wan_mac"
+		uci commit network
+	fi
+fi
 
 # Restrict Dropbear SSH exclusively to LAN interface
 uci set dropbear.@dropbear[0].Interface="lan"

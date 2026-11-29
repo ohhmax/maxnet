@@ -12,9 +12,9 @@ MODEL=$(cat /tmp/sysinfo/model 2>/dev/null)
 BOARD=$(cat /tmp/sysinfo/board_name 2>/dev/null)
 COMPAT=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null)
 CORES=$(grep -c "^processor" /proc/cpuinfo 2>/dev/null || echo 4)
-CPU_NAME="ARM Cortex-A73 (${CORES} Cores)"
+CPU_NAME="ARMv8 AArch64 (${CORES}x Cores)"
 case "$BOARD $COMPAT" in
-  *mt7986*|*filogic*|*jidu6801*|*jidu6401*|*jidu6101*|*jidu6j01*) CPU_NAME="MediaTek MT7986A Filogic 830 (${CORES}x ARM Cortex-A53)" ;;
+  *mt7986*|*filogic*|*jidu6801*|*jidu6401*|*jidu6601*|*jidu6701*|*jidu6201*|*jidu6101*|*jidu6j01*) CPU_NAME="MediaTek MT7986A Filogic 830 (${CORES}x ARM Cortex-A53)" ;;
   *ipq95*|*jidu6911*|*jidu6811*|*jidu6611*|*jidu6411*|*jidu6111*|*jidu6j11*|*al02*) CPU_NAME="Qualcomm IPQ9574 (${CORES}x ARM Cortex-A73)" ;;
 esac
 ARCH=$(uname -m 2>/dev/null || echo "aarch64")
@@ -162,7 +162,15 @@ for iface in wan lan1 lan2 lan3 lan4 br-lan usb0; do
     fi
 
     case "$iface" in
-        wan) LABEL="WAN Port (2.5G/1G)" ;;
+        wan)
+            if [ "$SPEED_RAW" -ge 2500 ] 2>/dev/null; then
+                LABEL="WAN Port (2.5G)"
+            elif grep -qiE 'mt7986|filogic|jidu6[124678j]01' /tmp/sysinfo/board_name /proc/device-tree/compatible 2>/dev/null; then
+                LABEL="WAN Port (1G)"
+            else
+                LABEL="WAN Port (2.5G/1G)"
+            fi
+            ;;
         lan1) LABEL="LAN Port 1" ;;
         lan2) LABEL="LAN Port 2" ;;
         lan3) LABEL="LAN Port 3" ;;

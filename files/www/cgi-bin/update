@@ -77,9 +77,11 @@ if [ -z "$CURRENT_BUILD" ]; then
     CURRENT_BUILD=$(grep -o '#[0-9]*' /etc/banner 2>/dev/null | tr -d '#' | head -n 1)
 fi
 
-# Fallback for initial legacy installs that lack the version stamp
+# Fallback for initial legacy installs or non-numeric local build stamps
 [ -z "$CURRENT_VER" ] && CURRENT_VER="v2.2.0"
-[ -z "$CURRENT_BUILD" ] && CURRENT_BUILD=0
+case "$CURRENT_BUILD" in
+    ''|*[!0-9]*) CURRENT_BUILD=0 ;;
+esac
 
 # Resolve router model key strictly from hardware board_name
 DEV_KEY=""
@@ -184,8 +186,19 @@ UPDATE_TITLE=""
 UPDATE_DESC=""
 SIG_URL=""
 MIN_VER="2.2.0"
+COMPAT_STR=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null)
 TARGET_ARCH=""
 TARGET_SOC=""
+case "$BOARD_NAME $COMPAT_STR" in
+    *mt7986*|*filogic*|*jidu6801*|*jidu6401*|*jidu6601*|*jidu6701*|*jidu6201*|*jidu6101*|*jidu6j01*)
+        TARGET_ARCH="mediatek/filogic"
+        TARGET_SOC="MediaTek MT7986A (Filogic 830)"
+        ;;
+    *ipq95*|*jidu6911*|*jidu6811*|*jidu6611*|*jidu6411*|*jidu6111*|*jidu6j11*|*al02*)
+        TARGET_ARCH="qualcommbe/ipq95xx"
+        TARGET_SOC="Qualcomm IPQ9574"
+        ;;
+esac
 
 # Model-wise JSON: find the latest version where .tested == true
 if [ -s "$UPDATES_FILE" ] && command -v jq >/dev/null 2>&1; then
@@ -220,8 +233,10 @@ if [ "$ACTION" = "flash" ] || [ "$ACTION" = "flash_clean" ]; then
 fi
 
 # Query Update Availability Status
+case "$LATEST_BUILD" in ''|*[!0-9]*) LATEST_BUILD=0 ;; esac
+case "$FILE_SIZE" in ''|*[!0-9]*) FILE_SIZE=0 ;; esac
 IS_UPDATE_AVAIL=0
-if [ "$IS_PUSHED" = "true" ] && [ "$LATEST_BUILD" -gt "$CURRENT_BUILD" ]; then
+if [ "$IS_PUSHED" = "true" ] && [ "$LATEST_BUILD" -gt "$CURRENT_BUILD" ] 2>/dev/null; then
     IS_UPDATE_AVAIL=1
 fi
 

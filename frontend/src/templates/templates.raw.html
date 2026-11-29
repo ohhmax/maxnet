@@ -1795,8 +1795,8 @@
                 <!-- 1. Hardware Packet Offloading (PPE) -->
                 <div class="setting-row-item">
                   <div class="setting-label-col">
-                    <span class="setting-label-bold">Hardware Flow Offloading (Qualcomm PPE)</span>
-                    <span class="setting-label-sub">Bypass CPU entirely for established flows using Qualcomm Packet Processing Engine</span>
+                    <span class="setting-label-bold" id="netHwFlowTitle">Hardware Flow Offloading (PPE)</span>
+                    <span class="setting-label-sub" id="netHwFlowSub">Bypass CPU entirely for established flows using hardware Packet Processing Engine</span>
                   </div>
                   <div class="toggle-wrap-cell">
                     <label class="toggle-switch">
@@ -2344,7 +2344,7 @@
               <div class="setting-row-item">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">2.4 GHz Radio Power</span>
-                  <span class="setting-label-sub">Qualcomm IPQ9574 WCSS integrated wireless radio</span>
+                  <span class="setting-label-sub" id="wifi2gHardwareDesc">Integrated 2.4 GHz wireless radio</span>
                 </div>
                 <div class="toggle-wrap-cell">
                   <label class="toggle-switch">
@@ -2448,7 +2448,7 @@
               <div class="setting-row-item">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">5 GHz Radio Power</span>
-                  <span class="setting-label-sub">Qualcomm QCN9074 4x4 high-performance PCIe radio</span>
+                  <span class="setting-label-sub" id="wifi5gHardwareDesc">4x4 High-Performance 5 GHz wireless radio</span>
                 </div>
                 <div class="toggle-wrap-cell">
                   <label class="toggle-switch">
@@ -2480,8 +2480,8 @@
                   <option value="auto" selected>Auto Select</option>
                 </select>
                 <select id="wifi5gHtmode">
-                  <option value="HE80">HE80 (80 MHz)</option>
-                  <option value="HE160" selected>HE160 (160 MHz)</option>
+                  <option value="HE80" selected>HE80 (80 MHz)</option>
+                  <option value="HE160">HE160 (160 MHz)</option>
                   <option value="HE40">HE40 (40 MHz)</option>
                   <option value="HE20">HE20 (20 MHz)</option>
                 </select>
@@ -2531,7 +2531,7 @@
               <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('wifi5_bandwidth')">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">Channel Bandwidth</span>
-                  <span class="setting-label-sub" id="disp_wifi5_bandwidth">HE160 (160 MHz)</span>
+                  <span class="setting-label-sub" id="disp_wifi5_bandwidth">HE80 (80 MHz)</span>
                 </div>
                 <div class="setting-arrow-col">
                   <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
@@ -3244,7 +3244,7 @@
               <div class="setting-row-item">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">SoC Model &amp; Architecture</span>
-                  <span class="setting-label-sub" id="sysCpuModel">Qualcomm IPQ9574 &bull; 4 Cores &bull; aarch64 (ARMv8 64-bit)</span>
+                  <span class="setting-label-sub" id="sysCpuModel">Detecting SoC... &bull; 4 Cores &bull; aarch64 (ARMv8 64-bit)</span>
                 </div>
               </div>
 
@@ -3378,7 +3378,7 @@
                 <div class="setting-row-item">
                   <div class="setting-label-col">
                     <span class="setting-label-bold">Developer Bio</span>
-                    <span class="setting-label-sub">Embedded Linux systems engineer and architect of MAXNET custom firmware for Qualcomm IPQ enterprise routing platforms. Focused on high-speed USB multi-wan offloading, wireless network optimization, and lightweight carrier-grade routing stacks.</span>
+                    <span class="setting-label-sub">Embedded Linux systems engineer and architect of MAXNET custom firmware for Qualcomm IPQ &amp; MediaTek Filogic routing platforms. Focused on high-speed USB multi-wan offloading, wireless network optimization, and lightweight carrier-grade routing stacks.</span>
                   </div>
                 </div>
 
@@ -5416,17 +5416,17 @@
           <div class="accordion-content">
             <div class="settings-card-body">
               <div style="font-size:13.5px; font-weight:800; color:var(--text-main);">
-                Maxnet Gateway OS &middot; Arcadyan AX6000
+                Maxnet Gateway OS &middot; AX6000 Series
               </div>
               <div style="font-size:12px; color:var(--text-muted); margin-top:4px;">
-                Engineered for High-Throughput Linux 6.18 Qualcomm IPQ9574 Multipath Routing
+                Engineered for High-Throughput Linux 6.18 Hardware-Offloaded Multipath Routing
               </div>
 
               <div style="margin-top:14px; padding:12px 14px; background:var(--card-inner, #161822); border:1px solid var(--border-sub, rgba(255,255,255,0.06)); border-radius:8px;">
                 <div style="font-size:11px; font-weight:700; color:var(--text-dim); text-transform:uppercase; letter-spacing:0.06em; margin-bottom:4px;">Lead Developer Profile</div>
                 <div style="font-size:13px; font-weight:700; color:var(--text-main);">Mahendra Mali (Max)</div>
                 <div style="font-size:11.5px; color:var(--text-muted); margin-top:4px; line-height:1.5;">
-                  Systems Architect &amp; Kernel Network Engineer specializing in multi-WAN high-speed aggregation, Qualcomm PPE hardware acceleration, embedded MAXNET firmware optimizations, and low-latency gaming infrastructure.
+                  Systems Architect &amp; Kernel Network Engineer specializing in multi-WAN high-speed aggregation, Qualcomm &amp; MediaTek PPE hardware acceleration, embedded MAXNET firmware optimizations, and low-latency gaming infrastructure.
                 </div>
               </div>
 

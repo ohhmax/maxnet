@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"crypto/sha1"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -22,7 +23,7 @@ import (
 const (
 	wsPort     = ":7682"
 	wsGUID     = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-	firmwareVer = "v2.2.59"
+	firmwareVer = "v2.2.63"
 )
 
 type WSClient struct {
@@ -64,6 +65,12 @@ func (h *Hub) Broadcast(msg []byte) {
 			_ = sendWSFrame(client.conn, msg)
 		}(c)
 	}
+}
+
+func (h *Hub) Count() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.clients)
 }
 
 func sendWSFrame(conn net.Conn, payload []byte) error {
@@ -250,11 +257,12 @@ type TelemetryPayload struct {
 }
 
 var (
-	prevWork  uint64
-	prevTotal uint64
-	prevRx    uint64
-	prevTx    uint64
-	prevTime  time.Time
+	prevWork         uint64
+	prevTotal        uint64
+	prevRx           uint64
+	prevTx           uint64
+	prevTime         time.Time
+	prevTrafficIface string
 )
 
 func readCPU() float64 {
@@ -366,15 +374,72 @@ func readTemp() float64 {
 	return 39.0
 }
 
-func readTraffic() (rxMbps, txMbps float64, totalRx, totalTx uint64, activeIface string) {
-	activeIface = "usb0"
-	candidateIfaces := []string{"usb0", "wan", "eth0", "ncm0"}
-	for _, iface := range candidateIfaces {
-		if _, err := os.Stat(filepath.Join("/sys/class/net", iface)); err == nil {
-			activeIface = iface
-			break
+func detectActiveUplinkIface() string {
+	// 1. Read default route (Destination == 00000000, RTF_UP bit 0x1 set) with lowest metric
+	if f, err := os.Open("/proc/net/route"); err == nil {
+		defer f.Close()
+		scanner := bufio.NewScanner(f)
+		first := true
+		bestIface := ""
+		bestMetric := int(^uint(0) >> 1)
+		for scanner.Scan() {
+			if first {
+				first = false
+				continue
+			}
+			fields := strings.Fields(scanner.Text())
+			if len(fields) < 8 || fields[1] != "00000000" {
+				continue
+			}
+			flags, err1 := strconv.ParseUint(fields[3], 16, 64)
+			metric, err2 := strconv.Atoi(fields[6])
+			if err1 != nil || (flags&0x1) == 0 {
+				continue
+			}
+			if err2 != nil {
+				metric = 0
+			}
+			iface := fields[0]
+			if iface == "lo" || iface == "br-lan" {
+				continue
+			}
+			if bestIface == "" || metric < bestMetric {
+				bestIface = iface
+				bestMetric = metric
+			}
+		}
+		if bestIface != "" {
+			if _, err := os.Stat(filepath.Join("/sys/class/net", bestIface)); err == nil {
+				return bestIface
+			}
 		}
 	}
+
+	// 2. Fallback scan across PPPoE, USB tethering, Wi-Fi STA, and unbridged/non-DSA Ethernet WAN
+	candidateIfaces := []string{"pppoe-wan", "usb0", "usb1", "wwan", "phy1-sta0", "phy0-sta0", "ncm0", "wan", "eth0"}
+	for _, iface := range candidateIfaces {
+		netDir := filepath.Join("/sys/class/net", iface)
+		if _, err := os.Stat(netDir); err == nil {
+			if _, brErr := os.Stat(filepath.Join(netDir, "brport")); brErr == nil {
+				continue
+			}
+			if _, dsaErr := os.Stat(filepath.Join(netDir, "dsa")); dsaErr == nil {
+				continue
+			}
+			return iface
+		}
+	}
+	if matches, err := filepath.Glob("/sys/class/net/ppp*"); err == nil && len(matches) > 0 {
+		return filepath.Base(matches[0])
+	}
+	if matches, err := filepath.Glob("/sys/class/net/usb*"); err == nil && len(matches) > 0 {
+		return filepath.Base(matches[0])
+	}
+	return "usb0"
+}
+
+func readTraffic() (rxMbps, txMbps float64, totalRx, totalTx uint64, activeIface string) {
+	activeIface = detectActiveUplinkIface()
 
 	f, err := os.Open("/proc/net/dev")
 	if err != nil {
@@ -392,7 +457,7 @@ func readTraffic() (rxMbps, txMbps float64, totalRx, totalTx uint64, activeIface
 				totalRx, _ = strconv.ParseUint(parts[0], 10, 64)
 				totalTx, _ = strconv.ParseUint(parts[8], 10, 64)
 
-				if prevRx > 0 && !prevTime.IsZero() {
+				if prevTrafficIface == activeIface && !prevTime.IsZero() && totalRx >= prevRx && totalTx >= prevTx {
 					dt := now.Sub(prevTime).Seconds()
 					if dt > 0.3 {
 						dRx := float64(totalRx - prevRx)
@@ -401,6 +466,7 @@ func readTraffic() (rxMbps, txMbps float64, totalRx, totalTx uint64, activeIface
 						txMbps = math.Round((dTx*8/(dt*1000000))*100) / 100
 					}
 				}
+				prevTrafficIface = activeIface
 				prevRx = totalRx
 				prevTx = totalTx
 				prevTime = now
@@ -468,8 +534,36 @@ func getTelemetrySnapshot() TelemetryPayload {
 	}
 }
 
+func findActiveSessionToken() string {
+	entries, err := os.ReadDir("/tmp/sessions")
+	if err != nil {
+		return ""
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || len(name) != 32 {
+			continue
+		}
+		return name
+	}
+	return ""
+}
+
 func getFullStatusSnapshot() []byte {
-	out, err := exec.Command("/www/cgi-bin/status").Output()
+	tok := findActiveSessionToken()
+	if tok == "" {
+		return nil
+	}
+	cmd := exec.Command("/www/cgi-bin/status")
+	cmd.Env = append(os.Environ(),
+		"REQUEST_METHOD=GET",
+		"QUERY_STRING=action=status&token="+tok,
+		"HTTP_X_SESSION_TOKEN="+tok,
+	)
+	out, err := cmd.Output()
 	if err != nil {
 		return nil
 	}
@@ -478,9 +572,40 @@ func getFullStatusSnapshot() []byte {
 		parts = strings.SplitN(string(out), "\n\n", 2)
 	}
 	if len(parts) >= 2 {
-		return []byte(strings.TrimSpace(parts[1]))
+		body := strings.TrimSpace(parts[1])
+		if strings.Contains(body, `"Unauthorized"`) {
+			return nil
+		}
+		return []byte(body)
 	}
 	return nil
+}
+
+type peekConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c *peekConn) Read(p []byte) (int, error) {
+	return c.r.Read(p)
+}
+
+type dualTLSListener struct {
+	net.Listener
+	tlsCfg *tls.Config
+}
+
+func (l *dualTLSListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	br := bufio.NewReader(conn)
+	first, err := br.Peek(1)
+	if err == nil && len(first) == 1 && first[0] == 0x16 && l.tlsCfg != nil {
+		return tls.Server(&peekConn{Conn: conn, r: br}, l.tlsCfg), nil
+	}
+	return &peekConn{Conn: conn, r: br}, nil
 }
 
 func main() {
@@ -512,12 +637,15 @@ func main() {
 		})
 	})
 
-	// Background 1-second telemetry broadcast loop
+	// Background 1-second telemetry broadcast loop (only collects snapshots while clients are connected)
 	go func() {
 		ticker := time.NewTicker(1 * time.Second)
 		defer ticker.Stop()
 		counter := 0
 		for range ticker.C {
+			if hub.Count() == 0 {
+				continue
+			}
 			counter++
 			telemetry := getTelemetrySnapshot()
 			payload, err := json.Marshal(telemetry)
@@ -534,8 +662,22 @@ func main() {
 		}
 	}()
 
-	fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s\n", wsPort)
-	if err := http.ListenAndServe(wsPort, nil); err != nil {
+	ln, err := net.Listen("tcp", wsPort)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Server listen failed: %v\n", err)
+		os.Exit(1)
+	}
+
+	var tlsCfg *tls.Config
+	if cert, certErr := tls.LoadX509KeyPair("/etc/uhttpd.crt", "/etc/uhttpd.key"); certErr == nil {
+		tlsCfg = &tls.Config{Certificates: []tls.Certificate{cert}}
+		fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS + WSS)\n", wsPort)
+	} else {
+		fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS)\n", wsPort)
+	}
+
+	srv := &http.Server{}
+	if err := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); err != nil {
 		fmt.Fprintf(os.Stderr, "Server failed: %v\n", err)
 		os.Exit(1)
 	}

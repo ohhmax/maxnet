@@ -2142,7 +2142,7 @@ function handleSettingsBack() {
         const net = d.network || {};
         const rtr = d.router || {};
         title = 'Router';
-        sub = escapeHtml(rtr.model || 'Jio AX6000 Qualcomm IPQ9574');
+        sub = escapeHtml(rtr.model || 'JioRouter AX6000');
         iconSvg = '<svg viewBox="0 0 24 24" style="width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:2;"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>';
 
         const cpuVal = (rtr.cpu_pct !== undefined ? rtr.cpu_pct : 5);
@@ -4634,10 +4634,55 @@ function drawStorageIconSmall(x, y, color, parent) {
     // =========================================================================
     // SVG DIAGRAM BUILDER (DAGRE/ELK LAYERED TREE, ORTHOGONAL STEP EDGES, ZERO OVERLAPS)
     // =========================================================================
+    function formatTopoSpeed(mbps) {
+      const v = Math.max(0, Number(mbps) || 0);
+      return v >= 1000 ? `${(v / 1000).toFixed(2)} Gbps` : `${v.toFixed(1)} Mbps`;
+    }
+
+    function formatCompactEdgeRate(liveMbps, fallbackLabel) {
+      const v = Math.max(0, Number(liveMbps) || 0);
+      if (v > 0) {
+        if (v >= 1000) return `${(v / 1000).toFixed(1)}G`;
+        if (v >= 100) return `${Math.round(v)}M`;
+        return `${v.toFixed(1)}M`;
+      }
+      return fallbackLabel || '--';
+    }
+
+    function updateLiveTopologySpeeds(rxVal, txVal) {
+      const rx = Math.max(0, Number(rxVal) || 0);
+      const tx = Math.max(0, Number(txVal) || 0);
+      const total = rx + tx;
+      const spdStr = formatTopoSpeed(total);
+      const isLightMode = document.documentElement.getAttribute("data-theme") === "light";
+
+      const wanSpdEl = document.getElementById("topoWanSpeedText") || document.querySelector(".topo-wan-chip text:last-of-type");
+      if (wanSpdEl) {
+        wanSpdEl.textContent = spdStr;
+        wanSpdEl.style.fill = isLightMode ? "#334155" : "#94a3b8";
+      }
+
+      const wanFlowEl = document.getElementById("topoWanFlowSpeedText");
+      if (wanFlowEl) {
+        wanFlowEl.textContent = spdStr;
+      }
+
+      const rtrSpdEl = document.getElementById("rtrCombinedSpeed");
+      if (rtrSpdEl) {
+        rtrSpdEl.textContent = "⇄ " + spdStr;
+      }
+
+      document.querySelectorAll(".topo-edge-speed-pill text[data-speed-ip]").forEach((el) => {
+        const ip = el.getAttribute("data-speed-ip");
+        const fallback = el.getAttribute("data-fallback-speed") || "--";
+        el.textContent = formatCompactEdgeRate(getDeviceSpeedMbps(ip), fallback);
+      });
+    }
+
     function getCombinedRouterSpeed() {
       const rx = Math.max(0, Number(window._currentRxMbps) || 0);
       const tx = Math.max(0, Number(window._currentTxMbps) || 0);
-      return `${(rx + tx).toFixed(1)} Mbps`;
+      return formatTopoSpeed(rx + tx);
     }
 
     function calcSpeedFlowDuration(speedMbps) {
@@ -4796,6 +4841,50 @@ function drawStorageIconSmall(x, y, color, parent) {
       const edgesLayer = mk("g", { id: "topoEdgesLayer" }, svg);
       const nodesLayer = mk("g", { id: "topoNodesLayer" }, svg);
       const labelsLayer = mk("g", { id: "topoLabelsLayer" }, svg);
+
+      function renderEdgeSpeedPill(labelX, midY, edge, conduitColor, isLayerDimmed) {
+        if (!prefs.showSpeeds || !edge || edge.type === "wifi_cluster") return;
+        const pillW = 44;
+        const lblG = mk("g", { class: `topo-edge-speed-pill ${isLayerDimmed ? 'topo-dimmed' : ''}` }, labelsLayer);
+        mk("rect", {
+          x: labelX - pillW / 2,
+          y: midY - 8,
+          width: pillW,
+          height: 16,
+          rx: 4,
+          ry: 4,
+          fill: topoTheme.cardBg,
+          stroke: conduitColor,
+          "stroke-width": 0.9,
+          style: `filter:${isLight ? 'drop-shadow(0 1px 2px rgba(0,0,0,0.06))' : 'drop-shadow(0 2px 4px rgba(0,0,0,0.5))'};`
+        }, lblG);
+
+        let fallback = "--";
+        if (edge.type === "usb_hub" || edge.type === "usb_storage") {
+          fallback = (edge.child?.speed_mbps && edge.child.speed_mbps >= 1000) ? "5Gbps" : "480M";
+        } else {
+          const portSpeed = Number(edge.child?.speed_mbps || edge.speed_mbps || 0);
+          if (portSpeed >= 1000) {
+            fallback = (portSpeed % 1000 === 0) ? `${portSpeed / 1000}G` : `${(portSpeed / 1000).toFixed(1)}G`;
+          } else if (portSpeed > 0) {
+            fallback = `${Math.round(portSpeed)}M`;
+          }
+        }
+
+        const childIp = edge.child?.ip || "";
+        const attrs = {
+          x: labelX,
+          y: midY + 3.5,
+          "text-anchor": "middle",
+          style: `font-size:7.5px; font-weight:800; font-family:var(--font-mono); fill:${conduitColor};`
+        };
+        if (childIp) {
+          attrs["data-speed-ip"] = childIp;
+          attrs["data-fallback-speed"] = fallback;
+        }
+        const tSpd = mk("text", attrs, lblG);
+        tSpd.textContent = formatCompactEdgeRate(getDeviceSpeedMbps(childIp), fallback);
+      }
 
       let globalMinX = rtrCenterX - 100;
       let globalMaxX = rtrCenterX + 100;
@@ -5012,11 +5101,12 @@ function drawStorageIconSmall(x, y, color, parent) {
           drawAdbIconSmall(iconAdbX, iconCenterY, "#38bdf8", wanG, 0.65);
         }
 
-        // Live measured speed in 0.000 Mbps decimal with soft dark font color and guaranteed spacing
-        const liveSpeedStr = `${liveWanTotalSpeed.toFixed(1)} Mbps`;
+        // Live measured speed with soft dark font color and guaranteed spacing
+        const liveSpeedStr = formatTopoSpeed(liveWanTotalSpeed);
         const softDarkSpeedColor = isLight ? "#334155" : "#94a3b8";
 
         const tWanSpd = mk("text", {
+          id: "topoWanSpeedText",
           x: wanX + wanW - 10,
           y: wanY + 20.5,
           "text-anchor": "end",
@@ -5032,6 +5122,31 @@ function drawStorageIconSmall(x, y, color, parent) {
           class: "topo-pulse-dot",
           fill: "#10b981"
         }, wanG);
+
+        if (prefs.showSpeeds) {
+          const wanPillW = 62;
+          const wanLblG = mk("g", { class: "topo-wan-speed-pill" }, labelsLayer);
+          mk("rect", {
+            x: rtrCenterX - wanPillW / 2,
+            y: wireMidY - 8,
+            width: wanPillW,
+            height: 16,
+            rx: 4,
+            ry: 4,
+            fill: topoTheme.cardBg,
+            stroke: wanWireCol,
+            "stroke-width": 0.9,
+            style: `filter:${isLight ? 'drop-shadow(0 1px 2px rgba(0,0,0,0.06))' : 'drop-shadow(0 2px 4px rgba(0,0,0,0.5))'};`
+          }, wanLblG);
+          const tWanFlowSpd = mk("text", {
+            id: "topoWanFlowSpeedText",
+            x: rtrCenterX,
+            y: wireMidY + 3.5,
+            "text-anchor": "middle",
+            style: `font-size:7.5px; font-weight:800; font-family:var(--font-mono); fill:${wanWireCol};`
+          }, wanLblG);
+          tWanFlowSpd.textContent = liveSpeedStr;
+        }
       }
 
       // Recursive Layered Node Renderer
@@ -5388,29 +5503,7 @@ function drawStorageIconSmall(x, y, color, parent) {
               }
 
               // Speed label on wire
-              if (false && prefs.showSpeeds) {
-                const labelX = (startX + childX) / 2;
-                const lblG = mk("g", { class: `topo-edge-speed-pill ${isLayerDimmed ? 'topo-dimmed' : ''}` }, labelsLayer);
-                mk("rect", {
-                  x: labelX - 18,
-                  y: midY - 8,
-                  width: 36,
-                  height: 16,
-                  rx: 4,
-                  ry: 4,
-                  fill: topoTheme.cardBg,
-                  stroke: conduitColor,
-                  "stroke-width": 0.9,
-                  style: `filter:${isLight ? 'drop-shadow(0 1px 2px rgba(0,0,0,0.06))' : 'drop-shadow(0 2px 4px rgba(0,0,0,0.5))'};`
-                }, lblG);
-                const tSpd = mk("text", {
-                  x: labelX,
-                  y: midY + 3.5,
-                  "text-anchor": "middle",
-                  style: `font-size:7.5px; font-weight:800; font-family:var(--font-mono); fill:${conduitColor};`
-                }, lblG);
-                tSpd.textContent = (c.child.speed_mbps && c.child.speed_mbps >= 1000) ? "5Gbps" : "480M";
-              }
+              renderEdgeSpeedPill((startX + childX) / 2, midY, c, conduitColor, isLayerDimmed);
 
               // Recursively render child node!
               renderLayeredNode(c.child);
@@ -5744,37 +5837,7 @@ function drawStorageIconSmall(x, y, color, parent) {
           }
 
           // Edge Label Pill in LABELS LAYER (SOLID BACKGROUND PILL, COLLISION-FREE)
-          if (false && prefs.showSpeeds && c.type !== "wifi_cluster") {
-            const labelX = (socketCenterX + childX) / 2;
-            const lblG = mk("g", { class: `topo-edge-speed-pill ${isLayerDimmed ? 'topo-dimmed' : ''}` }, labelsLayer);
-            const pillW = 36;
-            mk("rect", {
-              x: labelX - pillW / 2,
-              y: midY - 8,
-              width: pillW,
-              height: 16,
-              rx: 4,
-              ry: 4,
-              fill: topoTheme.cardBg,
-              stroke: conduitColor,
-              "stroke-width": 0.9,
-              style: `filter:${isLight ? 'drop-shadow(0 1px 2px rgba(0,0,0,0.06))' : 'drop-shadow(0 2px 4px rgba(0,0,0,0.5))'};`
-            }, lblG);
-            const tSpd = mk("text", {
-              x: labelX,
-              y: midY + 3.5,
-              "text-anchor": "middle",
-              style: `font-size:7.5px; font-weight:800; font-family:var(--font-mono); fill:${conduitColor};`
-            }, lblG);
-            if (c.type === 'usb_hub') {
-              tSpd.textContent = (c.child.speed_mbps && c.child.speed_mbps >= 1000) ? "5Gbps" : "480M";
-            } else if (c.type === 'usb_storage') {
-              tSpd.textContent = (c.child.speed_mbps && c.child.speed_mbps >= 1000) ? "5Gbps" : "480M";
-            } else {
-              const portSpeed = Number(c.child?.speed_mbps || c.speed_mbps || 0);
-              tSpd.textContent = portSpeed > 0 ? `${portSpeed}M` : '--';
-            }
-          }
+          renderEdgeSpeedPill((socketCenterX + childX) / 2, midY, c, conduitColor, isLayerDimmed);
 
           // Render Child Content
           if (c.type === 'lan' || c.type === 'usb_hub' || c.type === 'usb_storage') {
@@ -6004,19 +6067,8 @@ function drawStorageIconSmall(x, y, color, parent) {
       const displayTotal = total >= 10 ? Math.round(total) : (total > 0 ? (total >= 10 ? Math.round(total) : total.toFixed(1)) : "0.0");
       if (bwUi.cv) bwUi.cv.textContent = displayTotal;
 
-      // Update WAN chip live speed dynamically in 0.000 Mbps format with soft dark color
-      const wanSpdEl = document.querySelector('.topo-wan-chip text:last-of-type');
-      if (wanSpdEl) {
-        const liveWanTotalSpeed = Math.max(0, Number(window._currentRxMbps) || 0) + Math.max(0, Number(window._currentTxMbps) || 0);
-        wanSpdEl.textContent = `${liveWanTotalSpeed.toFixed(1)} Mbps`;
-        wanSpdEl.style.fill = (document.documentElement.getAttribute("data-theme") === "light") ? "#334155" : "#94a3b8";
-      }
-
-      // Update router chassis combined speed badge dynamically
-      const rtrSpdEl = document.getElementById("rtrCombinedSpeed");
-      if (rtrSpdEl && typeof getCombinedRouterSpeed === "function") {
-        rtrSpdEl.textContent = "⇄ " + getCombinedRouterSpeed();
-      }
+      // Update WAN chip, WAN flow wire, router combined speed badge, and client edge speed pills dynamically
+      updateLiveTopologySpeeds(window._currentRxMbps, window._currentTxMbps);
     }
 
     window.addEventListener("resize", () => {
@@ -11918,7 +11970,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         `;
       } else if (key === 'wifi5_channel') {
         titleEl.textContent = '5 GHz Operating Channel';
-        descEl.textContent = 'Select radio frequency channel for 5 GHz Qualcomm QCN9074 Pine radio.';
+        descEl.textContent = `Select radio frequency channel for ${window._wifi5HardwareLabel || '5 GHz Wi-Fi 6 radio'}.`;
         const cur = (document.getElementById('wifi5gChannel')?.value || 'auto');
         bodyEl.innerHTML = `
           <div>
@@ -11939,7 +11991,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       } else if (key === 'wifi5_bandwidth') {
         titleEl.textContent = '5 GHz Channel Bandwidth';
         descEl.textContent = 'Select channel bandwidth. HE160 (160 MHz) provides max ultra-fast 4804 Mbps throughput.';
-        const cur = (document.getElementById('wifi5gHtmode')?.value || 'HE160');
+        const cur = (document.getElementById('wifi5gHtmode')?.value || 'HE80');
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Bandwidth (HT Mode)</label>
@@ -18122,7 +18174,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
           if (fwBadge) fwBadge.textContent = (updateData && updateData.current) || 'v2.2.59';
           if (fwModel) fwModel.textContent = (updateData && updateData.model) || 'MAXNET Gateway AX6000';
-          if (fwSoc) fwSoc.textContent = (updateData && updateData.target_soc) || 'Qualcomm IPQ9574';
+          if (fwSoc) fwSoc.textContent = (updateData && updateData.target_soc) || 'Detecting SoC...';
           if (fwLatest) fwLatest.textContent = (updateData && updateData.latest) || ((updateData && updateData.current) || 'v2.2.59');
           if (fwFile) fwFile.textContent = (updateData && updateData.file) || 'sysupgrade.bin';
           if (fwSize) fwSize.textContent = (updateData && updateData.size) ? ((updateData.size / 1048576).toFixed(2) + ' MB') : '29.40 MB';
@@ -18629,7 +18681,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const e5 = (document.getElementById('wifi5gEnc')?.value || 'sae-mixed');
       const k5 = (document.getElementById('wifi5gKey')?.value || '');
       const c5 = (document.getElementById('wifi5gChannel')?.value || 'auto');
-      const h5 = (document.getElementById('wifi5gHtmode')?.value || 'HE160');
+      const h5 = (document.getElementById('wifi5gHtmode')?.value || 'HE80');
 
       const d5Ssid = document.getElementById('disp_wifi5_ssid');
       const d5Enc = document.getElementById('disp_wifi5_enc');
@@ -18944,6 +18996,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         const mToggle = document.getElementById('wifiMasterToggle');
         if (mToggle) mToggle.checked = data.master_enabled === 1;
+
+        if (data.hardware) {
+          const hw2Desc = document.getElementById('wifi2gHardwareDesc');
+          const hw5Desc = document.getElementById('wifi5gHardwareDesc');
+          if (hw2Desc && data.hardware.soc_wcss) {
+            hw2Desc.textContent = `${data.hardware.soc_wcss} integrated wireless radio`;
+          }
+          if (hw5Desc && data.hardware.pcie_pine) {
+            window._wifi5HardwareLabel = data.hardware.pcie_pine;
+            hw5Desc.textContent = `${data.hardware.pcie_pine} 4x4 high-performance radio`;
+          }
+        }
 
         // 2.4 GHz
         const r2gEn = document.getElementById('wifi2gEnable');
@@ -19907,14 +19971,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             if (msg.type === 'telemetry') {
               const rxM = Number(msg.rx_mbps) || 0;
               const txM = Number(msg.tx_mbps) || 0;
-              const combM = Number(msg.combined_mbps) || (rxM + txM);
               window._currentRxMbps = rxM;
               window._currentTxMbps = txM;
 
-              const rtrComb = document.getElementById('rtrCombinedSpeed');
-              if (rtrComb) {
-                rtrComb.textContent = `⇄ ${combM.toFixed(1)} Mbps`;
-              }
+              updateLiveTopologySpeeds(rxM, txM);
 
               const cpuEl = document.getElementById('topoDockCpu');
               if (cpuEl && msg.cpu_pct !== undefined) {
@@ -20007,7 +20067,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (isSettingsVisible && (!isDesktop || !isSideOpen)) {
         return 15000;
       }
-      return 5000;
+      return 3000;
     }
 
     function setupTimer(forceImmediate = false) {
@@ -20335,6 +20395,18 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         const cpuModelEl = document.getElementById('sysCpuModel');
         if (cpuModelEl) cpuModelEl.textContent = [cpu.model, cpu.cores ? `${cpu.cores} Cores` : '', cpu.architecture].filter(Boolean).join(' • ') || 'CPU data unavailable';
+
+        const hwFlowTitle = document.getElementById('netHwFlowTitle');
+        const hwFlowSub = document.getElementById('netHwFlowSub');
+        if (hwFlowTitle && hwFlowSub && cpu.model) {
+          if (/mediatek|mt7986|filogic/i.test(cpu.model)) {
+            hwFlowTitle.textContent = 'Hardware Flow Offloading (MediaTek PPE)';
+            hwFlowSub.textContent = 'Bypass CPU entirely for established flows using MediaTek Filogic Packet Processing Engine';
+          } else {
+            hwFlowTitle.textContent = 'Hardware Flow Offloading (Qualcomm PPE)';
+            hwFlowSub.textContent = 'Bypass CPU entirely for established flows using Qualcomm Packet Processing Engine';
+          }
+        }
 
         const loadAvgEl = document.getElementById('sysLoadAvg');
         if (loadAvgEl) loadAvgEl.textContent = `Usage: ${cpu.usage_pct || 0}% • Load: ${cpu.load_1m || '0.00'}, ${cpu.load_5m || '0.00'}, ${cpu.load_15m || '0.00'} • BogoMIPS: ${cpu.bogomips || '48.00'}`;

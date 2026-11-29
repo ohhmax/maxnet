@@ -16,7 +16,7 @@ define Device/jiorouter_ax6000-jidu6j11
 \tSOC := ipq9554
 \tBLOCKSIZE := 128k
 \tPAGESIZE := 2048
-\tSUPPORTED_DEVICES := jio,jidu6811 jio,jidu6911 jiorouter,ax6000-jidu6j11-6811 jiorouter,ax6000-jidu6j11-6911 jiorouter,ax6000-jidu6j11-6611 jiorouter,ax6000-jidu6j11-6411 jiorouter,ax6000-jidu6j11-6111 jiorouter,ax6000-jidu6j11
+\tSUPPORTED_DEVICES := $(1)
 \tDEVICE_PACKAGES := uboot-envtools kmod-leds-gpio kmod-gpio-button-hotplug \\
 \t\tkmod-qcom-ppe kmod-usb3 kmod-usb-dwc3 kmod-usb-dwc3-qcom \\
 \t\tkmod-ledtrig-netdev uhttpd
@@ -26,7 +26,7 @@ define Device/jiorouter_ax6000-jidu6j11-6811
 \t$(call Device/jiorouter_ax6000-jidu6j11)
 \tDEVICE_VARIANT := JIDU6J11-6811
 \tDEVICE_DTS := ipq9554-jiorouter-ax6000-jidu6j11-6811
-\tSUPPORTED_DEVICES := jiorouter,ax6000-jidu6j11-6811 jiorouter,ax6000-jidu6j11 jio,jidu6811
+\tSUPPORTED_DEVICES := jiorouter,ax6000-jidu6j11-6811 jio,jidu6811
 endef
 TARGET_DEVICES += jiorouter_ax6000-jidu6j11-6811
 
@@ -34,7 +34,7 @@ define Device/jiorouter_ax6000-jidu6j11-6911
 \t$(call Device/jiorouter_ax6000-jidu6j11)
 \tDEVICE_VARIANT := JIDU6J11-6911
 \tDEVICE_DTS := ipq9554-jiorouter-ax6000-jidu6j11-6911
-\tSUPPORTED_DEVICES := jiorouter,ax6000-jidu6j11-6911 jiorouter,ax6000-jidu6j11 jio,jidu6911 jio,jidu6811
+\tSUPPORTED_DEVICES := jiorouter,ax6000-jidu6j11-6911 jio,jidu6911
 endef
 TARGET_DEVICES += jiorouter_ax6000-jidu6j11-6911
 
@@ -42,7 +42,7 @@ define Device/jiorouter_ax6000-jidu6j11-6611
 \t$(call Device/jiorouter_ax6000-jidu6j11)
 \tDEVICE_VARIANT := JIDU6J11-6611
 \tDEVICE_DTS := ipq9554-jiorouter-ax6000-jidu6j11-6611
-\tSUPPORTED_DEVICES := jiorouter,ax6000-jidu6j11-6611 jiorouter,ax6000-jidu6j11 jio,jidu6811
+\tSUPPORTED_DEVICES := jiorouter,ax6000-jidu6j11-6611 jio,jidu6611
 endef
 TARGET_DEVICES += jiorouter_ax6000-jidu6j11-6611
 
@@ -50,7 +50,7 @@ define Device/jiorouter_ax6000-jidu6j11-6411
 \t$(call Device/jiorouter_ax6000-jidu6j11)
 \tDEVICE_VARIANT := JIDU6J11-6411
 \tDEVICE_DTS := ipq9554-jiorouter-ax6000-jidu6j11-6411
-\tSUPPORTED_DEVICES := jiorouter,ax6000-jidu6j11-6411 jiorouter,ax6000-jidu6j11 jio,jidu6811
+\tSUPPORTED_DEVICES := jiorouter,ax6000-jidu6j11-6411 jio,jidu6411
 endef
 TARGET_DEVICES += jiorouter_ax6000-jidu6j11-6411
 
@@ -58,7 +58,7 @@ define Device/jiorouter_ax6000-jidu6j11-6111
 \t$(call Device/jiorouter_ax6000-jidu6j11)
 \tDEVICE_VARIANT := JIDU6J11-6111
 \tDEVICE_DTS := ipq9554-jiorouter-ax6000-jidu6j11-6111
-\tSUPPORTED_DEVICES := jiorouter,ax6000-jidu6j11-6111 jiorouter,ax6000-jidu6j11 jio,jidu6811
+\tSUPPORTED_DEVICES := jiorouter,ax6000-jidu6j11-6111 jio,jidu6111
 endef
 TARGET_DEVICES += jiorouter_ax6000-jidu6j11-6111
 
@@ -67,7 +67,7 @@ define Device/jio_jidu6811
 \tDEVICE_VENDOR := Jio
 \tDEVICE_MODEL := JIDU6811
 \tDEVICE_DTS := ipq9574-jidu6811
-\tSUPPORTED_DEVICES := jio,jidu6811 jiorouter,ax6000-jidu6j11-6811 jiorouter,ax6000-jidu6j11
+\tSUPPORTED_DEVICES := jio,jidu6811 jiorouter,ax6000-jidu6j11-6811
 endef
 TARGET_DEVICES += jio_jidu6811
 
@@ -76,7 +76,7 @@ define Device/jio_jidu6911
 \tDEVICE_VENDOR := Jio
 \tDEVICE_MODEL := JIDU6911
 \tDEVICE_DTS := ipq9574-jidu6911
-\tSUPPORTED_DEVICES := jio,jidu6911 jio,jidu6811 jiorouter,ax6000-jidu6j11-6911 jiorouter,ax6000-jidu6j11
+\tSUPPORTED_DEVICES := jio,jidu6911 jiorouter,ax6000-jidu6j11-6911
 endef
 TARGET_DEVICES += jio_jidu6911
 """

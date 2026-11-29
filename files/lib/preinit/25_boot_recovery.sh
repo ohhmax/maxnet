@@ -5,7 +5,7 @@
 
 do_boot_recovery() {
 	local bc=0
-	if command -v fw_printenv >/dev/null 2>&1; then
+	if [ -s /etc/fw_env.config ] && grep -q '^/dev/mtd' /etc/fw_env.config 2>/dev/null && command -v fw_printenv >/dev/null 2>&1; then
 		bc=$(fw_printenv bootcount 2>/dev/null | awk -F= '{print $2}')
 	fi
 	[ -z "$bc" ] && bc=0
@@ -39,7 +39,7 @@ do_boot_recovery() {
 
 	# Increment bootcount for current boot attempt
 	local next_bc=$((bc + 1))
-	if command -v fw_setenv >/dev/null 2>&1; then
+	if [ -s /etc/fw_env.config ] && grep -q '^/dev/mtd' /etc/fw_env.config 2>/dev/null && command -v fw_setenv >/dev/null 2>&1; then
 		fw_setenv bootcount "$next_bc" 2>/dev/null || true
 	fi
 	echo "MAXNET Recovery Guard: bootcount=$next_bc (threshold=3)" > /dev/kmsg 2>/dev/null || true

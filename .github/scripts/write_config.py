@@ -103,6 +103,7 @@ if args.target == "qualcommbe":
     target_config = [
         "CONFIG_TARGET_qualcommbe=y",
         "CONFIG_TARGET_qualcommbe_ipq95xx=y",
+        "CONFIG_TARGET_MULTI_PROFILE=y",
         "CONFIG_TARGET_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6j11-6811=y",
         "CONFIG_TARGET_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6j11-6911=y",
         "CONFIG_TARGET_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6j11-6611=y",
@@ -141,21 +142,21 @@ else: # mediatek
     target_config = [
         "CONFIG_TARGET_mediatek=y",
         "CONFIG_TARGET_mediatek_filogic=y",
-        "CONFIG_TARGET_mediatek_filogic_DEVICE_jiorouter_ax6000-jidu6j01=y",
-        "CONFIG_TARGET_mediatek_filogic_DEVICE_jiorouter_ax6000-jidu6101=y",
-        "CONFIG_TARGET_mediatek_filogic_DEVICE_jiorouter_ax6000-jidu6801=y",
-        "CONFIG_TARGET_mediatek_filogic_DEVICE_jiorouter_ax6000-jidu6401=y",
+        "CONFIG_TARGET_MULTI_PROFILE=y",
+        "# CONFIG_TARGET_ALL_PROFILES is not set",
+        "# CONFIG_TARGET_PER_DEVICE_ROOTFS is not set",
+        "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_jiorouter_ax6000-jidu6j01=y",
+        "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_jiorouter_ax6000-jidu6101=y",
+        "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_jiorouter_ax6000-jidu6801=y",
+        "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_jiorouter_ax6000-jidu6401=y",
         "CONFIG_TARGET_ROOTFS_INITRAMFS=y",
         "CONFIG_DEVEL=y",
         "CONFIG_CCACHE=y",
 
-        # MediaTek Ethernet & Switch support
-        "CONFIG_PACKAGE_kmod-mt753x=y",
-        "CONFIG_PACKAGE_kmod-hwmon-pwmfan=y",
-
-        # MediaTek MT7986 Wi-Fi 6 Filogic
+        # MediaTek MT7986 Wi-Fi 6 Filogic & Hardware Offloading
         "CONFIG_PACKAGE_kmod-mt7915e=y",
-        "CONFIG_PACKAGE_mt7986-firmware=y",
+        "CONFIG_PACKAGE_kmod-mt7986-firmware=y",
+        "CONFIG_PACKAGE_mt7986-wo-firmware=y",
     ]
 
 full_config = target_config + common_packages

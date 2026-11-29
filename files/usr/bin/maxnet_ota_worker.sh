@@ -56,18 +56,22 @@ case "$BOARD_NAME" in
 esac
 
 if [ -n "$EXPECTED_MODEL" ] && [ "$EXPECTED_MODEL" != "unknown" ]; then
-    if [ "$DEV_KEY" != "$EXPECTED_MODEL" ]; then
+    NORM_DEV="$DEV_KEY"
+    NORM_EXP="$EXPECTED_MODEL"
+    case "$NORM_EXP" in jidu6601|jidu6701|jidu6201) [ "$NORM_DEV" = "jidu6j01" ] && NORM_EXP="jidu6j01" ;; esac
+    if [ "$NORM_DEV" != "$NORM_EXP" ]; then
         set_status "error" 0 "Hardware mismatch: Image is targeted for $EXPECTED_MODEL, but this router is $DEV_KEY ($BOARD_NAME). Upgrade aborted." 0 0
         exit 1
     fi
 fi
 
 # 2. Anti-Rollback Guard
-CURRENT_BUILD=$(grep '^BUILD=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"'\')
+CURRENT_BUILD=$(grep '^BUILD=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"' | tr -d "'")
 [ -z "$CURRENT_BUILD" ] && CURRENT_BUILD=$(grep -o '#[0-9]*' /etc/banner 2>/dev/null | tr -d '#' | head -n 1)
-[ -z "$CURRENT_BUILD" ] && CURRENT_BUILD=0
+case "$CURRENT_BUILD" in ''|*[!0-9]*) CURRENT_BUILD=0 ;; esac
+case "$LATEST_BUILD" in ''|*[!0-9]*) LATEST_BUILD=0 ;; esac
 
-if [ -n "$LATEST_BUILD" ] && [ "$LATEST_BUILD" -gt 0 ] && [ "$CURRENT_BUILD" -gt 0 ]; then
+if [ "$LATEST_BUILD" -gt 0 ] && [ "$CURRENT_BUILD" -gt 0 ]; then
     if [ "$LATEST_BUILD" -lt "$CURRENT_BUILD" ]; then
         set_status "error" 0 "Anti-Rollback Protection: Incoming build #$LATEST_BUILD is older than running build #$CURRENT_BUILD. Upgrade rejected." 0 0
         exit 1

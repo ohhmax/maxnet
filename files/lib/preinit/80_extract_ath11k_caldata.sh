@@ -1,6 +1,7 @@
 #!/bin/sh
 
 do_extract_ath11k_caldata() {
+	grep -q 'qcom,ipq' /proc/device-tree/compatible 2>/dev/null || return 0
 	. /lib/functions.sh
 
 	local art=""

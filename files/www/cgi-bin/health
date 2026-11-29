@@ -16,10 +16,10 @@ BOARD=$(cat /tmp/sysinfo/board_name 2>/dev/null)
 COMPAT=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null)
 SOC_NAME="Qualcomm IPQ5018"
 case "$BOARD $COMPAT" in
-  *ipq95*|*jidu6911*|*jidu6j11*|*al02*) SOC_NAME="Qualcomm IPQ9574" ;;
-  *ipq53*|*jidu6801*) SOC_NAME="Qualcomm IPQ5332" ;;
-  *ipq60*|*jidu6611*|*jidu6601*) SOC_NAME="Qualcomm IPQ6018" ;;
-  *mt7986*|*filogic*) SOC_NAME="MediaTek MT7986A" ;;
+  *mt7986*|*filogic*|*jidu6[124678j]01*) SOC_NAME="MediaTek MT7986A" ;;
+  *ipq95*|*jidu6[14689j]11*|*al02*) SOC_NAME="Qualcomm IPQ9574" ;;
+  *ipq53*) SOC_NAME="Qualcomm IPQ5332" ;;
+  *ipq60*) SOC_NAME="Qualcomm IPQ6018" ;;
 esac
 
 cat << JSON

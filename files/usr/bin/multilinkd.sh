@@ -26,10 +26,16 @@ sysctl -w net.ipv4.fib_multipath_use_neigh=1 >/dev/null 2>&1
 
 get_speed_type() {
     dev="$1"
-    if [ "$dev" = "wan" ]; then
-        echo "wan"
-        return
-    fi
+    case "$dev" in
+        wan|pppoe-*|ppp*)
+            echo "wan"
+            return
+            ;;
+        wwan*|phy*-sta*|wlan*)
+            echo "repeater"
+            return
+            ;;
+    esac
     usb_spd=$(cat /sys/class/net/$dev/device/../speed 2>/dev/null || cat /sys/class/net/$dev/device/speed 2>/dev/null || echo "480")
     if [ "$usb_spd" -ge 5000 ]; then
         echo "usb3"
@@ -42,10 +48,20 @@ get_speed_type() {
 
 get_dev_model() {
     dev="$1"
-    if [ "$dev" = "wan" ]; then
-        echo "Gigabit Ethernet WAN"
-        return
-    fi
+    case "$dev" in
+        pppoe-*|ppp*)
+            echo "PPPoE Broadband WAN ($dev)"
+            return
+            ;;
+        wan)
+            echo "Gigabit Ethernet WAN"
+            return
+            ;;
+        wwan*|phy*-sta*|wlan*)
+            echo "Wi-Fi Repeater WAN ($dev)"
+            return
+            ;;
+    esac
     ser=$(cat /sys/class/net/$dev/device/../serial 2>/dev/null || cat /sys/class/net/$dev/device/serial 2>/dev/null)
     prod=$(cat /sys/class/net/$dev/device/../product 2>/dev/null || cat /sys/class/net/$dev/device/product 2>/dev/null)
     manuf=$(cat /sys/class/net/$dev/device/../manufacturer 2>/dev/null || cat /sys/class/net/$dev/device/manufacturer 2>/dev/null)
@@ -105,18 +121,26 @@ while true; do
 
     CANDIDATE_DEVS=""
 
-    # Check Ethernet WAN (only if not bridged into LAN)
+    # Check Ethernet WAN (direct unbridged wan, or pppoe/ppp L3 tunnel) & Wi-Fi repeaters
     if [ -d "/sys/class/net/wan" ] && [ ! -d "/sys/class/net/wan/brport" ]; then
         wan_carrier=$(cat /sys/class/net/wan/carrier 2>/dev/null || echo "0")
         [ "$wan_carrier" = "1" ] && CANDIDATE_DEVS="wan"
     fi
 
-    # Check USB / tether interfaces
-    for d in /sys/class/net/usb* /sys/class/net/rndis* /sys/class/net/ncm* /sys/class/net/eth*; do
+    # Check PPPoE/PPP, USB/tether, and Wireless STA interfaces
+    for d in /sys/class/net/pppoe-* /sys/class/net/ppp* /sys/class/net/usb* /sys/class/net/rndis* /sys/class/net/ncm* /sys/class/net/wwan* /sys/class/net/phy*-sta* /sys/class/net/eth*; do
         [ -d "$d" ] || continue
         iname=$(basename "$d")
         case "$iname" in
             lan*|br-lan|lo|wan) continue ;;
+            eth*)
+                # Skip internal SoC DSA conduits and bridge slave ports; only allow USB Ethernet dongles
+                [ -d "$d/dsa" ] || [ -d "$d/brport" ] && continue
+                case "$(readlink -f "$d/device" 2>/dev/null)" in
+                    */usb*) ;;
+                    *) continue ;;
+                esac
+                ;;
         esac
         CANDIDATE_DEVS="$CANDIDATE_DEVS $iname"
     done
@@ -126,8 +150,17 @@ while true; do
     for iface in $CANDIDATE_DEVS; do
         (
             carrier=$(cat /sys/class/net/$iface/carrier 2>/dev/null || echo "0")
+            case "$iface" in
+                pppoe-*|ppp*)
+                    oper=$(cat /sys/class/net/$iface/operstate 2>/dev/null || echo "unknown")
+                    [ "$oper" = "up" ] || [ "$oper" = "unknown" ] && carrier="1"
+                    ;;
+            esac
             ip_addr=$(ip -4 a show dev "$iface" 2>/dev/null | awk '/inet / {print $2}' | awk -F'/' '{print $1}' | head -n 1)
             gw=$(get_gateway "$iface")
+            if [ -z "$gw" ]; then
+                gw=$(ip -4 a show dev "$iface" 2>/dev/null | awk '/peer / {for (i=1;i<=NF;i++) if ($i=="peer") {split($(i+1),a,"/"); print a[1]; exit}}')
+            fi
             health="0"
             if [ "$carrier" = "1" ] && [ -n "$ip_addr" ] && [ -n "$gw" ]; then
                 tbl_id=100
@@ -139,8 +172,10 @@ while true; do
                     usb4) tbl_id=104 ;;
                     usb5) tbl_id=105 ;;
                     wan)  tbl_id=99 ;;
+                    pppoe-*|ppp*) tbl_id=98 ;;
+                    *) tbl_id=106 ;;
                 esac
-                ip route replace default via "$gw" dev "$iface" table $tbl_id 2>/dev/null
+                ip route replace default via "$gw" dev "$iface" table $tbl_id 2>/dev/null || ip route replace default dev "$iface" table $tbl_id 2>/dev/null
                 ip rule add from "$ip_addr" table $tbl_id priority $tbl_id 2>/dev/null || true
                 if ping -c 1 -W 1 -I "$ip_addr" 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 1 -I "$ip_addr" 8.8.8.8 >/dev/null 2>&1; then
                     health="1"
@@ -164,8 +199,17 @@ while true; do
     for iface in $CANDIDATE_DEVS; do
         TOTAL_SLOTS=$((TOTAL_SLOTS + 1))
         carrier=$(cat /sys/class/net/$iface/carrier 2>/dev/null || echo "0")
+        case "$iface" in
+            pppoe-*|ppp*)
+                oper=$(cat /sys/class/net/$iface/operstate 2>/dev/null || echo "unknown")
+                [ "$oper" = "up" ] || [ "$oper" = "unknown" ] && carrier="1"
+                ;;
+        esac
         ip_addr=$(ip -4 a show dev "$iface" 2>/dev/null | awk '/inet / {print $2}' | awk -F'/' '{print $1}' | head -n 1)
         gw=$(get_gateway "$iface")
+        if [ -z "$gw" ]; then
+            gw=$(ip -4 a show dev "$iface" 2>/dev/null | awk '/peer / {for (i=1;i<=NF;i++) if ($i=="peer") {split($(i+1),a,"/"); print a[1]; exit}}')
+        fi
         stype=$(get_speed_type "$iface")
         model=$(get_dev_model "$iface")
 
@@ -178,7 +222,7 @@ while true; do
             ONLINE_DEVS="$ONLINE_DEVS $iface"
             
             # Dynamic weighting for proportionate bandwidth aggregation (e.g. 500M 5G + 50M 4G):
-            # USB 3.0 / 5G gets weight 5, USB 2.0 / 4G gets weight 1
+            # USB 3.0 / 5G / Fiber WAN gets weight 5, USB 2.0 / 4G gets weight 1
             weight=1
             if [ "$stype" = "usb3" ] || [ "$stype" = "wan" ]; then
                 weight=5
@@ -186,13 +230,21 @@ while true; do
                 weight=5
             fi
 
-            ONLINE_GW_PARTS="$ONLINE_GW_PARTS nexthop via $gw dev $iface weight $weight"
+            if [ -n "$gw" ]; then
+                ONLINE_GW_PARTS="$ONLINE_GW_PARTS nexthop via $gw dev $iface weight $weight"
+            else
+                ONLINE_GW_PARTS="$ONLINE_GW_PARTS nexthop dev $iface weight $weight"
+            fi
             SINGLE_GW="$gw"
             SINGLE_DEV="$iface"
         elif [ -n "$ip_addr" ] && [ "$carrier" = "1" ]; then
             st="NO_INTERNET"
             # Purge lingering default routes for no-internet interfaces
-            ip route del default via "$gw" dev "$iface" 2>/dev/null
+            if [ -n "$gw" ]; then
+                ip route del default via "$gw" dev "$iface" 2>/dev/null
+            else
+                ip route del default dev "$iface" 2>/dev/null
+            fi
         else
             st="STANDBY"
             ip route del default dev "$iface" 2>/dev/null
@@ -211,6 +263,10 @@ while true; do
         [ "$stype" = "usb3" ] && slot_label="USB 3.0"
         [ "$stype" = "usb2" ] && slot_label="USB 2.0"
         [ "$stype" = "wan" ] && slot_label="Gigabit WAN"
+        [ "$stype" = "repeater" ] && slot_label="Wi-Fi Repeater"
+        case "$iface" in
+            pppoe-*|ppp*) slot_label="PPPoE WAN" ;;
+        esac
 
         item="{\"id\":\"$iface\",\"slot\":$TOTAL_SLOTS,\"label\":\"$slot_label #$TOTAL_SLOTS\",\"type\":\"$stype\",\"status\":\"$st\",\"model\":\"$model\",\"ip\":\"${ip_addr:---}\",\"gw\":\"${gw:---}\",\"speed_mbps\":$rate_mbps,\"rx_bytes\":$rx_b,\"tx_bytes\":$tx_b}"
 
@@ -237,7 +293,11 @@ while true; do
         CURR_SIG="ECMP:$ONLINE_GW_PARTS"
     elif [ "$ONLINE_COUNT" -eq 1 ]; then
         MODE="FAILOVER SINGLE ACTIVE"
-        CURR_SIG="SINGLE:via $SINGLE_GW dev $SINGLE_DEV"
+        if [ -n "$SINGLE_GW" ]; then
+            CURR_SIG="SINGLE:via $SINGLE_GW dev $SINGLE_DEV"
+        else
+            CURR_SIG="SINGLE:dev $SINGLE_DEV"
+        fi
     else
         MODE="OFFLINE"
         CURR_SIG="OFFLINE"
@@ -247,12 +307,26 @@ while true; do
     [ -f "$ACTIVE_SIG_FILE" ] && PREV_SIG=$(cat "$ACTIVE_SIG_FILE" 2>/dev/null)
 
     # Reapply route only if signature changed or kernel default route is missing
-    ROUTE_EXISTS=$(ip route show default 2>/dev/null | grep -E 'nexthop|via')
+    ROUTE_EXISTS=$(ip route show default 2>/dev/null | grep -E 'nexthop|via|dev')
     if [ "$CURR_SIG" != "$PREV_SIG" ] || [ -z "$ROUTE_EXISTS" ]; then
         if [ "$ONLINE_COUNT" -gt 1 ]; then
             ip route replace default scope global $ONLINE_GW_PARTS 2>/dev/null
         elif [ "$ONLINE_COUNT" -eq 1 ]; then
-            ip route replace default scope global via "$SINGLE_GW" dev "$SINGLE_DEV" 2>/dev/null
+            HAS_ECMP=$(ip route show default 2>/dev/null | grep -c 'nexthop')
+            HAS_DEV_DEFAULT=$(ip route show default dev "$SINGLE_DEV" 2>/dev/null | grep -c '^default')
+            APPLY_SINGLE=1
+            case "$SINGLE_DEV" in
+                pppoe-*|ppp*)
+                    [ "${HAS_ECMP:-0}" -eq 0 ] && [ "${HAS_DEV_DEFAULT:-0}" -gt 0 ] && APPLY_SINGLE=0
+                    ;;
+            esac
+            if [ "$APPLY_SINGLE" -eq 1 ]; then
+                if [ -n "$SINGLE_GW" ]; then
+                    ip route replace default scope global via "$SINGLE_GW" dev "$SINGLE_DEV" 2>/dev/null
+                else
+                    ip route replace default scope global dev "$SINGLE_DEV" 2>/dev/null
+                fi
+            fi
         fi
         echo "$CURR_SIG" > "$ACTIVE_SIG_FILE"
     fi

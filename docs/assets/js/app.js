@@ -19,6 +19,8 @@ const KNOWN_MODELS = [
 ];
 
 const QUALCOMM_MODELS = ["jidu6911", "jidu6811", "jidu6611", "jidu6411", "jidu6111"];
+const MEDIATEK_MODELS = ["jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6101", "jidu6j01"];
+const UNIFIED_JIDU6J01_ALIASES = ["jidu6601", "jidu6701", "jidu6201"];
 const STORAGE_KEY_MODEL = "maxnet_selected_model";
 const DEFAULT_MODEL = "jidu6911";
 
@@ -153,6 +155,11 @@ async function fetchTestedFirmware(modelId) {
   // Filter ONLY tested === true
   const testedVersions = versions.filter(v => v.tested === true);
   if (testedVersions.length === 0) {
+    if (UNIFIED_JIDU6J01_ALIASES.includes(modelId.toLowerCase())) {
+      const unifiedVersions = await fetchTestedFirmware("jidu6j01");
+      modelDataCache[modelId] = unifiedVersions;
+      return unifiedVersions;
+    }
     modelDataCache[modelId] = [];
     return [];
   }
@@ -413,9 +420,9 @@ async function updateFirmwareView() {
   const ubiUrl = version.factory_url || `${baseReleaseUrl}/${factoryName}`;
   const hasFactory = Boolean(model.hasFactory && version.url);
 
-  const itbName = `maxnet-${model.id}-initramfs.itb`;
   const itbSourceVersion = version.itb_url ? version : testedVersions.find(v => v.itb_url);
-  const itbUrl = version.itb_url || (itbSourceVersion ? itbSourceVersion.itb_url : (baseReleaseUrl && version.build >= 56 ? `${baseReleaseUrl}/${itbName}` : ""));
+  const itbUrl = version.itb_url || (itbSourceVersion ? itbSourceVersion.itb_url : (baseReleaseUrl && version.build >= 56 ? `${baseReleaseUrl}/maxnet-${model.id}-initramfs.itb` : ""));
+  const itbName = itbUrl ? itbUrl.split("/").pop() : `maxnet-${model.id}-initramfs.itb`;
   const itbSha = version.itb_sha256 || (itbSourceVersion ? itbSourceVersion.itb_sha256 : "");
   const hasItb = Boolean(itbUrl);
 
@@ -568,152 +575,157 @@ async function updateFirmwareView() {
   }
 }
 
-// Render Flashing Guide: All Qualcomm models share the verified IPQ9574 guide, MediaTek is Coming Soon
+function renderCmdBox(cmd) {
+  return `
+    <div class="cmd-box-3d">
+      <code>${escapeHtml(cmd)}</code>
+      <button class="cmd-copy-3d" onclick="copySnippet(this)">
+        ${ICONS.copy}
+        <span>Copy</span>
+      </button>
+    </div>
+  `;
+}
+
+function renderGuideStepHead(num, title, iconSvg) {
+  return `
+    <div class="step-head-hero">
+      <span class="step-giant-num">${num}</span>
+      <div class="step-hero-title">
+        <h2 class="step-heading">
+          <span>${escapeHtml(title)}</span>
+          ${iconSvg}
+        </h2>
+      </div>
+    </div>
+  `;
+}
+
+function renderPrerequisitesStep(model, platformNote) {
+  return `
+    <div class="guide-step-section">
+      ${renderGuideStepHead(1, "PREREQUISITES", ICONS.tools)}
+      <p class="step-desc-mono">Required Hardware (${escapeHtml(platformNote)}):</p>
+      <ul class="clean-list">
+        <li>Jio AirFiber IDU Router (<strong>${escapeHtml(model.name)}</strong>)</li>
+        <li>USB-to-UART 3.3V Serial Adapter (CP2102, CH340, FT232, PL2303)</li>
+        <li>Ethernet Cable (Cat5e / Cat6)</li>
+        <li>Linux PC (Ubuntu / Debian / Fedora / Arch)</li>
+      </ul>
+
+      <p class="step-desc-mono" style="margin-top: 14px;">Install Required Tools:</p>
+      <div class="distro-badge">${ICONS.debian}<span>Ubuntu / Debian</span></div>
+      ${renderCmdBox("sudo apt update && sudo apt install -y minicom tftpd-hpa curl")}
+
+      <div class="distro-badge">${ICONS.arch}<span>Arch Linux</span></div>
+      ${renderCmdBox("sudo pacman -Syu --needed minicom tftp-hpa curl")}
+
+      <p class="step-desc-mono" style="margin-top: 14px;">Grant Permanent Serial Port Permissions:</p>
+      <div class="distro-badge">${ICONS.debian}<span>Ubuntu / Debian</span></div>
+      ${renderCmdBox(`echo 'KERNEL=="ttyUSB*", MODE="0666", GROUP="dialout"' | sudo tee /etc/udev/rules.d/99-ttyusb.rules && sudo usermod -aG dialout,tty $USER && sudo udevadm control --reload-rules && sudo udevadm trigger`)}
+
+      <div class="distro-badge">${ICONS.arch}<span>Arch Linux</span></div>
+      ${renderCmdBox(`echo 'KERNEL=="ttyUSB*", MODE="0666", GROUP="uucp"' | sudo tee /etc/udev/rules.d/99-ttyusb.rules && sudo usermod -aG uucp,tty $USER && sudo udevadm control --reload-rules && sudo udevadm trigger`)}
+      <div class="step-indicator-bar" aria-hidden="true"></div>
+    </div>
+  `;
+}
+
+function renderSerialUartStep(extraNote) {
+  return `
+    <div class="guide-step-section">
+      ${renderGuideStepHead(2, "SERIAL UART", ICONS.plug)}
+      <p class="step-desc-mono">Header Pin Connections (Mobile-Fit Matrix):</p>
+      <div class="uart-pin-matrix">
+        <div class="pin-pair">
+          <span class="pin-badge uart">UART GND</span>
+          <span class="pin-connector">&harr;</span>
+          <span class="pin-badge router">ROUTER GND</span>
+        </div>
+        <div class="pin-pair">
+          <span class="pin-badge uart">UART TX</span>
+          <span class="pin-connector">&rarr;</span>
+          <span class="pin-badge router">ROUTER RX</span>
+        </div>
+        <div class="pin-pair">
+          <span class="pin-badge uart">UART RX</span>
+          <span class="pin-connector">&larr;</span>
+          <span class="pin-badge router">ROUTER TX</span>
+        </div>
+      </div>
+
+      <div class="notice-3d">
+        <strong>Critical:</strong> Do NOT connect the VCC (3.3V / 5V) pin. Power router using its original 12V DC wall adapter only.${extraNote ? " " + escapeHtml(extraNote) : ""}
+      </div>
+
+      <p class="step-desc-mono" style="margin-top: 10px;">Open Serial Console:</p>
+      ${renderCmdBox("minicom -D /dev/ttyUSB0 -b 115200")}
+      <div class="step-indicator-bar" aria-hidden="true"></div>
+    </div>
+  `;
+}
+
+function renderSystemAccessStep(extraNotesHtml = "") {
+  return `
+    <div class="guide-step-section">
+      ${renderGuideStepHead(5, "SYSTEM ACCESS", ICONS.wifi)}
+      <p class="step-desc-mono">Within 10–15 seconds of RAM booting:</p>
+      <ul class="clean-list">
+        <li><strong>Web Interface</strong>: <a href="http://10.0.0.1" target="_blank" style="text-decoration: underline; color: var(--text-main);">http://10.0.0.1</a> (or <code>http://10.0.0.254</code>) &bull; No password / Admin setup</li>
+        <li><strong>SSH Terminal</strong>: <code>ssh root@10.0.0.1</code> (no password)</li>
+        <li><strong>Wi-Fi SSIDs</strong>: <code>MAXNET</code> (2.4 GHz) and <code>MAXNET-5G</code> (5 GHz)</li>
+      </ul>
+      ${extraNotesHtml}
+      <div class="step-indicator-bar" aria-hidden="true"></div>
+    </div>
+  `;
+}
+
+function renderPlatformSwitchHeader(model, isQualcomm) {
+  const isMediaTek = !isQualcomm;
+  return `
+    <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-bottom:26px; padding-bottom:16px; border-bottom:1px solid var(--border);">
+      <div style="display:flex; flex-direction:column; gap:3px;">
+        <span class="about-badge">${isQualcomm ? "QUALCOMM IPQ95xx SERIES" : "MEDIATEK FILOGIC MT7986A SERIES"}</span>
+        <span style="font-size:13px; color:var(--text-muted);">Showing hardware flashing guide for <strong style="color:var(--text-main);">${escapeHtml(model.name)}</strong> (${escapeHtml(model.soc || (isQualcomm ? "Qualcomm IPQ9574" : "MediaTek MT7986A"))})</span>
+      </div>
+      <div style="display:inline-flex; gap:6px; background:var(--bg-recessed); border:1px solid var(--border); padding:4px; border-radius:10px;">
+        <button type="button" onclick="window.selectGuidePlatform('qualcomm')" style="border:none; cursor:pointer; padding:6px 12px; border-radius:7px; font-size:11.5px; font-weight:700; ${isQualcomm ? "background:var(--btn-primary-bg); color:var(--btn-primary-text);" : "background:transparent; color:var(--text-muted);"}">Qualcomm IPQ95xx</button>
+        <button type="button" onclick="window.selectGuidePlatform('mediatek')" style="border:none; cursor:pointer; padding:6px 12px; border-radius:7px; font-size:11.5px; font-weight:700; ${isMediaTek ? "background:var(--btn-primary-bg); color:var(--btn-primary-text);" : "background:transparent; color:var(--text-muted);"}">MediaTek MT7986A</button>
+      </div>
+    </div>
+  `;
+}
+
+window.selectGuidePlatform = function(platform) {
+  const targetModel = platform === "mediatek" ? "jidu6801" : "jidu6911";
+  const currentIsMtk = MEDIATEK_MODELS.includes(selectedModelId);
+  if ((platform === "mediatek" && !currentIsMtk) || (platform === "qualcomm" && currentIsMtk)) {
+    handleModelChange(targetModel);
+  }
+  switchTab("guide");
+};
+
+// Render Flashing Guide dynamically for both Qualcomm IPQ95xx and MediaTek Filogic MT7986A routers
 function renderFlashingGuide(modelId) {
   const guideArea = document.getElementById("guideContentArea");
   if (!guideArea) return;
 
-  const model = KNOWN_MODELS.find(m => m.id === modelId) || { id: modelId, name: modelId.toUpperCase() };
-  const isQualcomm = QUALCOMM_MODELS.includes(model.id.toLowerCase());
+  const model = KNOWN_MODELS.find(m => m.id === modelId) || { id: modelId, name: modelId.toUpperCase(), soc: "" };
+  const lowerId = model.id.toLowerCase();
+  const isQualcomm = QUALCOMM_MODELS.includes(lowerId);
+  const isMediaTek = MEDIATEK_MODELS.includes(lowerId);
 
-  // All Qualcomm devices (JIDU6911, JIDU6811, JIDU6611, JIDU6411, JIDU6111) share the verified IPQ9574 flashing method
   if (isQualcomm) {
     guideArea.innerHTML = `
+      ${renderPlatformSwitchHeader(model, true)}
       <div class="guide-flow">
-        <!-- Step 1: Prerequisites & PC Setup -->
-        <div class="guide-step-section">
-          <div class="step-head-hero">
-            <span class="step-giant-num">1</span>
-            <div class="step-hero-title">
-              <h2 class="step-heading">
-                <span>PREREQUISITES</span>
-                ${ICONS.tools}
-              </h2>
-            </div>
-          </div>
-          
-          <p class="step-desc-mono">Required Hardware:</p>
-          <ul class="clean-list">
-            <li>Jio AirFiber IDU Router (<strong>${escapeHtml(model.name)}</strong>)</li>
-            <li>USB-to-UART 3.3V Serial Adapter (CP2102, CH340, FT232, PL2303)</li>
-            <li>Ethernet Cable (Cat5e / Cat6)</li>
-            <li>Linux PC (Ubuntu / Debian / Fedora / Arch)</li>
-          </ul>
-
-          <p class="step-desc-mono" style="margin-top: 14px;">Install Required Tools:</p>
-          
-          <div class="distro-badge">
-            ${ICONS.debian}
-            <span>Ubuntu / Debian</span>
-          </div>
-          <div class="cmd-box-3d">
-            <code>sudo apt update &amp;&amp; sudo apt install -y minicom tftpd-hpa curl</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-
-          <div class="distro-badge">
-            ${ICONS.arch}
-            <span>Arch Linux</span>
-          </div>
-          <div class="cmd-box-3d">
-            <code>sudo pacman -Syu --needed minicom tftp-hpa curl</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-
-          <p class="step-desc-mono" style="margin-top: 14px;">Grant Permanent Serial Port Permissions:</p>
-
-          <div class="distro-badge">
-            ${ICONS.debian}
-            <span>Ubuntu / Debian</span>
-          </div>
-          <div class="cmd-box-3d">
-            <code>echo 'KERNEL=="ttyUSB*", MODE="0666", GROUP="dialout"' | sudo tee /etc/udev/rules.d/99-ttyusb.rules &amp;&amp; sudo usermod -aG dialout,tty $USER &amp;&amp; sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-
-          <div class="distro-badge">
-            ${ICONS.arch}
-            <span>Arch Linux</span>
-          </div>
-          <div class="cmd-box-3d">
-            <code>echo 'KERNEL=="ttyUSB*", MODE="0666", GROUP="uucp"' | sudo tee /etc/udev/rules.d/99-ttyusb.rules &amp;&amp; sudo usermod -aG uucp,tty $USER &amp;&amp; sudo udevadm control --reload-rules &amp;&amp; sudo udevadm trigger</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-
-          <div class="step-indicator-bar" aria-hidden="true"></div>
-        </div>
-
-        <!-- Step 2: Hardware Serial UART Connection -->
-        <div class="guide-step-section">
-          <div class="step-head-hero">
-            <span class="step-giant-num">2</span>
-            <div class="step-hero-title">
-              <h2 class="step-heading">
-                <span>SERIAL UART</span>
-                ${ICONS.plug}
-              </h2>
-            </div>
-          </div>
-
-          <p class="step-desc-mono">Header Pin Connections (Mobile-Fit Matrix):</p>
-          <div class="uart-pin-matrix">
-            <div class="pin-pair">
-              <span class="pin-badge uart">UART GND</span>
-              <span class="pin-connector">&harr;</span>
-              <span class="pin-badge router">ROUTER GND</span>
-            </div>
-            <div class="pin-pair">
-              <span class="pin-badge uart">UART TX</span>
-              <span class="pin-connector">&rarr;</span>
-              <span class="pin-badge router">ROUTER RX</span>
-            </div>
-            <div class="pin-pair">
-              <span class="pin-badge uart">UART RX</span>
-              <span class="pin-connector">&larr;</span>
-              <span class="pin-badge router">ROUTER TX</span>
-            </div>
-          </div>
-
-          <div class="notice-3d">
-            <strong>Critical:</strong> Do NOT connect the VCC (3.3V / 5V) pin. Power router using its original 12V DC wall adapter only.
-          </div>
-
-          <p class="step-desc-mono" style="margin-top: 10px;">Open Serial Console:</p>
-          <div class="cmd-box-3d">
-            <code>minicom -D /dev/ttyUSB0 -b 115200</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-
-          <div class="step-indicator-bar" aria-hidden="true"></div>
-        </div>
+        ${renderPrerequisitesStep(model, "Qualcomm IPQ9574 / IPQ9554")}
+        ${renderSerialUartStep("")}
 
         <!-- Step 3: U-Boot Credentials Retrieval -->
         <div class="guide-step-section">
-          <div class="step-head-hero">
-            <span class="step-giant-num">3</span>
-            <div class="step-hero-title">
-              <h2 class="step-heading">
-                <span>U-BOOT AUTH</span>
-                ${ICONS.key}
-              </h2>
-            </div>
-          </div>
-
+          ${renderGuideStepHead(3, "U-BOOT AUTH", ICONS.key)}
           <p class="step-desc-mono">Console Login Formula:</p>
           <ul class="clean-list">
             <li><strong>Username</strong>: Last 8 digits of RSN printed on router barcode sticker.</li>
@@ -721,217 +733,153 @@ function renderFlashingGuide(modelId) {
           </ul>
 
           <p class="step-desc-mono" style="margin-top: 10px;">Extract Directly from Stock SSH (if accessible):</p>
-          <div class="cmd-box-3d">
-            <code>gm_factory_init.sh get uboot_passwd</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-          <div class="cmd-box-3d">
-            <code>/usr/bin/jioMfgData get ubootPasswd</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-          <div class="cmd-box-3d">
-            <code>strings /dev/mtd7 | grep -i pass</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-
+          ${renderCmdBox("gm_factory_init.sh get uboot_passwd")}
+          ${renderCmdBox("/usr/bin/jioMfgData get ubootPasswd")}
+          ${renderCmdBox("strings /dev/mtd7 | grep -i pass")}
           <div class="step-indicator-bar" aria-hidden="true"></div>
         </div>
 
         <!-- Step 4: Safe RAM Boot via TFTP -->
         <div class="guide-step-section">
-          <div class="step-head-hero">
-            <span class="step-giant-num">4</span>
-            <div class="step-hero-title">
-              <h2 class="step-heading">
-                <span>TFTP RAMBOOT</span>
-                ${ICONS.ram}
-              </h2>
-            </div>
-          </div>
-
+          ${renderGuideStepHead(4, "TFTP RAMBOOT", ICONS.ram)}
           <p class="step-desc-mono">Configure Static IP on PC (Connect Ethernet to LAN port):</p>
-          <div class="cmd-box-3d">
-            <code>sudo ip addr flush dev eth0 &amp;&amp; sudo ip addr add 192.168.1.2/24 dev eth0 &amp;&amp; sudo ip link set eth0 up</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
+          ${renderCmdBox("sudo ip addr flush dev eth0 && sudo ip addr add 192.168.1.2/24 dev eth0 && sudo ip link set eth0 up")}
 
           <p class="step-desc-mono" style="margin-top: 14px;">Download RAM Boot Image to PC TFTP Server:</p>
-          
-          <div class="distro-badge">
-            ${ICONS.debian}
-            <span>Ubuntu / Debian</span>
-          </div>
-          <div class="cmd-box-3d">
-            <code>sudo mkdir -p /srv/tftp &amp;&amp; sudo chmod -R 777 /srv/tftp &amp;&amp; sudo curl -sL https://github.com/ohhmax/maxnet/releases/latest/download/maxnet-${escapeHtml(model.id)}-initramfs.itb -o /srv/tftp/initramfs.itb &amp;&amp; sudo systemctl restart tftpd-hpa</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
+          <div class="distro-badge">${ICONS.debian}<span>Ubuntu / Debian</span></div>
+          ${renderCmdBox(`sudo mkdir -p /srv/tftp && sudo chmod -R 777 /srv/tftp && sudo curl -sL https://github.com/ohhmax/maxnet/releases/latest/download/maxnet-${model.id}-initramfs.itb -o /srv/tftp/initramfs.itb && sudo systemctl restart tftpd-hpa`)}
 
-          <div class="distro-badge">
-            ${ICONS.arch}
-            <span>Arch Linux</span>
-          </div>
-          <div class="cmd-box-3d">
-            <code>sudo mkdir -p /srv/tftp &amp;&amp; sudo chmod -R 777 /srv/tftp &amp;&amp; sudo curl -sL https://github.com/ohhmax/maxnet/releases/latest/download/maxnet-${escapeHtml(model.id)}-initramfs.itb -o /srv/tftp/initramfs.itb &amp;&amp; sudo systemctl restart tftpd.service</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
+          <div class="distro-badge">${ICONS.arch}<span>Arch Linux</span></div>
+          ${renderCmdBox(`sudo mkdir -p /srv/tftp && sudo chmod -R 777 /srv/tftp && sudo curl -sL https://github.com/ohhmax/maxnet/releases/latest/download/maxnet-${model.id}-initramfs.itb -o /srv/tftp/initramfs.itb && sudo systemctl restart tftpd.service`)}
 
           <p class="step-desc-mono" style="margin-top: 14px;">At the <code>IPQ9574#</code> prompt, enter commands one by one:</p>
-          <div class="cmd-box-3d">
-            <code>setenv ipaddr 192.168.1.10</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-          <div class="cmd-box-3d">
-            <code>setenv serverip 192.168.1.2</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-          <div class="cmd-box-3d">
-            <code>dcache off; icache off</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-          <div class="cmd-box-3d">
-            <code>setenv fdt_high</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-          <div class="cmd-box-3d">
-            <code>setenv initrd_high</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-          <div class="cmd-box-3d">
-            <code>setenv bootargs "console=ttyMSM0,115200n8 earlycon"</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-          <div class="cmd-box-3d">
-            <code>tftpboot 0x46000000 initramfs.itb</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-          <div class="cmd-box-3d">
-            <code>bootm 0x46000000</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
-
+          ${renderCmdBox("setenv ipaddr 192.168.1.10")}
+          ${renderCmdBox("setenv serverip 192.168.1.2")}
+          ${renderCmdBox("dcache off; icache off")}
+          ${renderCmdBox("setenv fdt_high")}
+          ${renderCmdBox("setenv initrd_high")}
+          ${renderCmdBox('setenv bootargs "console=ttyMSM0,115200n8 earlycon"')}
+          ${renderCmdBox("tftpboot 0x46000000 initramfs.itb")}
+          ${renderCmdBox("bootm 0x46000000")}
           <div class="step-indicator-bar" aria-hidden="true"></div>
         </div>
 
-        <!-- Step 5: Accessing Maxnet -->
-        <div class="guide-step-section">
-          <div class="step-head-hero">
-            <span class="step-giant-num">5</span>
-            <div class="step-hero-title">
-              <h2 class="step-heading">
-                <span>SYSTEM ACCESS</span>
-                ${ICONS.wifi}
-              </h2>
-            </div>
-          </div>
-
-          <p class="step-desc-mono">Within 10 seconds of RAM booting:</p>
-          <ul class="clean-list">
-            <li><strong>Web Interface</strong>: <a href="http://10.0.0.1" target="_blank" style="text-decoration: underline; color: var(--text-main);">http://10.0.0.1</a> (or <code>http://10.0.0.254</code>) &bull; No password</li>
-            <li><strong>SSH Terminal</strong>: <code>ssh root@10.0.0.1</code> (no password)</li>
-            <li><strong>Wi-Fi SSIDs</strong>: <code>MAXNET</code> (2.4 GHz) and <code>MAXNET-5G</code> (5 GHz) (No Password)</li>
-          </ul>
-
-          <div class="step-indicator-bar" aria-hidden="true"></div>
-        </div>
+        ${renderSystemAccessStep()}
 
         <!-- Step 6: Permanent Flash Installation -->
         <div class="guide-step-section">
-          <div class="step-head-hero">
-            <span class="step-giant-num">6</span>
-            <div class="step-hero-title">
-              <h2 class="step-heading">
-                <span>FLASH INSTALL</span>
-                ${ICONS.shield}
-              </h2>
-            </div>
-          </div>
-
+          ${renderGuideStepHead(6, "FLASH INSTALL", ICONS.shield)}
           <p class="step-desc-mono">Transfer Sysupgrade from PC to Router:</p>
-          <div class="cmd-box-3d">
-            <code>cat maxnet-${escapeHtml(model.id)}-sysupgrade.bin | ssh root@10.0.0.1 "cat > /tmp/sysupgrade.bin"</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
+          ${renderCmdBox(`cat maxnet-${model.id}-sysupgrade.bin | ssh root@10.0.0.1 "cat > /tmp/sysupgrade.bin"`)}
 
           <p class="step-desc-mono" style="margin-top: 10px;">Execute Sysupgrade on Router Terminal:</p>
-          <div class="cmd-box-3d">
-            <code>sysupgrade -F -v -n /tmp/sysupgrade.bin</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
-          </div>
+          ${renderCmdBox("sysupgrade -F -v -n /tmp/sysupgrade.bin")}
 
           <div class="notice-3d" style="margin-top: 12px;">
             <strong>Warning:</strong> Always verify model matches before flashing. Never execute <code>sysupgrade -F</code> using an image built for a different board model.
           </div>
 
           <p class="step-desc-mono" style="margin-top: 16px;">Configure Permanent U-Boot Autoboot (At <code>IPQ9574#</code> prompt):</p>
-          <div class="cmd-box-3d">
-            <code>setenv bootcmd "ubi part ubi; ubi read 0x44000000 kernel; bootm 0x44000000"</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
+          ${renderCmdBox('setenv bootcmd "ubi part ubi; ubi read 0x44000000 kernel; bootm 0x44000000"')}
+          ${renderCmdBox("setenv fdt_high && setenv initrd_high && saveenv && reset")}
+          <div class="step-indicator-bar" aria-hidden="true"></div>
+        </div>
+      </div>
+    `;
+  } else if (isMediaTek) {
+    const isUnifiedAlias = UNIFIED_JIDU6J01_ALIASES.includes(lowerId);
+    const guideFileId = isUnifiedAlias ? "jidu6j01" : lowerId;
+    const isJidu6101 = lowerId === "jidu6101";
+
+    guideArea.innerHTML = `
+      ${renderPlatformSwitchHeader(model, false)}
+      <div class="guide-flow">
+        ${renderPrerequisitesStep(model, "MediaTek MT7986A Filogic 830")}
+        ${renderSerialUartStep("In minicom Ctrl-A O -> Serial port setup, set Hardware Flow Control = No if keypresses are ignored.")}
+
+        <!-- Step 3: U-Boot Authentication & Stock Failsafe Warning -->
+        <div class="guide-step-section">
+          ${renderGuideStepHead(3, "U-BOOT AUTH", ICONS.key)}
+          <p class="step-desc-mono">Interrupt Boot &amp; Authenticate into Telpa U-Boot (<code>MT7986&gt;</code>):</p>
+          <ul class="clean-list">
+            <li>Power on the router while watching <code>minicom</code> and press <code>0</code> / Enter at the autoboot prompt.</li>
+            <li><strong>Username</strong>: Last 8 digits of Serial / RSN printed on the router label (e.g. <code>00104373</code>).</li>
+            <li><strong>Password</strong>: Reversed 8 digits + 8-character factory suffix (e.g. <code>373401009rOL8bjr</code>).</li>
+          </ul>
+
+          <p class="step-desc-mono" style="margin-top: 10px;">Extract Credentials from Stock SSH (if accessible) or SPI-NAND MFG (<code>mtd6</code>):</p>
+          ${renderCmdBox("/usr/bin/jioMfgData get ubootPasswd")}
+          ${renderCmdBox("gm_factory_init.sh get uboot_passwd")}
+          ${renderCmdBox("strings /dev/mtd6 | grep -i pass")}
+
+          <div class="notice-3d" style="margin-top: 12px;">
+            <strong>Telpa U-Boot Notice:</strong> Do NOT flash via stock U-Boot's built-in failsafe webpage (<code>httpd</code>) — Telpa's MediaTek U-Boot crashes with <code>Synchronous Abort</code> on HTTP requests. Always use serial <code>tftpboot</code> RAM boot below.
           </div>
-          <div class="cmd-box-3d">
-            <code>setenv fdt_high &amp;&amp; setenv initrd_high &amp;&amp; saveenv &amp;&amp; reset</code>
-            <button class="cmd-copy-3d" onclick="copySnippet(this)">
-              ${ICONS.copy}
-              <span>Copy</span>
-            </button>
+          <div class="step-indicator-bar" aria-hidden="true"></div>
+        </div>
+
+        <!-- Step 4: Safe RAM Boot via TFTP -->
+        <div class="guide-step-section">
+          ${renderGuideStepHead(4, "TFTP RAMBOOT", ICONS.ram)}
+          ${isUnifiedAlias ? `
+          <div class="notice-3d">
+            <strong>Unified Filogic Image:</strong> <strong>${escapeHtml(model.name)}</strong> uses the unified <code>jidu6j01</code> MediaTek Filogic build with automatic runtime factory <code>MFG</code> MAC offset detection.
+          </div>
+          ` : ""}
+          <p class="step-desc-mono">Configure Static IP on PC (Connect Ethernet to router LAN port; replace <code>eth0</code> with your NIC e.g. <code>enp0s31f6</code>):</p>
+          ${renderCmdBox("sudo ip addr flush dev eth0 && sudo ip addr add 192.168.1.2/24 dev eth0 && sudo ip link set eth0 up")}
+
+          <p class="step-desc-mono" style="margin-top: 14px;">Serve Initramfs RAM Boot Image over TFTP:</p>
+          <div class="distro-badge">${ICONS.debian}<span>Ubuntu / Debian</span></div>
+          ${renderCmdBox(`sudo mkdir -p /srv/tftp && sudo chmod -R 777 /srv/tftp && sudo curl -sL https://github.com/ohhmax/maxnet/releases/latest/download/maxnet-${guideFileId}-initramfs.itb -o /srv/tftp/initramfs.itb && sudo systemctl restart tftpd-hpa`)}
+
+          <div class="distro-badge">${ICONS.arch}<span>Arch Linux</span></div>
+          ${renderCmdBox(`sudo mkdir -p /srv/tftp && sudo chmod -R 777 /srv/tftp && sudo curl -sL https://github.com/ohhmax/maxnet/releases/latest/download/maxnet-${guideFileId}-initramfs.itb -o /srv/tftp/initramfs.itb && sudo systemctl restart tftpd.service`)}
+
+          <p class="step-desc-mono" style="margin-top: 10px;">Local OpenWrt Build Alternative (if using locally built <code>.bin</code> files):</p>
+          ${renderCmdBox(`sudo cp openwrt-mediatek-filogic-jiorouter_ax6000-${guideFileId}-initramfs-kernel.bin /srv/tftp/initramfs.itb`)}
+
+          <p class="step-desc-mono" style="margin-top: 14px;">At the <code>MT7986&gt;</code> U-Boot prompt, enter these commands cleanly:</p>
+          ${renderCmdBox("setenv ipaddr 192.168.1.10")}
+          ${renderCmdBox("setenv serverip 192.168.1.2")}
+          ${renderCmdBox("tftpboot 0x46000000 initramfs.itb")}
+          ${renderCmdBox("fdt addr $(fdtcontroladdr); fdt rm /signature; bootm 0x46000000")}
+
+          <div class="notice-3d" style="margin-top: 12px;">
+            <strong>Risk-Free RAM Boot:</strong> Removing <code>/signature</code> in RAM lets stock Telpa U-Boot boot Maxnet without modifying SPI-NAND. Power-cycling before Step 6 restores stock firmware untouched.
+          </div>
+          <div class="step-indicator-bar" aria-hidden="true"></div>
+        </div>
+
+        ${renderSystemAccessStep(`
+          <div class="notice-3d" style="margin-top: 10px;">
+            <strong>Wi-Fi &amp; Ports Ready:</strong> 2.4 GHz (<code>HE20</code>) and 5 GHz (<code>HE80</code> default for instant UNII-1/UNII-3 compatibility; <code>HE160</code> selectable on DFS-FCC) start automatically. All 4 Gigabit LAN ports + WAN port operate over a <code>2.5Gbps/Full</code> SoC switch link.${isJidu6101 ? " Note: <code>JIDU6101</code> uses swapped chassis LAN labels — check LAN 1 / LAN 4 if Ethernet link does not appear on Port 1." : ""}
+          </div>
+        `)}
+
+        <!-- Step 6: Permanent NAND Flash & Unattended Auto-Boot -->
+        <div class="guide-step-section">
+          ${renderGuideStepHead(6, "FLASH INSTALL", ICONS.shield)}
+          <p class="step-desc-mono">Transfer Sysupgrade Image to RAM-Booted Router:</p>
+          ${renderCmdBox(`cat maxnet-${guideFileId}-sysupgrade.bin | ssh root@10.0.0.1 "cat > /tmp/sysupgrade.bin"`)}
+
+          <p class="step-desc-mono" style="margin-top: 10px;">Flash Permanently to SPI-NAND (<code>ubi</code> / <code>mtd4</code>):</p>
+          ${renderCmdBox("sysupgrade -v -n /tmp/sysupgrade.bin")}
+
+          <div class="notice-3d" style="margin-top: 12px;">
+            <strong>Automatic Auto-Boot Setup:</strong> Unlike Qualcomm, MediaTek Filogic <code>sysupgrade</code> automatically writes the UBI <code>u-boot-env</code> volume, sets <code>bootcmd</code> with <code>fdt rm /signature</code>, sets <code>bootdelay=1</code>, saves factory <code>ethaddr</code>, and locks <code>.flags=bootcmd:so</code> so future cold boots start unattended without UART while preserving <code>BL2</code>, <code>Factory</code> RF EEPROM (<code>mtd2</code>), <code>FIP</code> (<code>mtd3</code>), and <code>MFG</code> (<code>mtd6</code>).
           </div>
 
+          <p class="step-desc-mono" style="margin-top: 16px;">After Reboot (~60s), Verify Persistent Auto-Boot Environment via SSH:</p>
+          ${renderCmdBox(`ssh root@10.0.0.1 "fw_printenv bootcmd bootdelay .flags ethaddr"`)}
+
+          <p class="step-desc-mono" style="margin-top: 14px;">Expected output confirms <code>bootdelay=1</code>, <code>.flags=bootcmd:so</code>, and <code>ubi read 46000000 kernel</code>. If an older build ever failed to lock <code>bootcmd</code>, repair once in SSH:</p>
+          ${renderCmdBox(`fw_setenv .flags '' 2>/dev/null; fw_setenv bootcmd 'ubi read 46000000 kernel;fdt addr $(fdtcontroladdr);fdt rm /signature;bootm 0x46000000'; fw_setenv bootdelay 1; fw_setenv .flags 'bootcmd:so'`)}
           <div class="step-indicator-bar" aria-hidden="true"></div>
         </div>
       </div>
     `;
   } else {
-    // Unsupported / Unreleased Guide: Simply show "Unavailable" and nothing else
     guideArea.innerHTML = `
       <div class="empty-unavailable-wrap">
         <span class="empty-unavailable-text">Unavailable</span>
@@ -1442,29 +1390,56 @@ async function initApp() {
     });
   });
 
-  // Determine initial tab: Default is always "overview" unless hash explicitly asks for another tab/model
+  // Determine initial tab & model from URL query or hash
   let initialTab = "overview";
+  const urlParams = new URLSearchParams(window.location.search);
+  const queryModel = (urlParams.get("model") || "").toLowerCase();
+  const queryTab = (urlParams.get("tab") || "").toLowerCase();
+
+  if (queryModel && KNOWN_MODELS.some(m => m.id === queryModel)) {
+    selectedModelId = queryModel;
+    localStorage.setItem(STORAGE_KEY_MODEL, selectedModelId);
+  }
+
   if (window.location.hash) {
     const hash = window.location.hash.replace("#", "").toLowerCase();
     if (hash === "guide") {
+      initialTab = "guide";
+    } else if (hash === "mediatek" || hash === "guide-mediatek") {
+      if (!MEDIATEK_MODELS.includes(selectedModelId)) {
+        selectedModelId = "jidu6801";
+        localStorage.setItem(STORAGE_KEY_MODEL, selectedModelId);
+      }
+      initialTab = "guide";
+    } else if (hash === "qualcomm" || hash === "guide-qualcomm") {
+      if (!QUALCOMM_MODELS.includes(selectedModelId)) {
+        selectedModelId = "jidu6911";
+        localStorage.setItem(STORAGE_KEY_MODEL, selectedModelId);
+      }
       initialTab = "guide";
     } else if (hash === "downloads" || hash === "firmware") {
       initialTab = "downloads";
     } else if (KNOWN_MODELS.some(m => m.id === hash)) {
       selectedModelId = hash;
       localStorage.setItem(STORAGE_KEY_MODEL, selectedModelId);
-      if (modelSelect) modelSelect.value = selectedModelId;
       initialTab = "downloads";
     } else if (hash === "overview" || hash === "whatis" || hash === "about") {
       initialTab = "overview";
     }
   }
 
+  if (queryTab === "guide" || queryTab === "downloads" || queryTab === "firmware" || queryTab === "overview") {
+    initialTab = queryTab;
+  }
+
+  // Re-sync model dropdown label/input after hash/query resolution
+  populateModelDropdown();
+
   // Initial renders
   renderFlashingGuide(selectedModelId);
   updateFirmwareView();
 
-  // Set active tab (Default is "whatis")
+  // Set active tab (Default is "overview")
   switchTab(initialTab);
 
   // Fetch GitHub activity last seen timestamp from raw seen.json

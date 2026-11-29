@@ -42,9 +42,16 @@ def main():
 
     print(f"[*] Recording build #{build_num} (version {clean_version}) into {updates_dir}...")
 
+    alias_fallback = {
+        "jidu6601": "jidu6j01",
+        "jidu6701": "jidu6j01",
+        "jidu6201": "jidu6j01",
+    }
+
     for model in MODELS:
+        asset_model = model
         json_path = os.path.join(updates_dir, f"{model}.json")
-        bin_name = f"maxnet-{model}-sysupgrade.bin"
+        bin_name = f"maxnet-{asset_model}-sysupgrade.bin"
         bin_path = os.path.join(release_dir, bin_name)
 
         # Fallback to search recursively if needed
@@ -53,17 +60,34 @@ def main():
             if matches:
                 bin_path = matches[0]
 
+        if not os.path.isfile(bin_path) and model in alias_fallback:
+            asset_model = alias_fallback[model]
+            bin_name = f"maxnet-{asset_model}-sysupgrade.bin"
+            bin_path = os.path.join(release_dir, bin_name)
+            if not os.path.isfile(bin_path):
+                matches = glob.glob(f"{release_dir}/**/{bin_name}", recursive=True)
+                if matches:
+                    bin_path = matches[0]
+
         file_sha = calc_sha256(bin_path) if os.path.isfile(bin_path) else ""
         download_url = f"https://github.com/{repo}/releases/download/{tag_name}/{bin_name}"
 
         # Check for optional initramfs.itb and factory image
-        itb_name = f"maxnet-{model}-initramfs.itb"
+        itb_name = f"maxnet-{asset_model}-initramfs.itb"
         itb_path = os.path.join(release_dir, itb_name)
+        if not os.path.isfile(itb_path):
+            matches = glob.glob(f"{release_dir}/**/{itb_name}", recursive=True)
+            if matches:
+                itb_path = matches[0]
         itb_url = f"https://github.com/{repo}/releases/download/{tag_name}/{itb_name}" if os.path.isfile(itb_path) else None
         itb_sha = calc_sha256(itb_path) if os.path.isfile(itb_path) else None
 
-        factory_name = f"maxnet-{model}-factory.ubi" if os.path.isfile(os.path.join(release_dir, f"maxnet-{model}-factory.ubi")) else f"maxnet-{model}-factory.bin"
+        factory_name = f"maxnet-{asset_model}-factory.ubi" if os.path.isfile(os.path.join(release_dir, f"maxnet-{asset_model}-factory.ubi")) else f"maxnet-{asset_model}-factory.bin"
         factory_path = os.path.join(release_dir, factory_name)
+        if not os.path.isfile(factory_path):
+            matches = glob.glob(f"{release_dir}/**/{factory_name}", recursive=True)
+            if matches:
+                factory_path = matches[0]
         factory_url = f"https://github.com/{repo}/releases/download/{tag_name}/{factory_name}" if os.path.isfile(factory_path) else None
         factory_sha = calc_sha256(factory_path) if os.path.isfile(factory_path) else None
 

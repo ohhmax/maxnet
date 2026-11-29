@@ -160,38 +160,14 @@ def main():
     manifest_devices = {}
     sums_lines = []
 
-    primary_qcom_bin = None
-    primary_mtk_bin = None
-    primary_qcom_factory = None
-    primary_mtk_factory = None
-    primary_qcom_initramfs = None
-    primary_mtk_initramfs = None
-
     # Discovered files across all architecture harvest outputs
     discovered_files = []
     for bin_dir in bin_dirs:
         for root, _, files in os.walk(bin_dir):
             for fname in files:
                 fpath = os.path.join(root, fname)
-                if not os.path.isfile(fpath):
-                    continue
-                discovered_files.append((fpath, fname))
-
-                # Identify primary sysupgrade, factory, and initramfs binaries
-                if "qualcomm" in fpath.lower():
-                    if "sysupgrade" in fname.lower() and fname.endswith(".bin"):
-                        primary_qcom_bin = fpath
-                    if "factory" in fname.lower() and (fname.endswith(".ubi") or fname.endswith(".bin")):
-                        primary_qcom_factory = fpath
-                    if "initramfs" in fname.lower() and (fname.endswith(".itb") or fname.endswith(".bin")):
-                        primary_qcom_initramfs = fpath
-                elif "mediatek" in fpath.lower():
-                    if "sysupgrade" in fname.lower() and fname.endswith(".bin"):
-                        primary_mtk_bin = fpath
-                    if "factory" in fname.lower() and fname.endswith(".bin"):
-                        primary_mtk_factory = fpath
-                    if "initramfs" in fname.lower() and (fname.endswith(".itb") or fname.endswith(".bin")):
-                        primary_mtk_initramfs = fpath
+                if os.path.isfile(fpath):
+                    discovered_files.append((fpath, fname))
 
     # Process each registered device model
     for board_key, dev in DEVICE_REGISTRY.items():
@@ -202,28 +178,26 @@ def main():
         is_qcom = "qualcomm" in dev["target"]
         arch_filter = "qualcomm" if is_qcom else "mediatek"
 
+        discovered_files.sort(key=lambda item: item[1])
+
         for fpath, fname in discovered_files:
             if arch_filter not in fpath.lower():
                 continue
             if re.search(dev["pattern"], fname, re.IGNORECASE) and fname.endswith(".bin"):
-                matched_bin = fpath
+                # Prefer standalone jio_jidu* profiles when both jio_jidu* and jidu6j11-* exist
+                if matched_bin is None or "jio_jidu" in fname.lower():
+                    matched_bin = fpath
             if dev.get("factory_pattern") and re.search(dev["factory_pattern"], fname, re.IGNORECASE):
-                matched_factory = fpath
+                if matched_factory is None or "jio_jidu" in fname.lower():
+                    matched_factory = fpath
             if dev.get("initramfs_pattern") and re.search(dev["initramfs_pattern"], fname, re.IGNORECASE):
-                matched_initramfs = fpath
+                if matched_initramfs is None or "jio_jidu" in fname.lower():
+                    matched_initramfs = fpath
 
-        # Apply architecture-level fallback if model-specific build was not generated
+        # Do not cross-fallback distinct hardware variants (e.g. 6911 -> 6811) when distinct builds exist.
         if not matched_bin:
-            matched_bin = primary_qcom_bin if is_qcom else primary_mtk_bin
-        if not matched_factory:
-            matched_factory = primary_qcom_factory if is_qcom else primary_mtk_factory
-        if not matched_initramfs:
-            matched_initramfs = primary_qcom_initramfs if is_qcom else primary_mtk_initramfs
-
-        # Fail explicitly if neither model-specific nor architecture-level sysupgrade binary exists
-        if not matched_bin or not os.path.exists(matched_bin):
             print(
-                f"Error: Neither model-specific nor architecture-level sysupgrade binary found for {dev['model']} "
+                f"Error: Missing model-specific sysupgrade binary for {dev['model']} "
                 f"(expected pattern: {dev['pattern']}) in harvested outputs.",
                 file=sys.stderr
             )
