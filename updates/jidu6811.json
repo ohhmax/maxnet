@@ -1,6 +1,19 @@
 {
   "versions": [
     {
+      "build": 66,
+      "version": "2.2.66",
+      "tested": false,
+      "title": "MAXNET | V2.2.66",
+      "description": "N/A",
+      "url": "https://github.com/ohhmax/maxnet/releases/download/v2.2.66-b66/maxnet-jidu6811-sysupgrade.bin",
+      "sha256": "95fe3b539638caf44491bcbc6fcf90f14fc17bc82ca75ee3300cd4d2f73a9a20",
+      "itb_url": "https://github.com/ohhmax/maxnet/releases/download/v2.2.66-b66/maxnet-jidu6811-initramfs.itb",
+      "itb_sha256": "68067507a9022a808ea75b6d7fd1dc83b613522604b83f158fd4dab409eb0d2e",
+      "factory_url": "https://github.com/ohhmax/maxnet/releases/download/v2.2.66-b66/maxnet-jidu6811-factory.ubi",
+      "factory_sha256": "fe593fd352044e84d12d9868b4acd66e9051bfb7eff0ffd2360c41df0ef216e5"
+    },
+    {
       "build": 65,
       "version": "2.2.65",
       "tested": true,
