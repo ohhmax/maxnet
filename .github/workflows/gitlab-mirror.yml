@@ -6,6 +6,19 @@ on:
       - '**'
     tags:
       - '*'
+    paths-ignore:
+      - 'README.md'
+      - 'readme.md'
+      - '*.md'
+      - '**/*.md'
+      - 'docs/**'
+      - 'LICENSE'
+      - '.gitignore'
+      - 'update/**'
+      - 'updates/**'
+      - 'updates/*.json'
+      - 'updates.json'
+      - 'models/**'
   workflow_run:
     workflows:
       - "MaxNet Universal Router Firmware Engine"
