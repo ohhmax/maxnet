@@ -28,20 +28,29 @@ init_config() {
   "reset_gestures": {
     "press_10s": "factory_reset",
     "single_click": "disabled",
-    "double_click": "disabled",
+    "double_click": "toggle_ap_mode",
     "triple_click": "disabled"
   },
+  "gestures_v2_migrated": true,
   "dhcp_history": {
     "retention_days": 30
   }
 }
 EOF
+    elif ! jq -e '.gestures_v2_migrated == true' "$CONF_FILE" >/dev/null 2>&1; then
+        jq '
+            .gestures_v2_migrated = true |
+            .reset_gestures = (.reset_gestures // {}) |
+            if (.reset_gestures.double_click // "disabled") == "disabled" then
+                .reset_gestures.double_click = "toggle_ap_mode"
+            else . end
+        ' "$CONF_FILE" > "${CONF_FILE}.tmp" 2>/dev/null && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
     fi
 }
 
 init_config
 
-[ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+[ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 65536 2>/dev/null || true)
 
 ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
@@ -114,6 +123,7 @@ if [ "$ACTION" = "get" ]; then
     BLU_TRIG=$(cat /sys/class/leds/blue:status/trigger 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
     
     DHCP_DEV_COUNT=$(jq '.devices | length' "$DHCP_HIST_FILE" 2>/dev/null || echo 0)
+    case "$DHCP_DEV_COUNT" in ''|*[!0-9]*) DHCP_DEV_COUNT=0 ;; esac
     
     jq \
       --arg rt "${RED_TRIG:-none}" \
@@ -172,12 +182,18 @@ if [ "$ACTION" = "set_dhcp_retention" ]; then
     DAYS=$(echo "$POST_DATA" | jq -r '.retention_days // empty' 2>/dev/null)
     [ -z "$DAYS" ] && DAYS=$(echo "$QUERY_STRING" | sed -n 's/^.*retention_days=\([^&]*\).*$/\1/p')
     
-    if [ -n "$DAYS" ]; then
-        jq --argjson d "$DAYS" '.dhcp_history.retention_days = $d' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-        echo '{"status":"ok","message":"DHCP retention policy updated."}'
-    else
-        echo '{"status":"error","message":"Retention days required."}'
+    case "$DAYS" in
+        ''|*[!0-9]*)
+            echo '{"status":"error","message":"Retention days must be an integer between 1 and 365."}'
+            exit 0
+            ;;
+    esac
+    if [ "$DAYS" -lt 1 ] || [ "$DAYS" -gt 365 ]; then
+        echo '{"status":"error","message":"Retention days must be between 1 and 365."}'
+        exit 0
     fi
+    jq --argjson d "$DAYS" '.dhcp_history.retention_days = $d' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+    echo '{"status":"ok","message":"DHCP retention policy updated."}'
     exit 0
 fi
 
@@ -193,8 +209,17 @@ if [ "$ACTION" = "get_dhcp_history" ]; then
 fi
 
 if [ "$ACTION" = "clear_dhcp_history" ]; then
-    echo '{"retention_days":30,"updated_at":'"$(date +%s)"',"devices":{}}' > "$DHCP_HIST_FILE"
-    echo '{"retention_days":30,"updated_at":'"$(date +%s)"',"devices":{}}' > "/tmp/device_history_30d.json"
+    NOW_TS=$(date +%s)
+    EMPTY_HIST="{\"retention_days\":30,\"updated_at\":${NOW_TS},\"devices\":{}}"
+    printf '%s\n' "$EMPTY_HIST" > "$DHCP_HIST_FILE"
+    printf '%s\n' "$EMPTY_HIST" > "/tmp/device_history_30d.json"
+    for tsv in /tmp/traffic_totals.tsv /etc/traffic_totals.tsv; do
+        if [ -f "$tsv" ]; then
+            grep -E '^#|^WAN ' "$tsv" > "${tsv}.tmp" 2>/dev/null || printf '# MAC IP RX_BYTES TX_BYTES NAME\n' > "${tsv}.tmp"
+            mv -f "${tsv}.tmp" "$tsv"
+        fi
+    done
+    touch /tmp/trafficd_reset.flag
     echo '{"status":"ok","message":"DHCP client history reset."}'
     exit 0
 fi

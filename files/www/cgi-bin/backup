@@ -18,7 +18,9 @@ tar -czf "$ARCHIVE" -C / \
     etc/rc.local \
     etc/blocked_clients.json \
     etc/tailscale_prefs.json \
-    etc/traffic_totals.tsv 2>/dev/null
+    etc/traffic_totals.tsv \
+    etc/device_history_30d.json \
+    etc/traffic_lifetime.json 2>/dev/null
 
 cat "$ARCHIVE"
 rm -f "$ARCHIVE"

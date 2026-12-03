@@ -2,13 +2,13 @@
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
+. /www/cgi-bin/lib/ip_validate.sh 2>/dev/null || . "$(dirname "$0")/lib/ip_validate.sh" 2>/dev/null || exit 1
 
 printf "Content-Type: application/json\r\n\r\n"
 
-# Read POST payload safely from standard input
-POST_DATA=""
-[ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
-[ -z "$POST_DATA" ] && read -r POST_DATA 2>/dev/null
+if [ "$REQUEST_METHOD" = "POST" ]; then
+    POST_DATA=$(read_post_body 65536 2>/dev/null || true)
+fi
 
 ACTION=$(echo "$POST_DATA" | jq -r '.action // "connect"' 2>/dev/null)
 SSID=$(echo "$POST_DATA" | jq -r '.ssid // ""' 2>/dev/null)
@@ -25,25 +25,38 @@ DNS=$(echo "$POST_DATA" | jq -r '.dns // ""' 2>/dev/null)
 MACADDR=$(echo "$POST_DATA" | jq -r '.macaddr // ""' 2>/dev/null)
 MTU=$(echo "$POST_DATA" | jq -r '.mtu // ""' 2>/dev/null)
 METRIC=$(echo "$POST_DATA" | jq -r '.metric // "20"' 2>/dev/null)
-BSSID=$(echo "$POST_DATA" | jq -r '.bssid // ""' 2>/dev/null)
+BSSID=$(echo "$POST_DATA" | jq -r '.bssid // ""' 2>/dev/null | tr 'A-Z' 'a-z')
 HIDDEN=$(echo "$POST_DATA" | jq -r 'if .hidden == true then "1" else "0" end' 2>/dev/null)
+HTMODE=$(echo "$POST_DATA" | jq -r '.htmode // ""' 2>/dev/null)
+MIRROR_SSID=$(echo "$POST_DATA" | jq -r 'if .mirror_ssid == true or .mirror_ssid == 1 or .mirror_ssid == "1" then "1" else "0" end' 2>/dev/null)
+MIRROR_BAND=$(echo "$POST_DATA" | jq -r '.mirror_band // "all"' 2>/dev/null)
 
 send_error() {
     jq -n --arg msg "$1" '{"status": "error", "message": $msg}'
     exit 0
 }
 
-is_valid_ipv4() {
-    printf "%s" "$1" | grep -Eq '^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$'
-}
-
 is_valid_mac() {
     printf "%s" "$1" | grep -Eq '^([0-9a-fA-F]{2}[:-]){5}([0-9a-fA-F]{2})$'
 }
 
+derive_local_mac() {
+    local base="$1" xor_last="$2" b0 b1 b2 b3 b4 b5 nb0 nb5
+    [ -n "$base" ] || return 1
+    IFS=: read -r b0 b1 b2 b3 b4 b5 <<EOF_MAC
+$(printf '%s' "$base" | tr 'A-Z' 'a-z')
+EOF_MAC
+    [ -n "$b5" ] || return 1
+    nb0=$(( (0x$b0 & 254) | 2 ))
+    nb5=$(( 0x$b5 ^ xor_last ))
+    printf '%02x:%s:%s:%s:%s:%02x' "$nb0" "$b1" "$b2" "$b3" "$b4" "$nb5"
+}
+
 if [ "$ACTION" = "disconnect" ]; then
+    rm -f /tmp/maxnet_repeater_subnet_shifted 2>/dev/null
     uci -q delete wireless.wwan
     uci -q delete network.wwan
+    uci -q delete network.repeater_bridge
     uci -q del_list firewall.@zone[1].network='wwan'
     uci commit wireless
     uci commit network
@@ -80,13 +93,24 @@ if [ "$PROTO" = "static" ]; then
     if [ -z "$IPADDR" ] || [ -z "$GATEWAY" ]; then
         send_error "IP Address and Gateway are required for Static IP mode"
     fi
-    is_valid_ipv4 "$IPADDR" || send_error "Invalid IP address format"
-    is_valid_ipv4 "$NETMASK" || send_error "Invalid netmask format"
-    is_valid_ipv4 "$GATEWAY" || send_error "Invalid gateway IP format"
+    NETMASK="${NETMASK:-255.255.255.0}"
+    REL_ERR=$(validate_ipv4_network_relation "$IPADDR" "$NETMASK" "$GATEWAY") || send_error "$REL_ERR"
     if [ -n "$DNS" ]; then
-        for dns_ip in $DNS; do
-            is_valid_ipv4 "$dns_ip" || send_error "Invalid DNS IP format: $dns_ip"
-        done
+        DNS=$(normalize_dns_list "$DNS" 0) || send_error "Invalid DNS IPv4 address list (use 1-4 space or comma separated valid unicast IPs)"
+    fi
+fi
+
+# 4b. Optional MTU and Metric validation
+if [ -n "$MTU" ]; then
+    printf '%s' "$MTU" | grep -Eq '^[0-9]+$' || send_error "MTU must be an integer between 576 and 1500"
+    if [ "$MTU" -lt 576 ] || [ "$MTU" -gt 1500 ]; then
+        send_error "MTU must be between 576 and 1500"
+    fi
+fi
+if [ -n "$METRIC" ]; then
+    printf '%s' "$METRIC" | grep -Eq '^[0-9]+$' || send_error "Metric must be an integer between 1 and 255"
+    if [ "$METRIC" -lt 1 ] || [ "$METRIC" -gt 255 ]; then
+        send_error "Metric must be between 1 and 255"
     fi
 fi
 
@@ -117,15 +141,124 @@ if [ -n "$METRIC" ]; then
     printf "%s" "$METRIC" | grep -Eq '^[0-9]+$' || send_error "Invalid metric"
 fi
 
-# Auto-resolve target radio device based on band or device parameter
-if [ "$DEVICE" = "auto" ] || [ -z "$DEVICE" ]; then
-    HAS_RADIO1=$( [ -d /sys/class/ieee80211/phy1 ] && echo "yes" || echo "no" )
-    if [ "$HAS_RADIO1" = "yes" ] && { [ "$BAND" = "5GHz" ] || [ "$BAND" = "5g" ]; }; then
-        DEVICE="radio1"
-    else
-        DEVICE="radio0"
+# Directed hidden-SSID / capability probe scan when connecting with auto band, channel, BSSID, or htmode
+if { [ "$HIDDEN" = "1" ] || [ -z "$CHANNEL" ] || [ "$BAND" = "auto" ] || [ -z "$BAND" ] || [ -z "$HTMODE" ]; } && command -v iw >/dev/null 2>&1; then
+    if [ "$DEVICE" = "auto" ] || [ -z "$DEVICE" ] || [ -z "$CHANNEL" ] || [ -z "$BSSID" ] || [ -z "$HTMODE" ]; then
+        PROBE_IFACES=""
+        for ifn in $(iw dev 2>/dev/null | awk '/Interface/{print $2}' | grep -E 'ap[0-9]+|sta[0-9]+|wlan[0-9]+' | sort -r); do
+            PROBE_IFACES="$PROBE_IFACES $ifn"
+        done
+        for ifn in $PROBE_IFACES; do
+            if [ -n "$BAND" ] && [ "$BAND" != "auto" ]; then
+                if_freq=$(iw dev "$ifn" info 2>/dev/null | awk '/channel/{for(i=1;i<=NF;i++) if($i=="MHz"){gsub(/[^0-9]/,"",$(i-1)); print $(i-1); exit}}')
+                if { [ "$BAND" = "5GHz" ] || [ "$BAND" = "5g" ]; } && [ "${if_freq:-0}" -lt 4900 ] 2>/dev/null; then continue; fi
+                if { [ "$BAND" = "2.4GHz" ] || [ "$BAND" = "2g" ]; } && [ "${if_freq:-0}" -ge 4900 ] 2>/dev/null; then continue; fi
+            fi
+            if [ "$HIDDEN" = "1" ]; then
+                SCAN_OUT=$(iw dev "$ifn" scan ssid "$SSID" 2>/dev/null || true)
+            else
+                SCAN_OUT=$(iw dev "$ifn" scan dump 2>/dev/null || true)
+                case "$SCAN_OUT" in
+                    *"$SSID"*) ;;
+                    *) SCAN_OUT=$(iw dev "$ifn" scan 2>/dev/null || true) ;;
+                esac
+            fi
+            FOUND=$(printf '%s\n' "$SCAN_OUT" | awk -v target_ssid="$SSID" -v target_bssid="$BSSID" '
+                function resolve_found_ht(    w) {
+                    if (freq >= 4900) {
+                        if (he) {
+                            if (vht_w == 160 || he_w == 160) return "HE160"
+                            if (vht_w == 80 || he_w == 80) return "HE80"
+                            return ht40 ? "HE40" : "HE20"
+                        }
+                        if (vht) {
+                            if (vht_w == 160) return "VHT160"
+                            if (vht_w == 80) return "VHT80"
+                            return ht40 ? "VHT40" : "VHT20"
+                        }
+                        return ht40 ? "HT40" : "HT20"
+                    }
+                    if (he) return ht40 ? "HE40" : "HE20"
+                    return ht40 ? "HT40" : "HT20"
+                }
+                function emit_if_match() {
+                    if (matched && bssid != "" && freq > 0 && (target_bssid == "" || bssid == target_bssid)) {
+                        printf "%s|%d|%d|%s\n", bssid, freq, ch, resolve_found_ht()
+                        return 1
+                    }
+                    return 0
+                }
+                /^BSS / {
+                    if (emit_if_match()) { emitted=1; exit }
+                    matched=0; ch=0; freq=0; he=0; vht=0; ht40=0; vht_w=20; he_w=20; sec=""
+                    bssid=tolower($2); sub(/\(on$/, "", bssid)
+                }
+                /freq:/ { freq = int($2) }
+                /DS Parameter set: channel/ { ch = int($NF) }
+                /\* primary channel:/ { if (ch == 0) ch = int($NF) }
+                /HT operation:/ { sec = "ht" }
+                /VHT operation:/ { sec = "vht"; vht = 1 }
+                /HE capabilities:|HE Operation:/ { sec = "he"; he = 1 }
+                /\* secondary channel offset: (above|below)/ { ht40 = 1 }
+                /\* STA channel width: any/ { ht40 = 1 }
+                /\* channel width:/ {
+                    if (index($0, "160 MHz") > 0) { vht_w = 160; he_w = 160 }
+                    else if (index($0, "80 MHz") > 0) { if (vht_w < 80) vht_w = 80; if (he_w < 80) he_w = 80 }
+                }
+                /SSID:/ {
+                    s = $0; sub(/^.*SSID: /, "", s)
+                    if (s == target_ssid) matched=1
+                }
+                END { if (!emitted) emit_if_match() }
+            ' | head -n1)
+            if [ -n "$FOUND" ]; then
+                FOUND_BSSID=$(printf '%s' "$FOUND" | cut -d'|' -f1)
+                FOUND_FREQ=$(printf '%s' "$FOUND" | cut -d'|' -f2)
+                FOUND_CH=$(printf '%s' "$FOUND" | cut -d'|' -f3)
+                FOUND_HT=$(printf '%s' "$FOUND" | cut -d'|' -f4)
+                [ -z "$BSSID" ] && [ -n "$FOUND_BSSID" ] && BSSID="$FOUND_BSSID"
+                if [ "${FOUND_FREQ:-0}" -ge 4900 ] 2>/dev/null; then
+                    BAND="5GHz"
+                else
+                    BAND="2.4GHz"
+                fi
+                if { [ -z "$CHANNEL" ] || [ "$CHANNEL" = "0" ] || [ "$CHANNEL" = "null" ]; } && [ "${FOUND_CH:-0}" -gt 0 ] 2>/dev/null; then
+                    CHANNEL="$FOUND_CH"
+                fi
+                [ -z "$HTMODE" ] && [ -n "$FOUND_HT" ] && HTMODE="$FOUND_HT"
+                break
+            fi
+        done
     fi
 fi
+
+# Auto-resolve target radio device based on actual UCI radio band
+R0_BAND=$(uci -q get wireless.radio0.band || echo "2g")
+R1_BAND=$(uci -q get wireless.radio1.band || echo "5g")
+if [ "$DEVICE" = "auto" ] || [ -z "$DEVICE" ]; then
+    if [ "$BAND" = "5GHz" ] || [ "$BAND" = "5g" ]; then
+        if [ "$R1_BAND" = "5g" ] && uci -q get wireless.radio1 >/dev/null 2>&1; then
+            DEVICE="radio1"
+        elif [ "$R0_BAND" = "5g" ]; then
+            DEVICE="radio0"
+        elif [ -d /sys/class/ieee80211/phy1 ]; then
+            DEVICE="radio1"
+        else
+            DEVICE="radio0"
+        fi
+    elif [ "$BAND" = "2.4GHz" ] || [ "$BAND" = "2g" ]; then
+        [ "$R0_BAND" = "2g" ] && DEVICE="radio0" || DEVICE="radio1"
+    else
+        # For hidden auto-band when probe missed beacons, default to 5 GHz dual-band capable radio if present else radio0
+        if [ "$HIDDEN" = "1" ] && [ "$R1_BAND" = "5g" ] && uci -q get wireless.radio1 >/dev/null 2>&1; then
+            DEVICE="radio1"
+        else
+            [ "$R0_BAND" = "2g" ] && DEVICE="radio0" || DEVICE="radio1"
+        fi
+    fi
+fi
+
+TARGET_BAND=$(uci -q get wireless."$DEVICE".band || echo "2g")
 
 # Configure network interface (DHCP vs Static)
 uci set network.wwan=interface
@@ -152,9 +285,36 @@ else
     uci delete network.wwan.dns 2>/dev/null
 fi
 
-[ -n "$MACADDR" ] && uci set network.wwan.macaddr="$MACADDR" || uci delete network.wwan.macaddr 2>/dev/null
+# Resolve distinct local MACs so STA & AP VIFs on the same phy never collide when repeating identical SSIDs
+PHY_NAME=$(iwinfo nl80211 phyname "$DEVICE" 2>/dev/null)
+[ -z "$PHY_NAME" ] && PHY_NAME="phy$(printf '%s' "$DEVICE" | sed 's/^radio//')"
+BASE_PHY_MAC=$(cat "/sys/class/ieee80211/${PHY_NAME}/macaddress" 2>/dev/null || cat "/sys/class/ieee80211/phy0/macaddress" 2>/dev/null)
+AP_IFACE="default_${DEVICE}"
+LOCAL_AP_MAC=$(uci -q get wireless."$AP_IFACE".macaddr || true)
+if [ -z "$LOCAL_AP_MAC" ] && [ -n "$BASE_PHY_MAC" ]; then
+    LOCAL_AP_MAC=$(derive_local_mac "$BASE_PHY_MAC" 16)
+    [ -n "$LOCAL_AP_MAC" ] && uci set wireless."$AP_IFACE".macaddr="$LOCAL_AP_MAC"
+fi
+if [ -n "$MACADDR" ]; then
+    uci set network.wwan.macaddr="$MACADDR"
+    uci set wireless.wwan.macaddr="$MACADDR"
+elif [ -n "$BASE_PHY_MAC" ]; then
+    STA_MAC=$(derive_local_mac "$BASE_PHY_MAC" 64)
+    [ -n "$STA_MAC" ] && uci set wireless.wwan.macaddr="$STA_MAC" && uci delete network.wwan.macaddr 2>/dev/null
+else
+    uci delete network.wwan.macaddr 2>/dev/null
+    uci delete wireless.wwan.macaddr 2>/dev/null
+fi
 [ -n "$MTU" ] && uci set network.wwan.mtu="$MTU" || uci delete network.wwan.mtu 2>/dev/null
 uci set network.wwan.metric="${METRIC:-20}"
+MESH_CUR_ROLE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+if [ "$MESH_CUR_ROLE" = "repeater" ] && command -v relayd >/dev/null 2>&1; then
+    uci set network.repeater_bridge=interface
+    uci set network.repeater_bridge.proto='relay'
+    uci -q delete network.repeater_bridge.network
+    uci add_list network.repeater_bridge.network='lan'
+    uci add_list network.repeater_bridge.network='wwan'
+fi
 uci commit network
 
 # Ensure wwan is part of wan firewall zone
@@ -164,40 +324,129 @@ if uci get firewall.@zone[1] >/dev/null 2>&1; then
     uci commit firewall
 fi
 
-# Tune radio device channel to match target if specified
+# Align regulatory country, channel, and AP+STA compatible htmode (fixes hostapd apsta_state start_disabled deadlock)
+CUR_CC=$(uci -q get wireless."$DEVICE".country)
+if [ "$TARGET_BAND" = "5g" ]; then
+    if [ -z "$CUR_CC" ] || [ "$CUR_CC" = "00" ] || [ "$CUR_CC" = "IN" ]; then
+        uci set wireless."$DEVICE".country="US"
+    fi
+else
+    if [ -n "$CHANNEL" ] && [ "$CHANNEL" -ge 12 ] 2>/dev/null && { [ -z "$CUR_CC" ] || [ "$CUR_CC" = "00" ] || [ "$CUR_CC" = "US" ]; }; then
+        uci set wireless."$DEVICE".country="IN"
+    elif [ -z "$CUR_CC" ] || [ "$CUR_CC" = "00" ]; then
+        uci set wireless."$DEVICE".country="US"
+    fi
+fi
+
 if [ -n "$CHANNEL" ] && [ "$CHANNEL" != "0" ] && [ "$CHANNEL" != "null" ]; then
     uci set wireless."$DEVICE".channel="$CHANNEL"
 fi
 
-# Configure wireless sta
+# Match htmode to upstream AP width (avoid HE160/HE80 mismatch preventing hostapd start)
+APPLY_HT=""
+case "$HTMODE" in
+    NOHT|HT20|HT40|HT40+|HT40-|VHT20|VHT40|VHT80|VHT160|HE20|HE40|HE80|HE160)
+        APPLY_HT="$HTMODE"
+        ;;
+esac
+if [ -n "$APPLY_HT" ]; then
+    if [ "$TARGET_BAND" = "5g" ]; then
+        case "$CHANNEL" in
+            149|153|157|161|165)
+                [ "$APPLY_HT" = "HE160" ] && APPLY_HT="HE80"
+                [ "$APPLY_HT" = "VHT160" ] && APPLY_HT="VHT80"
+                ;;
+        esac
+    fi
+    uci set wireless."$DEVICE".htmode="$APPLY_HT"
+elif [ "$TARGET_BAND" = "5g" ]; then
+    CUR_HT=$(uci -q get wireless."$DEVICE".htmode || echo "HE80")
+    case "$CHANNEL" in
+        149|153|157|161|165)
+            [ "$CUR_HT" = "HE160" ] && uci set wireless."$DEVICE".htmode="HE80"
+            [ "$CUR_HT" = "VHT160" ] && uci set wireless."$DEVICE".htmode="VHT80"
+            ;;
+    esac
+fi
+uci set wireless."$DEVICE".noscan='1'
+uci set wireless."$DEVICE".legacy_rates='0'
+uci delete wireless."$DEVICE".disabled 2>/dev/null || true
+
+# Configure high-throughput wireless sta
 uci set wireless.wwan=wifi-iface
 uci set wireless.wwan.device="$DEVICE"
 uci set wireless.wwan.network="wwan"
 uci set wireless.wwan.mode="sta"
 uci set wireless.wwan.ssid="$SSID"
 uci set wireless.wwan.scan_ssid="$HIDDEN"
+uci set wireless.wwan.disabled="0"
+if tr '\0' '\n' < /usr/sbin/wpad 2>/dev/null | grep -Fxq "bss_transition" || tr '\0' '\n' < /usr/sbin/hostapd 2>/dev/null | grep -Fxq "bss_transition"; then
+    uci set wireless.wwan.bss_transition="1"
+else
+    uci -q delete wireless.wwan.bss_transition
+fi
+uci set wireless.wwan.ieee80211k="1"
+uci set wireless.wwan.uapsd="0"
 if [ -n "$BSSID" ]; then
     uci set wireless.wwan.bssid="$BSSID"
 else
     uci -q delete wireless.wwan.bssid
 fi
 
+# Blacklist own AP BSSID(s) on wwan so same-SSID repeaters never attempt self-association
+uci -q delete wireless.wwan.bssid_blacklist
+for ap_sec in default_radio0 default_radio1; do
+    own_bssid=$(uci -q get wireless."$ap_sec".macaddr || true)
+    [ -n "$own_bssid" ] && uci add_list wireless.wwan.bssid_blacklist="$own_bssid"
+done
+for w_ap in $(iw dev 2>/dev/null | awk '/Interface/ {print $2}' | grep -E 'ap[0-9]+$'); do
+    live_bssid=$(cat "/sys/class/net/${w_ap}/address" 2>/dev/null)
+    [ -n "$live_bssid" ] && uci add_list wireless.wwan.bssid_blacklist="$live_bssid"
+done
+
+MAPPED_ENC="none"
 if [ -n "$KEY" ]; then
     case "$ENC" in
-        *sae*|*wpa3*)
-            uci set wireless.wwan.encryption="sae-mixed"
+        *sae*|*wpa3*|*psk3*)
+            MAPPED_ENC="sae-mixed"
             ;;
-        *mixed*)
-            uci set wireless.wwan.encryption="psk-mixed"
+        *mixed*|*wpa/*)
+            MAPPED_ENC="psk-mixed"
             ;;
         *)
-            uci set wireless.wwan.encryption="psk2"
+            MAPPED_ENC="psk2"
             ;;
     esac
+    uci set wireless.wwan.encryption="$MAPPED_ENC"
     uci set wireless.wwan.key="$KEY"
 else
     uci set wireless.wwan.encryption="none"
     uci -q delete wireless.wwan.key
+fi
+
+# Optional One-Click Same-SSID Mirroring onto local AP(s)
+if [ "$MIRROR_SSID" = "1" ]; then
+    for rdev in radio0 radio1; do
+        uci -q get wireless."$rdev" >/dev/null 2>&1 || continue
+        if [ "$MIRROR_BAND" = "cross" ] && [ "$rdev" = "$DEVICE" ]; then
+            continue
+        elif [ "$MIRROR_BAND" = "2g" ] && [ "$(uci -q get wireless."$rdev".band)" != "2g" ]; then
+            continue
+        elif [ "$MIRROR_BAND" = "5g" ] && [ "$(uci -q get wireless."$rdev".band)" != "5g" ]; then
+            continue
+        fi
+        ap_s="default_${rdev}"
+        uci -q get wireless."$ap_s" >/dev/null 2>&1 || continue
+        uci -q delete wireless."$rdev".disabled
+        uci set wireless."$ap_s".disabled="0"
+        uci set wireless."$ap_s".ssid="$SSID"
+        uci set wireless."$ap_s".encryption="$MAPPED_ENC"
+        if [ "$MAPPED_ENC" = "none" ]; then
+            uci -q delete wireless."$ap_s".key
+        else
+            uci set wireless."$ap_s".key="$KEY"
+        fi
+    done
 fi
 
 uci commit wireless
@@ -205,20 +454,62 @@ uci commit wireless
 /etc/init.d/network reload >/dev/null 2>&1
 /sbin/wifi reload >/dev/null 2>&1
 
-# Background probe: ensure STA link brings up fw4 rules automatically
+# Background probe: ensure STA link brings up fw4 rules & resolve LAN/WWAN subnet collision
+rm -f /tmp/maxnet_repeater_subnet_shifted 2>/dev/null
 (
-    for i in $(seq 1 15); do
+    for i in $(seq 1 20); do
         sleep 1
-        IFNAME=$(ubus call network.interface.wwan status 2>/dev/null | jq -r '.device // .l3_device // empty' 2>/dev/null)
+        WWAN_JSON=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
+        IFNAME=$(echo "$WWAN_JSON" | jq -r '.device // .l3_device // empty' 2>/dev/null)
+        WWAN_IP=$(echo "$WWAN_JSON" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
+        WWAN_MASK=$(echo "$WWAN_JSON" | jq -r '.["ipv4-address"][0].mask // 24' 2>/dev/null)
         if [ -n "$IFNAME" ] && ip link show "$IFNAME" 2>/dev/null | grep -q "UP"; then
+            iw dev "$IFNAME" set power_save off >/dev/null 2>&1 || true
+            ip link set dev "$IFNAME" txqueuelen 2000 >/dev/null 2>&1 || true
+            command -v ethtool >/dev/null 2>&1 && ethtool -K "$IFNAME" rx-gro-list off rx-udp-gro-forwarding on >/dev/null 2>&1 || true
+            for _rxq in /sys/class/net/"$IFNAME"/queues/rx-*; do
+                [ -d "$_rxq" ] || continue
+                echo f > "$_rxq/rps_cpus" 2>/dev/null || true
+                echo 4096 > "$_rxq/rps_flow_cnt" 2>/dev/null || true
+            done
             /sbin/ifup wwan >/dev/null 2>&1
-            /etc/init.d/firewall reload >/dev/null 2>&1
-            break
+            WWAN_JSON=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
+            WWAN_IP=$(echo "$WWAN_JSON" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
+            if [ -n "$WWAN_IP" ] && [ "$WWAN_IP" != "null" ]; then
+                MESH_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+                if [ "$MESH_MODE" = "repeater" ] && command -v relayd >/dev/null 2>&1; then
+                    /etc/init.d/relayd restart >/dev/null 2>&1 || true
+                elif [ "$MESH_MODE" != "ap" ] && [ "$MESH_MODE" != "mesh_node" ] && [ "$MESH_MODE" != "bridge" ]; then
+                    LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
+                    WWAN_PFX=$(echo "$WWAN_IP" | awk -F. '{print $1"."$2"."$3}')
+                    LAN_PFX=$(echo "${LAN_IP:-10.0.0.1}" | awk -F. '{print $1"."$2"."$3}')
+                    if [ "$WWAN_PFX" = "$LAN_PFX" ]; then
+                        NEW_IP="10.0.10.1"
+                        [ "$WWAN_PFX" = "10.0.10" ] && NEW_IP="10.0.20.1"
+                        uci -q delete network.lan.ipaddr
+                        uci set network.lan.ipaddr="$NEW_IP"
+                        uci set network.lan.netmask="255.255.255.0"
+                        uci -q delete dhcp.lan.dhcp_option
+                        uci add_list dhcp.lan.dhcp_option="3,$NEW_IP"
+                        uci add_list dhcp.lan.dhcp_option="6,$NEW_IP,1.1.1.1,8.8.8.8"
+                        uci commit network
+                        uci commit dhcp
+                        printf "%s" "$NEW_IP" > /tmp/maxnet_repeater_subnet_shifted
+                        /etc/init.d/network reload >/dev/null 2>&1
+                        /etc/init.d/dnsmasq restart >/dev/null 2>&1
+                    fi
+                fi
+                /etc/init.d/firewall reload >/dev/null 2>&1
+                iw dev "$IFNAME" set power_save off >/dev/null 2>&1 || true
+                break
+            fi
         fi
     done
 ) &
 
-jq -n --arg ssid "$SSID" --arg proto "$PROTO" '{
+jq -n --arg ssid "$SSID" --arg proto "$PROTO" --arg device "$DEVICE" --arg mirror "$MIRROR_SSID" '{
   status: "ok",
-  message: ("Connecting to " + $ssid + " as Wi-Fi WAN Uplink (" + $proto + ")")
+  device: $device,
+  mirrored: ($mirror == "1"),
+  message: ("Connecting to " + $ssid + " on " + $device + " (" + $proto + ")")
 }'

@@ -1,0 +1,5 @@
+
+config settings 'local'
+	option mode 'router'
+	option ap_ip_mode 'dhcp'
+	option auto_sync_wifi '1'

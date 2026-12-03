@@ -28,12 +28,18 @@ common_packages = [
     "CONFIG_PACKAGE_kmod-gpio-button-hotplug=y",
     "CONFIG_PACKAGE_kmod-ledtrig-netdev=y",
 
-    # High-Performance USB 3.0 & Mobile Tethering Stack (RNDIS + NCM + CDC Ether)
+    # High-Performance USB 3.0 & Mobile Tethering / 5G Cellular Dongle Stack (RNDIS + NCM + CDC Ether + QMI + MBIM + RMNET)
     "CONFIG_PACKAGE_kmod-usb3=y",
     "CONFIG_PACKAGE_kmod-usb-net=y",
     "CONFIG_PACKAGE_kmod-usb-net-rndis=y",
     "CONFIG_PACKAGE_kmod-usb-net-cdc-ether=y",
     "CONFIG_PACKAGE_kmod-usb-net-cdc-ncm=y",
+    "CONFIG_PACKAGE_kmod-usb-net-qmi-wwan=y",
+    "CONFIG_PACKAGE_kmod-usb-net-cdc-mbim=y",
+    "CONFIG_PACKAGE_kmod-usb-serial-option=y",
+    "CONFIG_PACKAGE_kmod-rmnet=y",
+    "CONFIG_PACKAGE_uqmi=y",
+    "CONFIG_PACKAGE_umbim=y",
 
     # USB Storage, Automount, & Filesystems (Samba4, NTFS-3G, exFAT, EXT4, F2FS)
     "CONFIG_PACKAGE_kmod-usb-storage=y",
@@ -61,6 +67,7 @@ common_packages = [
     "CONFIG_PACKAGE_firewall4=y",
     "CONFIG_PACKAGE_nftables=y",
     "CONFIG_PACKAGE_kmod-nft-offload=y",
+    "CONFIG_PACKAGE_relayd=y",
     "CONFIG_PACKAGE_kmod-tcp-bbr=y",
     "CONFIG_PACKAGE_kmod-sched-cake=y",
     "CONFIG_PACKAGE_kmod-sched-core=y",
@@ -71,6 +78,7 @@ common_packages = [
     # Lightweight Web Monitor (Port 80 Dashboard) & Terminal
     "CONFIG_PACKAGE_uhttpd=y",
     "CONFIG_PACKAGE_ttyd=y",
+    "CONFIG_PACKAGE_libwebsockets-full=y",
 
     # JSON processing & CLI utilities
     "CONFIG_PACKAGE_jq=y",
@@ -86,12 +94,18 @@ common_packages = [
     "CONFIG_PACKAGE_htop=y",
     "CONFIG_PACKAGE_curl=y",
 
-    # ZRAM Dynamic RAM Compression & OOM Protection
+    # ZRAM Dynamic RAM Compression (ZSTD/LZ4/LZO Enabled) & OOM Protection
     "CONFIG_PACKAGE_kmod-zram=y",
     "CONFIG_PACKAGE_zram-swap=y",
+    "CONFIG_KERNEL_ZRAM_BACKEND_ZSTD=y",
+    "CONFIG_KERNEL_ZRAM_BACKEND_LZ4=y",
+    "CONFIG_KERNEL_ZRAM_BACKEND_LZO=y",
+    "# CONFIG_KERNEL_ZRAM_BACKEND_FORCE_LZO is not set",
+    "CONFIG_KERNEL_ZRAM_DEF_COMP_ZSTD=y",
 
-    # Ultra-Lean Wireless Cryptography & Core IEEE 802.11 Stack
-    "CONFIG_PACKAGE_wpad-basic-mbedtls=y",
+    # Ultra-Lean Wireless Cryptography & Full IEEE 802.11r/k/v Stack
+    "# CONFIG_PACKAGE_wpad-basic-mbedtls is not set",
+    "CONFIG_PACKAGE_wpad-mbedtls=y",
     "CONFIG_PACKAGE_iw=y",
     "CONFIG_PACKAGE_libiwinfo=y",
     "CONFIG_PACKAGE_libiwinfo-data=y",
@@ -117,6 +131,7 @@ if args.target == "qualcommbe":
         "CONFIG_KERNEL_GZIP=y",
         "CONFIG_DEVEL=y",
         "CONFIG_CCACHE=y",
+        "# CONFIG_KERNEL_CMA is not set",
 
         # Qualcomm DWC3 USB Controller
         "CONFIG_PACKAGE_kmod-usb-dwc3=y",
@@ -159,6 +174,7 @@ else: # mediatek
         "CONFIG_PACKAGE_kmod-mt7915e=y",
         "CONFIG_PACKAGE_kmod-mt7986-firmware=y",
         "CONFIG_PACKAGE_mt7986-wo-firmware=y",
+        "CONFIG_PACKAGE_bridger=y",
     ]
 
 full_config = target_config + common_packages

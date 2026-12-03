@@ -7,7 +7,7 @@ echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo ""
 
-[ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && read -r POST_DATA 2>/dev/null
+[ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 65536 2>/dev/null || true)
 
 TOOL=$(echo "$QUERY_STRING" | sed -n 's/^.*tool=\([^&]*\).*$/\1/p')
 [ -z "$TOOL" ] && TOOL=$(echo "$POST_DATA" | jq -r '.tool // empty' 2>/dev/null)
@@ -44,7 +44,7 @@ case "$TOOL" in
 
     TIME=$(echo "$OUT" | awk -F'time=' '/time=/ {print $2}' | awk '{print $1}')
     TTL=$(echo "$OUT" | awk -F'ttl=' '/ttl=/ {print $2}' | awk '{print $1}')
-    IP=$(echo "$OUT" | awk -F'from ' '/bytes from/ {print $2}' | awk -F'[: ]' '{print $1}')
+    IP=$(echo "$OUT" | awk '/bytes from/ {for(i=1;i<=NF;i++) if($i=="from") {addr=$(i+1); sub(/:$/, "", addr); print addr; exit}}')
     [ -z "$IP" ] && IP="$TARGET"
 
     if [ "$EXIT_CODE" -eq 0 ] && [ -n "$TIME" ]; then
@@ -92,13 +92,22 @@ JSON
     HOPS_JSON=$(echo "$OUT" | awk '
       NR > 1 {
         hop = $1;
+        if (hop !~ /^[0-9]+$/) next;
         if ($2 == "*") {
           printf "{\"hop\": %s, \"host\": \"*\", \"ip\": \"*\", \"time_ms\": \"*\"},", hop;
         } else {
           host = $2;
-          ip = $3;
-          gsub(/[()]/, "", ip);
-          time_ms = $4;
+          if ($3 ~ /^\(.*\)$/) {
+            ip = $3;
+            gsub(/[()]/, "", ip);
+            time_ms = $4;
+          } else {
+            ip = $2;
+            time_ms = $3;
+          }
+          gsub(/["\\]/, "", host);
+          gsub(/["\\]/, "", ip);
+          gsub(/["\\]/, "", time_ms);
           printf "{\"hop\": %s, \"host\": \"%s\", \"ip\": \"%s\", \"time_ms\": \"%s\"},", hop, host, ip, time_ms;
         }
       }
@@ -214,78 +223,131 @@ JSON
   whois)
     SERVER=$(echo "$QUERY_STRING" | sed -n 's/^.*server=\([^&]*\).*$/\1/p')
     [ -z "$SERVER" ] && SERVER=$(echo "$POST_DATA" | jq -r '.server // empty' 2>/dev/null)
+    SERVER=$(echo "$SERVER" | tr -cd 'a-zA-Z0-9.:_-')
 
-    WHOIS_CMD="/usr/bin/whois"
-    [ -n "$SERVER" ] && [ "$SERVER" != "auto" ] && WHOIS_CMD="/usr/bin/whois -h $SERVER"
+    whois_query() {
+      printf '%s\r\n' "$2" | timeout 6 nc "$1" 43 2>/dev/null
+    }
 
-    OUT=$($WHOIS_CMD "$TARGET" 2>&1)
+    OUT=""
+    if [ -n "$SERVER" ] && [ "$SERVER" != "auto" ]; then
+      OUT=$(whois_query "$SERVER" "$TARGET")
+    else
+      IANA_OUT=$(whois_query "whois.iana.org" "$TARGET")
+      REF=$(printf '%s\n' "$IANA_OUT" | awk -F: '{k=tolower($1); gsub(/^[ \t]+|[ \t]+$/,"",k)} k ~ /^(refer|whois)$/ {gsub(/^[ \t\r]+|[ \t\r]+$/, "", $2); print $2; exit}')
+      if [ -n "$REF" ]; then
+        OUT=$(whois_query "$REF" "$TARGET")
+        [ -z "$OUT" ] && OUT="$IANA_OUT"
+      else
+        OUT="$IANA_OUT"
+      fi
+    fi
 
-    REGISTRAR=$(echo "$OUT" | grep -i "Registrar:" | head -n 1 | cut -d':' -f2- | sed 's/^[ \t]*//')
-    CREATION=$(echo "$OUT" | grep -i -E "Creation Date:|created:" | head -n 1 | cut -d':' -f2- | sed 's/^[ \t]*//')
-    EXPIRY=$(echo "$OUT" | grep -i -E "Registry Expiry Date:|paid-till:|Expiration Date:" | head -n 1 | cut -d':' -f2- | sed 's/^[ \t]*//')
-    NS=$(echo "$OUT" | grep -i -E "Name Server:|nserver:" | awk '{print $NF}' | tr '\n' ' ' | sed 's/ $//')
+    if [ -z "$OUT" ] && command -v curl >/dev/null 2>&1; then
+      if printf '%s' "$TARGET" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]+$'; then
+        OUT=$(curl -fsSL --max-time 6 "https://rdap.org/ip/${TARGET}" 2>/dev/null)
+      else
+        OUT=$(curl -fsSL --max-time 6 "https://rdap.org/domain/${TARGET}" 2>/dev/null)
+      fi
+    fi
+    [ -n "$OUT" ] || OUT="WHOIS lookup failed or timed out for ${TARGET}."
 
-    OUT_ESC=$(echo "$OUT" | jq -Rs .)
-    cat << JSON
-{
-  "status": "ok",
-  "tool": "whois",
-  "target": "$TARGET",
-  "registrar": "$REGISTRAR",
-  "creation_date": "$CREATION",
-  "expiry_date": "$EXPIRY",
-  "nameservers": "$NS",
-  "raw": $OUT_ESC
-}
-JSON
+    if printf '%s' "$OUT" | jq -e 'type == "object"' >/dev/null 2>&1; then
+      REGISTRAR=$(printf '%s' "$OUT" | jq -r '([.entities[]? | select(.roles[]? == "registrar") | (.vcardArray[1][]? | select(.[0] == "fn") | .[3])] | first) // .name // ""' 2>/dev/null)
+      CREATION=$(printf '%s' "$OUT" | jq -r '([.events[]? | select(.eventAction == "registration") | .eventDate] | first) // ""' 2>/dev/null)
+      EXPIRY=$(printf '%s' "$OUT" | jq -r '([.events[]? | select(.eventAction == "expiration") | .eventDate] | first) // ""' 2>/dev/null)
+      NS=$(printf '%s' "$OUT" | jq -r '[.nameservers[]?.ldhName // empty] | join(" ")' 2>/dev/null)
+    else
+      REGISTRAR=$(printf '%s\n' "$OUT" | awk -F: '{k=tolower($1); gsub(/^[ \t]+|[ \t]+$/,"",k)} k ~ /^(registrar|organisation|org-name|netname)$/ {sub(/^[^:]*:[ \t]*/, ""); gsub(/\r/, ""); gsub(/^[ \t]+/, ""); print; exit}')
+      CREATION=$(printf '%s\n' "$OUT" | awk -F: '{k=tolower($1); gsub(/^[ \t]+|[ \t]+$/,"",k)} k ~ /^(creation date|created|regdate)$/ {sub(/^[^:]*:[ \t]*/, ""); gsub(/\r/, ""); gsub(/^[ \t]+/, ""); print; exit}')
+      EXPIRY=$(printf '%s\n' "$OUT" | awk -F: '{k=tolower($1); gsub(/^[ \t]+|[ \t]+$/,"",k)} k ~ /^(registry expiry date|paid-till|expiration date|expiry date)$/ {sub(/^[^:]*:[ \t]*/, ""); gsub(/\r/, ""); gsub(/^[ \t]+/, ""); print; exit}')
+      NS=$(printf '%s\n' "$OUT" | awk -F: '{k=tolower($1); gsub(/^[ \t]+|[ \t]+$/,"",k)} k ~ /^(name server|nserver)$/ {sub(/^[^:]*:[ \t]*/, ""); gsub(/\r/, ""); gsub(/^[ \t]+/, ""); printf "%s ", $0}' | sed 's/ $//')
+    fi
+
+    jq -n \
+      --arg target "$TARGET" \
+      --arg registrar "$REGISTRAR" \
+      --arg creation_date "$CREATION" \
+      --arg expiry_date "$EXPIRY" \
+      --arg nameservers "$NS" \
+      --arg raw "$OUT" \
+      '{status:"ok",tool:"whois",target:$target,registrar:$registrar,creation_date:$creation_date,expiry_date:$expiry_date,nameservers:$nameservers,raw:$raw}'
     ;;
 
   dns)
     TYPE=$(echo "$QUERY_STRING" | sed -n 's/^.*type=\([^&]*\).*$/\1/p')
     [ -z "$TYPE" ] && TYPE=$(echo "$POST_DATA" | jq -r '.type // "ALL"' 2>/dev/null)
     [ -z "$TYPE" ] && TYPE="ALL"
-    TYPE=$(echo "$TYPE" | tr 'a-z' 'A-Z')
+    TYPE=$(echo "$TYPE" | tr 'a-z' 'A-Z' | tr -cd 'A-Z0-9')
+    [ -n "$TYPE" ] || TYPE="ALL"
 
     DNS_SERVER=$(echo "$QUERY_STRING" | sed -n 's/^.*server=\([^&]*\).*$/\1/p')
     [ -z "$DNS_SERVER" ] && DNS_SERVER=$(echo "$POST_DATA" | jq -r '.server // empty' 2>/dev/null)
+    DNS_SERVER=$(echo "$DNS_SERVER" | tr -cd 'a-zA-Z0-9.:_-')
 
-    DNSSEC=$(echo "$QUERY_STRING" | sed -n 's/^.*dnssec=\([^&]*\).*$/\1/p')
-    [ -z "$DNSSEC" ] && DNSSEC=$(echo "$POST_DATA" | jq -r '.dnssec // false' 2>/dev/null)
-
-    ALL_SECTIONS=$(echo "$QUERY_STRING" | sed -n 's/^.*all_sections=\([^&]*\).*$/\1/p')
-    [ -z "$ALL_SECTIONS" ] && ALL_SECTIONS=$(echo "$POST_DATA" | jq -r '.all_sections // false' 2>/dev/null)
-
-    DIG_FLAGS=""
-    [ "$IPV6" = "true" ] && DIG_FLAGS="-6"
-    [ -n "$DNS_SERVER" ] && DIG_FLAGS="$DIG_FLAGS @$DNS_SERVER"
-    [ "$DNSSEC" = "true" ] && DIG_FLAGS="$DIG_FLAGS +dnssec"
+    run_nslookup() {
+      local qtype="$1" qhost="$2" qsrv="$3"
+      if [ -n "$qsrv" ]; then
+        /usr/bin/nslookup "-type=${qtype}" "$qhost" "$qsrv" 2>&1
+      else
+        /usr/bin/nslookup "-type=${qtype}" "$qhost" 2>&1
+      fi
+    }
 
     if [ "$TYPE" = "ALL" ]; then
-      RAW_OUT=$(/usr/bin/dig $DIG_FLAGS "$TARGET" A "$TARGET" AAAA "$TARGET" MX "$TARGET" NS "$TARGET" TXT 2>&1)
+      Q_LIST="A AAAA MX NS TXT"
+      [ "$IPV6" = "true" ] && Q_LIST="AAAA A MX NS TXT"
+      RAW_OUT=""
+      for qt in $Q_LIST; do
+        PART=$(run_nslookup "$qt" "$TARGET" "$DNS_SERVER")
+        RAW_OUT="${RAW_OUT}=== ${qt} RECORD ===
+${PART}
+"
+      done
     else
-      RAW_OUT=$(/usr/bin/dig $DIG_FLAGS "$TARGET" "$TYPE" 2>&1)
+      [ "$IPV6" = "true" ] && [ "$TYPE" = "A" ] && TYPE="AAAA"
+      RAW_OUT=$(run_nslookup "$TYPE" "$TARGET" "$DNS_SERVER")
     fi
 
-    # Parse answer section
-    ANSWERS_JSON=$(echo "$RAW_OUT" | awk '
-      /;; ANSWER SECTION:/ { in_ans = 1; next }
-      /;; [A-Z]/ { in_ans = 0 }
-      in_ans && NF >= 5 && !/^;/ {
-        name = $1;
-        ttl = $2;
-        cls = $3;
-        type = $4;
-        val = "";
-        for (i=5; i<=NF; i++) val = val (i==5?"":" ") $i;
-        gsub(/^"/, "", val);
-        gsub(/"$/, "", val);
-        gsub(/\\/, "\\\\", val);
-        gsub(/"/, "\\\"", val);
-        printf "{\"name\": \"%s\", \"ttl\": \"%s\", \"type\": \"%s\", \"value\": \"%s\"},", name, ttl, type, val;
+    ANSWERS_JSON=$(printf '%s\n' "$RAW_OUT" | awk -v def_type="$TYPE" -v tgt="$TARGET" '
+      /^=== / { cur_t = $2; in_ans = 0; cur_name = ""; next }
+      /^(Server:|Non-authoritative|\*\*)/ { in_ans = 0; next }
+      /^Name:[ \t]/ { in_ans = 1; cur_name = $2; next }
+      /^$/ { in_ans = 0; next }
+      {
+        r_name = (cur_name != "" ? cur_name : tgt);
+        r_type = (cur_t != "" ? cur_t : def_type);
+        r_val = "";
+        if (in_ans && $1 == "Address:") {
+          if ($2 ~ /[:#]53$/) next;
+          r_val = $2;
+          r_type = (index(r_val, ":") > 0) ? "AAAA" : "A";
+        } else if ($0 ~ /mail exchanger =/) {
+          sub(/^.*mail exchanger =[ \t]*/, "");
+          r_val = $0; r_type = "MX";
+        } else if ($0 ~ /nameserver =/) {
+          sub(/^.*nameserver =[ \t]*/, "");
+          r_val = $0; r_type = "NS";
+        } else if ($0 ~ /text =/) {
+          sub(/^.*text =[ \t]*/, "");
+          r_val = $0; r_type = "TXT";
+        } else if ($0 ~ /canonical name =/) {
+          sub(/^.*canonical name =[ \t]*/, "");
+          r_val = $0; r_type = "CNAME";
+        }
+        if (r_val != "") {
+          gsub(/\r/, "", r_val);
+          gsub(/^"/, "", r_val);
+          gsub(/"$/, "", r_val);
+          gsub(/\\/, "\\\\", r_val);
+          gsub(/"/, "\\\"", r_val);
+          gsub(/["\\]/, "", r_name);
+          printf "{\"name\": \"%s\", \"ttl\": \"auto\", \"type\": \"%s\", \"value\": \"%s\"},", r_name, r_type, r_val;
+        }
       }
     ' | sed 's/,$//')
 
-    OUT_ESC=$(echo "$RAW_OUT" | jq -Rs .)
+    OUT_ESC=$(printf '%s' "$RAW_OUT" | jq -Rs .)
     echo "{\"status\": \"ok\", \"tool\": \"dns\", \"target\": \"$TARGET\", \"type\": \"$TYPE\", \"answers\": [${ANSWERS_JSON}], \"raw\": $OUT_ESC}"
     ;;
 

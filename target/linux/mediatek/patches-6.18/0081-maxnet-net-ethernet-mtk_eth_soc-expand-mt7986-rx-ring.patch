@@ -1,0 +1,27 @@
+From: Mahendra Mali (Max) <max@maxnet.lan>
+Date: Tue, 02 Dec 2026 01:38:00 +0530
+Subject: [PATCH] net: ethernet: mtk_eth_soc: expand MT7986 PDMA RX ring to 2K descriptors
+
+================================================================================
+MAXNET High-Performance Kernel Engine & Hardware Architecture Optimization
+Engineered & Developed by Mahendra Mali (Max) for MAXNET Router OS
+Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+================================================================================
+
+mt7986_data defaults .rx.dma_size to MTK_DMA_SIZE(1K) while mt7987/mt7988 use
+MTK_DMA_SIZE(2K). Doubling MT7986 PDMA RX ring capacity prevents RX descriptor
+ring exhaustion under high-throughput Wi-Fi 6 repeater and 2.5G switch bursts.
+
+Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
+---
+--- a/drivers/net/ethernet/mediatek/mtk_eth_soc.c
++++ b/drivers/net/ethernet/mediatek/mtk_eth_soc.c
+@@ -6161,7 +6161,7 @@
+ 		.dma_l4_valid = RX_DMA_L4_VALID_V2,
+ 		.dma_max_len = MTK_TX_DMA_BUF_LEN,
+ 		.dma_len_offset = 16,
+-		.dma_size = MTK_DMA_SIZE(1K),
++		.dma_size = MTK_DMA_SIZE(2K),
+ 	},
+ };
+ 

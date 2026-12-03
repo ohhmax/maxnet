@@ -1,0 +1,38 @@
+#!/bin/sh
+# MAXNET Repeater High-Speed Uplink Hotplug Optimizer (ifup/ifupdate on wwan)
+[ "$INTERFACE" = "wwan" ] || exit 0
+[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+
+DEV="${DEVICE:-}"
+if [ -z "$DEV" ] && command -v ubus >/dev/null 2>&1; then
+    DEV=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jsonfilter -e '@.l3_device' -e '@.device' 2>/dev/null | head -n1)
+fi
+[ -n "$DEV" ] && [ -d "/sys/class/net/$DEV" ] || exit 0
+
+iw dev "$DEV" set power_save off 2>/dev/null || true
+ip link set dev "$DEV" txqueuelen 2000 2>/dev/null || true
+if command -v ethtool >/dev/null 2>&1; then
+    ethtool -K "$DEV" rx-gro-list off rx-udp-gro-forwarding on 2>/dev/null || true
+    ethtool -K "$DEV" gro on gso on 2>/dev/null || true
+fi
+
+for q in /sys/class/net/"$DEV"/queues/rx-*; do
+    [ -f "$q/rps_cpus" ] && echo f > "$q/rps_cpus" 2>/dev/null || true
+    [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
+done
+
+for mtk_dir in /sys/kernel/debug/ieee80211/phy*/mt76; do
+    [ -d "$mtk_dir" ] || continue
+    [ -w "$mtk_dir/implicit_txbf" ] && echo 1 > "$mtk_dir/implicit_txbf" 2>/dev/null || true
+    [ -w "$mtk_dir/napi_threaded" ] && echo 1 > "$mtk_dir/napi_threaded" 2>/dev/null || true
+    [ -w "$mtk_dir/vow_atf" ] && echo 1 > "$mtk_dir/vow_atf" 2>/dev/null || true
+done
+
+# Bind repeater l3_device into fw4 software/hardware flowtable immediately after wwan gets an IP
+if command -v nft >/dev/null 2>&1; then
+    if ! nft list table inet fw4 2>/dev/null | grep -q "\"$DEV\""; then
+        ( /etc/init.d/firewall reload >/dev/null 2>&1 ) &
+    fi
+fi
+
+exit 0

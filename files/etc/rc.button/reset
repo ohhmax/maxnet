@@ -2,8 +2,113 @@
 # MAXNET OS Intelligent Button Gestures: Multi-Click & Long-Press Handler
 . /lib/functions.sh
 
-OVERLAY="$( grep ' /overlay ' /proc/mounts )"
+OVERLAY="$(grep ' /overlay ' /proc/mounts)"
 CONF_FILE="/etc/maxnet_hardware.json"
+CLICK_FILE="/tmp/reset_clicks"
+GEN_FILE="/tmp/reset_click_gen"
+MODE_LOCK_DIR="/tmp/opmode_gesture.lock"
+
+find_led_path() {
+	local color="$1"
+	for p in "/sys/class/leds/${color}:status" /sys/class/leds/*"${color}"* "/sys/class/leds/led-${color}"; do
+		[ -d "$p" ] && { printf '%s\n' "$p"; return 0; }
+	done
+	return 1
+}
+
+flash_gesture_feedback() {
+	local led_b led_g led_r
+	led_b=$(find_led_path "blue")
+	led_g=$(find_led_path "green")
+	led_r=$(find_led_path "red")
+	[ -n "$led_r" ] && { echo none > "$led_r/trigger" 2>/dev/null; echo 0 > "$led_r/brightness" 2>/dev/null; }
+	for _i in 1 2; do
+		[ -n "$led_b" ] && { echo none > "$led_b/trigger" 2>/dev/null; echo 1 > "$led_b/brightness" 2>/dev/null; }
+		[ -n "$led_g" ] && { echo none > "$led_g/trigger" 2>/dev/null; echo 0 > "$led_g/brightness" 2>/dev/null; }
+		sleep 1
+		[ -n "$led_b" ] && { echo 0 > "$led_b/brightness" 2>/dev/null; }
+		[ -n "$led_g" ] && { echo 1 > "$led_g/brightness" 2>/dev/null; }
+	done
+}
+
+toggle_ap_normal_mode() {
+	mkdir "$MODE_LOCK_DIR" 2>/dev/null || {
+		logger -t maxnet_button "Mode switch already in progress, ignoring duplicate trigger"
+		return 0
+	}
+	trap 'rmdir "$MODE_LOCK_DIR" 2>/dev/null || true' EXIT
+
+	flash_gesture_feedback
+	CUR_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+	if [ "$CUR_MODE" = "mesh_node" ] || [ "$CUR_MODE" = "ap" ] || [ "$CUR_MODE" = "bridge" ]; then
+		echo "GESTURE: Switching Mesh/Bridge Mode -> Normal (Main Router) Mode" > /dev/console
+		logger -t maxnet_button "Double-click gesture: switching $CUR_MODE -> Normal Router Mode"
+		/usr/lib/maxnet/operation_mode.sh router >/dev/null 2>&1
+	else
+		echo "GESTURE: Switching Normal Mode -> Mesh Node Role (Auto-Join & DHCP)" > /dev/console
+		logger -t maxnet_button "Double-click gesture: switching Normal Router Mode -> Mesh Node (DHCP)"
+		/usr/lib/maxnet/operation_mode.sh mesh_node dhcp >/dev/null 2>&1
+	fi
+	rmdir "$MODE_LOCK_DIR" 2>/dev/null || true
+	trap - EXIT
+}
+
+run_click_gesture() {
+	local act="$1"
+	local label="$2"
+
+	case "$act" in
+		toggle_ap_mode)
+			toggle_ap_normal_mode &
+			;;
+		wifi_toggle)
+			echo "GESTURE: ${label} Wi-Fi Toggle" > /dev/console
+			logger -t maxnet_button "${label}: toggling Wi-Fi radios"
+			DIS=$(uci -q get wireless.default_radio0.disabled)
+			if [ "$DIS" = "1" ]; then
+				uci set wireless.default_radio0.disabled='0'
+				uci set wireless.default_radio1.disabled='0'
+			else
+				uci set wireless.default_radio0.disabled='1'
+				uci set wireless.default_radio1.disabled='1'
+			fi
+			uci commit wireless
+			wifi reload &
+			;;
+		led_stealth)
+			echo "GESTURE: ${label} Stealth Mode Toggle" > /dev/console
+			logger -t maxnet_button "${label}: toggling LED stealth mode"
+			CUR_AUTO=$(jq -r '.led_auto // true' "$CONF_FILE" 2>/dev/null)
+			if [ "$CUR_AUTO" = "true" ]; then
+				[ -f "$CONF_FILE" ] && jq '.led_auto = false | .led_profile = "stealth"' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+				for p in $(find_led_path red) $(find_led_path green) $(find_led_path blue); do
+					[ -d "$p" ] && { echo none > "$p/trigger" 2>/dev/null; echo 0 > "$p/brightness" 2>/dev/null; }
+				done
+			else
+				[ -f "$CONF_FILE" ] && jq '.led_auto = true | .led_profile = "auto"' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+				/usr/bin/maxnet-led-monitor --tick 2>/dev/null &
+			fi
+			;;
+		reboot)
+			echo "GESTURE: ${label} Reboot" > /dev/console
+			logger -t maxnet_button "${label}: rebooting system"
+			sync && reboot &
+			;;
+	esac
+}
+
+read_gesture_action() {
+	local key="$1"
+	local fallback="$2"
+	local val=""
+	if [ -f "$CONF_FILE" ]; then
+		val=$(jq -r --arg k "$key" '.reset_gestures[$k] // empty' "$CONF_FILE" 2>/dev/null)
+	fi
+	if [ -z "$val" ] || [ "$val" = "null" ]; then
+		val="$fallback"
+	fi
+	printf '%s\n' "$val"
+}
 
 case "$ACTION" in
 pressed)
@@ -15,8 +120,9 @@ timeout)
 	set_state failsafe
 ;;
 released)
-	if [ "$SEEN" -ge 10 -a -n "$OVERLAY" ]; then
-		ACT=$(jq -r '.reset_gestures.press_10s // "factory_reset"' "$CONF_FILE" 2>/dev/null)
+	if [ "$SEEN" -ge 10 ] && [ -n "$OVERLAY" ]; then
+		rm -f "$CLICK_FILE" "$GEN_FILE"
+		ACT=$(read_gesture_action "press_10s" "factory_reset")
 		if [ "$ACT" = "factory_reset" ]; then
 			echo "FACTORY RESET (10s Long Press Triggered)" > /dev/console
 			( firstboot -y 2>/dev/null || factoryreset -y 2>/dev/null; sync; reboot ) &
@@ -25,103 +131,27 @@ released)
 			sync && reboot &
 		fi
 	elif [ "$SEEN" -lt 2 ]; then
-		# Track rapid multi-click taps
-		echo "$(date +%s%N)" >> /tmp/reset_clicks
+		# BusyBox ash only supports integer sleep: track monotonic token so only the last tap triggers after 2s
+		GEN_TOKEN="$$-$(cut -d' ' -f1 /proc/uptime 2>/dev/null || date +%s)"
+		echo "tap" >> "$CLICK_FILE"
+		printf '%s' "$GEN_TOKEN" > "$GEN_FILE"
 		(
-			sleep 1.2
-			[ ! -f /tmp/reset_clicks ] && exit 0
-			COUNT=$(wc -l < /tmp/reset_clicks 2>/dev/null || echo 0)
-			rm -f /tmp/reset_clicks
-			
+			sleep 2
+			[ -f "$GEN_FILE" ] || exit 0
+			CUR_GEN=$(cat "$GEN_FILE" 2>/dev/null)
+			[ "$CUR_GEN" = "$GEN_TOKEN" ] || exit 0
+			COUNT=$(wc -l < "$CLICK_FILE" 2>/dev/null || echo 0)
+			rm -f "$CLICK_FILE" "$GEN_FILE"
+
 			if [ "$COUNT" -ge 3 ]; then
-				ACT=$(jq -r '.reset_gestures.triple_click // "disabled"' "$CONF_FILE" 2>/dev/null)
-				case "$ACT" in
-					wifi_toggle)
-						echo "GESTURE: Triple-Click Wi-Fi Toggle" > /dev/console
-						DIS=$(uci -q get wireless.default_radio0.disabled)
-						if [ "$DIS" = "1" ]; then
-							uci set wireless.default_radio0.disabled='0'
-							uci set wireless.default_radio1.disabled='0'
-						else
-							uci set wireless.default_radio0.disabled='1'
-							uci set wireless.default_radio1.disabled='1'
-						fi
-						uci commit wireless
-						wifi reload &
-						;;
-					led_stealth)
-						echo "GESTURE: Triple-Click Stealth Mode Toggle" > /dev/console
-						CUR_AUTO=$(jq -r '.led_auto // true' "$CONF_FILE" 2>/dev/null)
-						if [ "$CUR_AUTO" = "true" ]; then
-							jq '.led_auto = false | .led_profile = "stealth"' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-							echo 0 > /sys/class/leds/red:status/brightness 2>/dev/null
-							echo 0 > /sys/class/leds/green:status/brightness 2>/dev/null
-							echo 0 > /sys/class/leds/blue:status/brightness 2>/dev/null
-						else
-							jq '.led_auto = true | .led_profile = "auto"' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-							/usr/bin/maxnet-led-monitor --tick 2>/dev/null &
-						fi
-						;;
-					reboot)
-						echo "GESTURE: Triple-Click Reboot" > /dev/console
-						sync && reboot &
-						;;
-				esac
+				ACT=$(read_gesture_action "triple_click" "disabled")
+				run_click_gesture "$ACT" "Triple-Click"
 			elif [ "$COUNT" -eq 2 ]; then
-				ACT=$(jq -r '.reset_gestures.double_click // "disabled"' "$CONF_FILE" 2>/dev/null)
-				case "$ACT" in
-					wifi_toggle)
-						echo "GESTURE: Double-Click Wi-Fi Toggle" > /dev/console
-						DIS=$(uci -q get wireless.default_radio0.disabled)
-						if [ "$DIS" = "1" ]; then
-							uci set wireless.default_radio0.disabled='0'
-							uci set wireless.default_radio1.disabled='0'
-						else
-							uci set wireless.default_radio0.disabled='1'
-							uci set wireless.default_radio1.disabled='1'
-						fi
-						uci commit wireless
-						wifi reload &
-						;;
-					led_stealth)
-						echo "GESTURE: Double-Click Stealth Mode Toggle" > /dev/console
-						CUR_AUTO=$(jq -r '.led_auto // true' "$CONF_FILE" 2>/dev/null)
-						if [ "$CUR_AUTO" = "true" ]; then
-							jq '.led_auto = false | .led_profile = "stealth"' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-							echo 0 > /sys/class/leds/red:status/brightness 2>/dev/null
-							echo 0 > /sys/class/leds/green:status/brightness 2>/dev/null
-							echo 0 > /sys/class/leds/blue:status/brightness 2>/dev/null
-						else
-							jq '.led_auto = true | .led_profile = "auto"' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-							/usr/bin/maxnet-led-monitor --tick 2>/dev/null &
-						fi
-						;;
-					reboot)
-						echo "GESTURE: Double-Click Reboot" > /dev/console
-						sync && reboot &
-						;;
-				esac
+				ACT=$(read_gesture_action "double_click" "toggle_ap_mode")
+				run_click_gesture "$ACT" "Double-Click"
 			elif [ "$COUNT" -eq 1 ]; then
-				ACT=$(jq -r '.reset_gestures.single_click // "disabled"' "$CONF_FILE" 2>/dev/null)
-				case "$ACT" in
-					reboot)
-						echo "GESTURE: Single-Click Reboot" > /dev/console
-						sync && reboot &
-						;;
-					wifi_toggle)
-						echo "GESTURE: Single-Click Wi-Fi Toggle" > /dev/console
-						DIS=$(uci -q get wireless.default_radio0.disabled)
-						if [ "$DIS" = "1" ]; then
-							uci set wireless.default_radio0.disabled='0'
-							uci set wireless.default_radio1.disabled='0'
-						else
-							uci set wireless.default_radio0.disabled='1'
-							uci set wireless.default_radio1.disabled='1'
-						fi
-						uci commit wireless
-						wifi reload &
-						;;
-				esac
+				ACT=$(read_gesture_action "single_click" "disabled")
+				run_click_gesture "$ACT" "Single-Click"
 			fi
 		) &
 	fi

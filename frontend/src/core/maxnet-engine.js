@@ -390,6 +390,21 @@ let timer = null;
         badge: 'HARDWARE & SYSTEM',
         badgeColor: '#38bdf8'
       },
+      'acc-operation-mode': {
+        title: 'Operation Mode',
+        badge: 'ROUTER ROLES',
+        badgeColor: '#10b981'
+      },
+      'acc-mesh-network': {
+        title: 'Mesh Network',
+        badge: 'MESH NETWORK',
+        badgeColor: '#a855f7'
+      },
+      'acc-access-points': {
+        title: 'Mesh Network',
+        badge: 'MESH NETWORK',
+        badgeColor: '#a855f7'
+      },
       'acc-network': {
         title: 'Network',
         badge: 'LAN INTERFACE',
@@ -566,9 +581,53 @@ let timer = null;
       if (window._currentSettingPage === 'acc-system-time') return loadSystemSettings();
     }
 
+    const AP_DISABLED_SETTING_PAGES = new Set([
+      'acc-interfaces',
+      'acc-usb-wan',
+      'acc-pppoe',
+      'acc-pppoe-users',
+      'acc-repeater',
+      'acc-lan-clients',
+      'acc-gaming'
+    ]);
+    const REPEATER_DISABLED_SETTING_PAGES = new Set([
+      'acc-pppoe',
+      'acc-pppoe-users',
+      'acc-lan-clients'
+    ]);
+    const WISP_DISABLED_SETTING_PAGES = new Set([
+      'acc-pppoe',
+      'acc-pppoe-users'
+    ]);
+
+    function getRoleDisplayLabel(role) {
+      if (role === 'mesh_node') return 'Mesh Node';
+      if (role === 'ap') return 'Access Point';
+      if (role === 'repeater') return 'Wi-Fi Repeater';
+      if (role === 'bridge') return 'Bridge';
+      if (role === 'wisp') return 'WISP';
+      return 'Main Router';
+    }
+
+    function getDisabledPagesForRole(role) {
+      if (role === 'mesh_node' || role === 'ap' || role === 'bridge') return AP_DISABLED_SETTING_PAGES;
+      if (role === 'repeater') return REPEATER_DISABLED_SETTING_PAGES;
+      if (role === 'wisp') return WISP_DISABLED_SETTING_PAGES;
+      return null;
+    }
+
     function openSettingPage(id, pushHistory = true) {
       if (!id) return;
       if (id.includes('&')) id = id.split('&')[0];
+      if (id === 'acc-access-points') id = 'acc-mesh-network';
+      const activeRole = _opModeState ? (_opModeState.mode || 'router') : 'router';
+      const disabledSet = getDisabledPagesForRole(activeRole);
+      if (disabledSet && disabledSet.has(id)) {
+        if (typeof showToast === 'function') {
+          showToast(`Disabled in ${getRoleDisplayLabel(activeRole)} Mode: Switch to Main Router Mode to configure`, 'info');
+        }
+        return;
+      }
       // Save current scroll position on settings hub before leaving
       const tabSettings = document.getElementById('tabSettings');
       if (window.innerWidth >= 900 && tabSettings) {
@@ -681,9 +740,28 @@ let timer = null;
         document.body.classList.remove('terminal-active');
         if (typeof loadSystemSettings === 'function') loadSystemSettings();
         if (typeof fetchLogs === 'function') fetchLogs();
+      } else if (id === 'acc-operation-mode') {
+        document.body.classList.remove('terminal-active');
+        if (typeof loadOperationModePage === 'function') loadOperationModePage();
+      } else if (id === 'acc-mesh-network' || id === 'acc-access-points') {
+        document.body.classList.remove('terminal-active');
+        const curHash = window.location.hash || '';
+        const targetAp = curHash.includes('&ap=')
+          ? decodeURIComponent(curHash.split('&ap=')[1].split('&')[0])
+          : '';
+        if (targetAp) {
+          if (typeof openApDetailPage === 'function') openApDetailPage(targetAp, false);
+        } else {
+          if (typeof closeApDetailPage === 'function') closeApDetailPage(false);
+          if (typeof loadAccessPointsPage === 'function') loadAccessPointsPage();
+        }
       } else if (id === 'acc-network' || id === 'acc-static-leases') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchNetworkConfig === 'function') fetchNetworkConfig();
+        applyApModeRestrictions(_opModeState?.mode === 'ap', _opModeState);
+      } else if (id === 'acc-security') {
+        document.body.classList.remove('terminal-active');
+        applyApModeRestrictions(_opModeState?.mode === 'ap', _opModeState);
       } else if (id === 'acc-tailscale') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchTailscale === 'function') fetchTailscale();
@@ -751,19 +829,25 @@ let timer = null;
        ======================================================================== */
 
     function getValidationTypeForKey(key) {
-      if (['net_gw_ip', 'net_dns1', 'net_dns2', 'iface_static_ip', 'iface_static_gw', 'iface_static_dns', 'usb_ping_target'].includes(key)) {
-        return 'ipv4';
+      if (['lan_ip', 'net_gw_ip', 'iface_static_ip', 'usb_ping_target', 'node_static_ip', 'rem_node_static_ip'].includes(key)) {
+        return 'usable_ipv4';
+      }
+      if (['net_gateway', 'iface_static_gw', 'node_static_gateway', 'rem_node_static_gw'].includes(key)) {
+        return 'optional_gateway_ipv4';
+      }
+      if (['custom_dns', 'net_dns1', 'net_dns2', 'iface_static_dns', 'node_static_dns', 'rem_node_static_dns'].includes(key)) {
+        return 'dns_list';
       }
       if (['custom_mac', 'pppoe_mac_clone'].includes(key)) {
         return 'mac';
       }
-      if (['device_hostname'].includes(key)) {
-        return 'hostname';
+      if (['device_hostname', 'ntp_server', 'rem_node_hostname'].includes(key)) {
+        return key === 'ntp_server' ? 'ntp_host' : 'hostname';
       }
-      if (['net_subnet'].includes(key)) {
+      if (['net_mask', 'net_subnet', 'node_static_mask', 'rem_node_static_mask'].includes(key)) {
         return 'netmask';
       }
-      if (['dufs_port', 'pppoe_mtu', 'iface_mtu', 'usb_dev_mtu'].includes(key)) {
+      if (['dufs_port', 'pppoe_mtu', 'iface_mtu', 'usb_dev_mtu', 'net_mtu', 'bridge_vlan_id'].includes(key)) {
         return 'integer_range';
       }
       if (['telegram_bot_token'].includes(key)) {
@@ -773,6 +857,129 @@ let timer = null;
         return 'url';
       }
       return 'text';
+    }
+
+    function setValidationInputStyle(inputEl, state) {
+      if (!inputEl) return;
+      if (state === 'error') {
+        inputEl.style.borderColor = '#ef4444';
+        inputEl.style.boxShadow = '0 0 0 2px rgba(239,68,68,0.2)';
+      } else if (state === 'ok') {
+        inputEl.style.borderColor = '#10b981';
+        inputEl.style.boxShadow = '0 0 0 2px rgba(16,185,129,0.2)';
+      } else {
+        inputEl.style.borderColor = '';
+        inputEl.style.boxShadow = '';
+      }
+    }
+
+    function renderValidationStatusMsg(msgEl, isValid, errorText, successText, saveBtn) {
+      if (msgEl) {
+        if (!isValid) {
+          msgEl.style.display = 'block';
+          msgEl.style.color = '#ef4444';
+          msgEl.innerHTML = `<span style="font-weight:700;">&#x2717; Error:</span> ${escapeHtml(errorText)}`;
+        } else if (successText) {
+          msgEl.style.display = 'block';
+          msgEl.style.color = '#10b981';
+          msgEl.innerHTML = `<span style="font-weight:700;">&#x2713;</span> ${escapeHtml(successText)}`;
+        } else {
+          msgEl.style.display = 'none';
+          msgEl.textContent = '';
+        }
+      }
+      if (saveBtn) {
+        saveBtn.disabled = !isValid;
+        saveBtn.style.opacity = isValid ? '1' : '0.4';
+        saveBtn.style.cursor = isValid ? 'pointer' : 'not-allowed';
+      }
+    }
+
+    function validateNetworkPopupFields({
+      ipEl,
+      maskEl,
+      gwEl,
+      dnsEl,
+      msgEl,
+      submitBtn,
+      requireGw = false,
+      allowIpv6Dns = true,
+      dnsRequired = false
+    }) {
+      const ip = (ipEl?.value || '').trim();
+      const mask = (maskEl?.value || '255.255.255.0').trim();
+      const gw = (gwEl?.value || '').trim();
+      const dns = (dnsEl?.value || '').trim();
+
+      const errors = [];
+      let ipOk = true;
+      let maskOk = true;
+      let gwOk = true;
+      let dnsOk = true;
+
+      if (!ip) {
+        ipOk = false;
+        errors.push('Static IPv4 address is required');
+      } else if (!isValidUsableIpv4(ip)) {
+        ipOk = false;
+        errors.push('Enter a valid unicast IPv4 address (e.g. 10.0.0.4)');
+      }
+
+      if (!isValidHostNetmask(mask)) {
+        maskOk = false;
+        errors.push('Enter a valid subnet mask (e.g. 255.255.255.0)');
+      }
+
+      if (ipOk && maskOk) {
+        const relErr = validateIPv4NetworkRelation(ip, mask, '');
+        if (relErr) {
+          ipOk = false;
+          errors.push(relErr);
+        }
+      }
+
+      if (requireGw && !gw) {
+        gwOk = false;
+        errors.push('Gateway IPv4 address is required');
+      } else if (gw) {
+        if (!isValidUsableIpv4(gw)) {
+          gwOk = false;
+          errors.push('Enter a valid unicast Gateway IPv4 address');
+        } else if (ipOk && maskOk) {
+          const gwErr = validateIPv4NetworkRelation(ip, mask, gw);
+          if (gwErr) {
+            gwOk = false;
+            errors.push(gwErr);
+          }
+        }
+      }
+
+      let normalizedDns = '';
+      if (dns || dnsRequired) {
+        const dnsRes = parseAndValidateDnsList(dns, { required: dnsRequired, allowIpv6: allowIpv6Dns });
+        if (!dnsRes.valid) {
+          dnsOk = false;
+          errors.push(dnsRes.error || 'Enter valid DNS server address(es)');
+        } else {
+          normalizedDns = dnsRes.normalized;
+        }
+      }
+
+      setValidationInputStyle(ipEl, ipOk ? 'ok' : 'error');
+      setValidationInputStyle(maskEl, maskOk ? 'ok' : 'error');
+      if (gwEl) setValidationInputStyle(gwEl, (gw || requireGw) ? (gwOk ? 'ok' : 'error') : 'neutral');
+      if (dnsEl) setValidationInputStyle(dnsEl, (dns || dnsRequired) ? (dnsOk ? 'ok' : 'error') : 'neutral');
+
+      const valid = errors.length === 0;
+      renderValidationStatusMsg(
+        msgEl,
+        valid,
+        errors[0] || 'Invalid network configuration',
+        valid ? 'Valid IPv4, subnet mask, gateway & DNS settings' : '',
+        submitBtn
+      );
+
+      return { valid, ip, mask, gw, dns: normalizedDns, error: errors[0] || '' };
     }
 
     function onModalLiveValidate(inputEl, key) {
@@ -786,15 +993,59 @@ let timer = null;
       let errorText = '';
       let successText = 'Valid format';
 
-      if (vType === 'ipv4') {
+      if (vType === 'usable_ipv4') {
         if (!val) {
           isValid = false;
           errorText = 'IPv4 address cannot be empty';
-        } else if (!/^((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/.test(val)) {
+        } else if (!isValidUsableIpv4(val)) {
           isValid = false;
-          errorText = 'Invalid IPv4 (expected format: 192.168.1.1)';
+          errorText = 'Enter a valid unicast IPv4 host address (e.g. 10.0.0.1)';
         } else {
-          successText = 'Valid IPv4 address';
+          const netMaskVal = document.getElementById('netMask')?.value?.trim() || '255.255.255.0';
+          const netGwVal = key === 'lan_ip' ? '' : '';
+          const relErr = key === 'lan_ip' ? validateIPv4NetworkRelation(val, netMaskVal, netGwVal) : '';
+          if (relErr) {
+            isValid = false;
+            errorText = relErr;
+          } else {
+            const curGw = key === 'lan_ip' ? (document.getElementById('netGateway')?.value || '').trim() : '';
+            if (curGw && curGw === val) {
+              isValid = false;
+              errorText = 'Gateway IP and Router LAN IP cannot be identical';
+            } else {
+              successText = 'Valid IPv4 host address';
+            }
+          }
+        }
+      } else if (vType === 'optional_gateway_ipv4') {
+        if (!val) {
+          isValid = true;
+          successText = 'Optional (Direct upstream routing)';
+        } else if (!isValidUsableIpv4(val)) {
+          isValid = false;
+          errorText = 'Enter a valid unicast Gateway IPv4 (or leave blank)';
+        } else if (key === 'net_gateway') {
+          const lanIpVal = (document.getElementById('netLanIp')?.value || '10.0.0.1').trim();
+          const netMaskVal = (document.getElementById('netMask')?.value || '255.255.255.0').trim();
+          const relErr = validateIPv4NetworkRelation(lanIpVal, netMaskVal, val);
+          if (relErr) {
+            isValid = false;
+            errorText = relErr;
+          } else {
+            successText = 'Valid Gateway IPv4 within LAN subnet';
+          }
+        } else {
+          successText = 'Valid Gateway IPv4 address';
+        }
+      } else if (vType === 'dns_list') {
+        const dnsRes = parseAndValidateDnsList(val, { required: key !== 'custom_dns', allowIpv6: true });
+        if (!dnsRes.valid) {
+          isValid = false;
+          errorText = dnsRes.error || 'Enter valid IPv4/IPv6 DNS server(s)';
+        } else {
+          successText = dnsRes.normalized
+            ? `Valid DNS server${dnsRes.servers.length > 1 ? 's' : ''}: ${dnsRes.normalized}`
+            : 'Default DNS (1.1.1.1 8.8.8.8)';
         }
       } else if (vType === 'mac') {
         if (val && !/^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$/.test(val)) {
@@ -813,24 +1064,40 @@ let timer = null;
         } else {
           successText = 'Valid RFC-compliant hostname';
         }
-      } else if (vType === 'netmask') {
-        if (!isValidNetmask(val)) {
+      } else if (vType === 'ntp_host') {
+        if (!val || !/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i.test(val)) {
           isValid = false;
-          errorText = 'Invalid subnet mask (e.g. 255.255.255.0)';
+          errorText = 'Enter a valid NTP hostname or IPv4 address';
         } else {
-          successText = 'Valid subnet mask';
+          successText = 'Valid NTP server';
+        }
+      } else if (vType === 'netmask') {
+        if (!isValidHostNetmask(val)) {
+          isValid = false;
+          errorText = 'Invalid subnet mask (e.g. 255.255.255.0, /8 - /30)';
+        } else {
+          successText = 'Valid contiguous subnet mask';
         }
       } else if (vType === 'integer_range') {
+        const isValidDigits = /^\d+$/.test(val);
         const num = parseInt(val, 10);
         if (key.includes('mtu')) {
-          if (isNaN(num) || num < 576 || num > 1500) {
+          const maxMtu = key === 'net_mtu' ? 9000 : 1500;
+          if (!isValidDigits || isNaN(num) || num < 576 || num > maxMtu) {
             isValid = false;
-            errorText = 'MTU must be between 576 and 1500';
+            errorText = `MTU must be between 576 and ${maxMtu}`;
           } else {
             successText = 'Valid MTU packet size';
           }
+        } else if (key === 'bridge_vlan_id') {
+          if (!isValidDigits || isNaN(num) || num < 1 || num > 4094) {
+            isValid = false;
+            errorText = 'VLAN ID must be between 1 and 4094';
+          } else {
+            successText = 'Valid 802.1Q VLAN ID';
+          }
         } else if (key.includes('port')) {
-          if (isNaN(num) || num < 1 || num > 65535) {
+          if (!isValidDigits || isNaN(num) || num < 1 || num > 65535) {
             isValid = false;
             errorText = 'Port must be between 1 and 65535';
           } else {
@@ -853,35 +1120,178 @@ let timer = null;
         }
       }
 
-      if (msgEl) {
-        if (!isValid) {
-          msgEl.style.display = 'block';
-          msgEl.style.color = '#ef4444';
-          msgEl.innerHTML = `<span style="font-weight:700;">&#x2717; Error:</span> ${errorText}`;
-          inputEl.style.borderColor = '#ef4444';
-          inputEl.style.boxShadow = '0 0 0 2px rgba(239,68,68,0.2)';
-        } else {
-          msgEl.style.display = 'block';
-          msgEl.style.color = '#10b981';
-          msgEl.innerHTML = `<span style="font-weight:700;">&#x2713;</span> ${successText}`;
-          inputEl.style.borderColor = '#10b981';
-          inputEl.style.boxShadow = '0 0 0 2px rgba(16,185,129,0.2)';
+      setValidationInputStyle(inputEl, isValid ? 'ok' : 'error');
+      renderValidationStatusMsg(msgEl, isValid, errorText, successText, saveBtn);
+      return isValid;
+    }
+
+    function bindNetworkPopupValidation(ids, validateFn) {
+      ids.forEach(id => {
+        const el = document.getElementById(id);
+        if (el && el.dataset.netValidated !== '1') {
+          el.dataset.netValidated = '1';
+          el.addEventListener('input', validateFn);
+        }
+      });
+    }
+
+    function validateApIpModalInputs() {
+      const saveBtn = document.getElementById('btnModalSave');
+      const ipEl = document.getElementById('modalApStaticIp');
+      const msgEl = document.getElementById('modalApIpValidationMsg');
+      if (!ipEl || _localApIpType !== 'static') {
+        renderValidationStatusMsg(msgEl, true, '', '', saveBtn);
+        return { valid: true };
+      }
+      return validateNetworkPopupFields({
+        ipEl,
+        maskEl: document.getElementById('modalApStaticMask'),
+        gwEl: document.getElementById('modalApStaticGw'),
+        dnsEl: document.getElementById('modalApStaticDns'),
+        msgEl,
+        submitBtn: saveBtn,
+        requireGw: false,
+        allowIpv6Dns: true,
+        dnsRequired: false
+      });
+    }
+
+    function validateRepeaterStaticInputs() {
+      const submitBtn = document.getElementById('btnSubmitRepeaterConnect');
+      const msgEl = document.getElementById('repStaticValidationMsg');
+      const ipEl = document.getElementById('repStaticIp');
+      if (!ipEl || _repeaterProto !== 'static') {
+        renderValidationStatusMsg(msgEl, true, '', '', submitBtn);
+        return { valid: true };
+      }
+      return validateNetworkPopupFields({
+        ipEl,
+        maskEl: document.getElementById('repStaticNetmask'),
+        gwEl: document.getElementById('repStaticGateway'),
+        dnsEl: document.getElementById('repStaticDns'),
+        msgEl,
+        submitBtn,
+        requireGw: true,
+        allowIpv6Dns: false,
+        dnsRequired: false
+      });
+    }
+
+    function validateOpModeStaticInputs() {
+      const submitBtn = document.getElementById('btnConfirmOpModeSwitch');
+      const msgEl = document.getElementById('opModeApStaticValidationMsg');
+      const ipEl = document.getElementById('opModeApStaticIp');
+      if (!ipEl) {
+        renderValidationStatusMsg(msgEl, true, '', '', submitBtn);
+        return { valid: true };
+      }
+      const targetMode = document.getElementById('opModeTargetInput')?.value || 'router';
+      if (targetMode !== 'ap' || _opModeApIpType !== 'static') {
+        renderValidationStatusMsg(msgEl, true, '', '', submitBtn);
+        return { valid: true };
+      }
+      return validateNetworkPopupFields({
+        ipEl,
+        maskEl: document.getElementById('opModeApStaticMask'),
+        gwEl: document.getElementById('opModeApStaticGw'),
+        dnsEl: document.getElementById('opModeApStaticDns'),
+        msgEl,
+        submitBtn,
+        requireGw: false,
+        allowIpv6Dns: true,
+        dnsRequired: false
+      });
+    }
+
+    function validateRemApSystemInputs() {
+      const st = _currentRemApData?.st || {};
+      const ipMode = st.ap_ip_mode === 'static' ? 'static' : 'dhcp';
+      const hostname = (st.hostname || 'MAXNET-Node').trim();
+      const hostOk = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(hostname);
+      if (!hostOk) {
+        return { valid: false, hostname, error: 'Node name must use 1-63 letters, digits, or hyphens' };
+      }
+      if (ipMode !== 'static') {
+        return { valid: true, hostname };
+      }
+      const ip = (st.lan_ip || '').trim();
+      const mask = (st.netmask || '255.255.255.0').trim();
+      const gw = (st.gateway || '').trim();
+      const dnsRes = validateDnsList(st.dns || '', true);
+      const relErr = validateIPv4NetworkRelation(ip, mask, gw);
+      const err = relErr || (dnsRes.valid ? '' : dnsRes.error);
+      return { valid: !err, hostname, ip, mask, gw, dns: dnsRes.normalized, error: err };
+    }
+
+    function validateStaticLeaseModalInputs() {
+      const macEl = document.getElementById('modalInput_lease_mac');
+      const ipEl = document.getElementById('modalInput_lease_ip');
+      const msgEl = document.getElementById('modalInputValidationMsg');
+      const saveBtn = document.getElementById('btnModalSave');
+      const mac = (macEl?.value || '').trim();
+      const ip = (ipEl?.value || '').trim();
+      let err = '';
+      const macOk = isValidMac(mac);
+      let ipOk = isValidUsableIpv4(ip);
+      if (!macOk) err = 'Enter a valid client MAC address (AA:BB:CC:DD:EE:FF)';
+      else if (!ipOk) err = 'Enter a valid unicast reservation IPv4 (e.g. 10.0.0.50)';
+      else {
+        const lanIp = (document.getElementById('netLanIp')?.value || '').trim();
+        const lanMask = (document.getElementById('netMask')?.value || '255.255.255.0').trim();
+        if (isValidUsableIpv4(lanIp) && isValidHostNetmask(lanMask)) {
+          const sameNet = (ipv4ToInt(ip) & ipv4ToInt(lanMask)) === (ipv4ToInt(lanIp) & ipv4ToInt(lanMask));
+          const netAddr = ipv4ToInt(ip) === (ipv4ToInt(ip) & ipv4ToInt(lanMask));
+          const bcastAddr = ipv4ToInt(ip) === ((ipv4ToInt(ip) & ipv4ToInt(lanMask)) | (~ipv4ToInt(lanMask) >>> 0));
+          if (!sameNet || netAddr || bcastAddr || ip === lanIp) {
+            ipOk = false;
+            err = ip === lanIp
+              ? 'Reservation IP cannot be the router IP itself'
+              : 'Reservation IP must be a valid host address inside the LAN subnet';
+          }
         }
       }
-
-      if (saveBtn) {
-        saveBtn.disabled = !isValid;
-        saveBtn.style.opacity = isValid ? '1' : '0.4';
-        saveBtn.style.cursor = isValid ? 'pointer' : 'not-allowed';
-      }
-
-      return isValid;
+      setValidationInputStyle(macEl, mac ? (macOk ? 'ok' : 'error') : 'neutral');
+      setValidationInputStyle(ipEl, ip ? (ipOk ? 'ok' : 'error') : 'neutral');
+      const valid = !err;
+      renderValidationStatusMsg(msgEl, valid, err, 'Valid MAC & static IP reservation', saveBtn);
+      return valid;
     }
 
     function triggerModalInitialValidation(key) {
       setTimeout(() => {
         const bodyEl = document.getElementById('settingModalBody');
         if (!bodyEl) return;
+
+        if (key === 'ap_ip_config') {
+          ['modalApStaticIp', 'modalApStaticMask', 'modalApStaticGw', 'modalApStaticDns'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+              el.addEventListener('input', validateApIpModalInputs);
+            }
+          });
+          validateApIpModalInputs();
+          return;
+        }
+
+        const vType = getValidationTypeForKey(key);
+        const needsMsgBar = vType !== 'text' || key === 'add_static_lease';
+        if (needsMsgBar && !document.getElementById('modalInputValidationMsg')) {
+          const msgDiv = document.createElement('div');
+          msgDiv.id = 'modalInputValidationMsg';
+          msgDiv.style.cssText = 'font-size:11px; font-family:var(--font-mono); min-height:18px; margin-top:4px;';
+          bodyEl.appendChild(msgDiv);
+        }
+
+        if (key === 'add_static_lease') {
+          ['modalInput_lease_mac', 'modalInput_lease_ip'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.addEventListener('input', validateStaticLeaseModalInputs);
+          });
+          validateStaticLeaseModalInputs();
+          return;
+        }
+
+        if (vType === 'text') return;
         const inp = bodyEl.querySelector('input.mh-input');
         if (inp) {
           inp.addEventListener('input', () => onModalLiveValidate(inp, key));
@@ -1041,6 +1451,10 @@ let timer = null;
 
 
 function handleSettingsBack() {
+      if (window._currentApDetail) {
+        closeApDetailPage(true);
+        return;
+      }
       if (window._currentDhcpClientDetail) {
         closeDhcpClientDetail(true);
         return;
@@ -1057,6 +1471,10 @@ function handleSettingsBack() {
     }
 
     function closeSettingPage(triggerHistoryBack = true) {
+      if (window._currentApDetail) {
+        closeApDetailPage(triggerHistoryBack);
+        return;
+      }
       if (window._currentDhcpClientDetail) {
         closeDhcpClientDetail(triggerHistoryBack);
         return;
@@ -1128,6 +1546,12 @@ function handleSettingsBack() {
         return;
       }
 
+      // 1b. If Access Point Detail View is open, close it and return to Access Points list!
+      if (window._currentApDetail) {
+        closeApDetailPage(false);
+        return;
+      }
+
       // 2. If DHCP Device Detail View is open, close it and return to DHCP list!
       if (window._currentDhcpClientDetail) {
         closeDhcpClientDetail(false);
@@ -1152,9 +1576,16 @@ function handleSettingsBack() {
       if (window._currentSettingPage) {
         if (hash.startsWith('#setting=')) {
           const rawId = decodeURIComponent(hash.replace('#setting=', ''));
-          const newId = rawId.split('&')[0];
+          const newId = rawId.split('&')[0] === 'acc-access-points' ? 'acc-mesh-network' : rawId.split('&')[0];
           if (newId && newId !== window._currentSettingPage) {
             openSettingPage(newId, false);
+          } else if (newId === 'acc-mesh-network') {
+            if (rawId.includes('&ap=')) {
+              const apId = decodeURIComponent(rawId.split('&ap=')[1].split('&')[0]);
+              if (apId) openApDetailPage(apId, false);
+            } else {
+              closeApDetailPage(false);
+            }
           } else if (newId === 'acc-lan-clients') {
             if (rawId.includes('&client=')) {
               const clientIp = decodeURIComponent(rawId.split('&client=')[1].split('&')[0]);
@@ -1186,9 +1617,13 @@ function handleSettingsBack() {
       if (isSettingsTabActive) {
         if (hash.startsWith('#setting=')) {
           const rawId = decodeURIComponent(hash.replace('#setting=', ''));
-          const sId = rawId.split('&')[0];
+          const sId = rawId.split('&')[0] === 'acc-access-points' ? 'acc-mesh-network' : rawId.split('&')[0];
           if (sId) {
             openSettingPage(sId, false);
+            if (sId === 'acc-mesh-network' && rawId.includes('&ap=')) {
+              const apId = decodeURIComponent(rawId.split('&ap=')[1].split('&')[0]);
+              if (apId) openApDetailPage(apId, false);
+            }
             if (sId === 'acc-adb-device' && rawId.includes('&dev=')) {
               const devSer = decodeURIComponent(rawId.split('&dev=')[1].split('&')[0]);
               if (devSer) openAdbDeviceDetail(devSer, false);
@@ -1206,10 +1641,14 @@ function handleSettingsBack() {
         switchTab('settings', false, false);
       } else if (hash.startsWith('#setting=')) {
         const rawId = decodeURIComponent(hash.replace('#setting=', ''));
-        const sId = rawId.split('&')[0];
-        if (sId) {
+        const sId = rawId.split('&')[0] === 'acc-access-points' ? 'acc-mesh-network' : rawId.split('&')[0];
+          if (sId) {
           switchTab('settings', true, false);
           openSettingPage(sId, false);
+          if (sId === 'acc-mesh-network' && rawId.includes('&ap=')) {
+            const apId = decodeURIComponent(rawId.split('&ap=')[1].split('&')[0]);
+            if (apId) openApDetailPage(apId, false);
+          }
           if (sId === 'acc-adb-device' && rawId.includes('&dev=')) {
             const devSer = decodeURIComponent(rawId.split('&dev=')[1].split('&')[0]);
             if (devSer) openAdbDeviceDetail(devSer, false);
@@ -1230,11 +1669,15 @@ function handleSettingsBack() {
 
       if (window.location.hash.startsWith('#setting=')) {
         const rawSetting = decodeURIComponent(window.location.hash.replace('#setting=', ''));
-        const sId = rawSetting.split('&')[0];
+        const sId = rawSetting.split('&')[0] === 'acc-access-points' ? 'acc-mesh-network' : rawSetting.split('&')[0];
         if (sId) {
           setTimeout(() => {
             switchTab('settings', true, false);
             openSettingPage(sId, false);
+            if (sId === 'acc-mesh-network' && rawSetting.includes('&ap=')) {
+              const apId = decodeURIComponent(rawSetting.split('&ap=')[1].split('&')[0]);
+              if (apId) openApDetailPage(apId, false);
+            }
             if (sId === 'acc-adb-device' && rawSetting.includes('&dev=')) {
               const devSer = decodeURIComponent(rawSetting.split('&dev=')[1].split('&')[0]);
               if (devSer) openAdbDeviceDetail(devSer, false);
@@ -1335,6 +1778,7 @@ function handleSettingsBack() {
         if (!keepSubpage && window._currentSettingPage) {
           closeSettingPage(false);
         }
+        if (typeof refreshOperationModeBadge === 'function') refreshOperationModeBadge();
         if (pushHistory && window.location.hash !== '#settings' && !window.location.hash.startsWith('#setting=')) {
           try {
             history.pushState({ tab: 'settings' }, '', '#settings');
@@ -1966,9 +2410,9 @@ function handleSettingsBack() {
                   <strong style="font-size:11.5px; font-family:var(--font-mono); color:var(--text-main); margin-top:2px; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(dev.hostname || 'Device')}</strong>
                 </div>
                 <div style="padding:7px 9px; background:var(--card-inner, #161822); border:1px solid var(--border-sub, rgba(255,255,255,0.06)); border-radius:6px; min-width:0; box-sizing:border-box; overflow:hidden;">
-                  <span style="font-size:9px; font-family:var(--font-mono); color:var(--text-dim); display:block;">Virtual LAN IP</span>
-                  <strong style="font-size:11.5px; font-family:var(--font-mono); color:var(--text-main); margin-top:2px; display:block;">${escapeHtml(virtIp)}</strong>
-                  ${(dev.dhcp_ip && dev.dhcp_ip !== virtIp && dev.dhcp_ip !== '--' && dev.dhcp_ip !== 'DHCP') ? `<span style="font-size:9px; color:var(--text-dim); font-family:var(--font-mono); display:block; margin-top:1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Device IP: ${escapeHtml(dev.dhcp_ip)}</span>` : ''}
+                  <span style="font-size:9px; font-family:var(--font-mono); color:var(--text-dim); display:block;">Virtual LAN IP ${dev.slot ? `(Slot #${dev.slot})` : ''}</span>
+                  <strong style="font-size:11.5px; font-family:var(--font-mono); color:#38bdf8; margin-top:2px; display:block;">${escapeHtml(virtIp)}</strong>
+                  ${dev.adb_enabled ? `<span style="font-size:9px; color:#10b981; font-family:var(--font-mono); display:block; margin-top:1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">adb connect ${escapeHtml(virtIp)}:5555 (All Ports)</span>` : ((dev.dhcp_ip && dev.dhcp_ip !== virtIp && dev.dhcp_ip !== '--' && dev.dhcp_ip !== 'DHCP') ? `<span style="font-size:9px; color:var(--text-dim); font-family:var(--font-mono); display:block; margin-top:1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Device IP: ${escapeHtml(dev.dhcp_ip)}</span>` : '')}
                 </div>
                 <div style="padding:7px 9px; background:var(--card-inner, #161822); border:1px solid var(--border-sub, rgba(255,255,255,0.06)); border-radius:6px; min-width:0; box-sizing:border-box; overflow:hidden;">
                   <span style="font-size:9px; font-family:var(--font-mono); color:var(--text-dim); display:block;">Internet Status</span>
@@ -3022,41 +3466,61 @@ function handleSettingsBack() {
       const iconWifi = '<svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>';
       const iconTemp = '<svg viewBox="0 0 24 24"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>';
 
-      // CASE 1: WAN / Uplink
-      if (target.type === 'wan' || target.type === 'repeater') {
-        const isRepeater = target.type === 'repeater' || target.isRepeater || (cache.repeater && cache.repeater.connected);
+      // CASE 1: WAN / Uplink / Mesh Bridge / AP Bridge
+      if (target.type === 'wan' || target.type === 'repeater' || target.type === 'ap_bridge' || target.type === 'mesh_bridge') {
+        const isMeshBridge = target.type === 'mesh_bridge';
+        const isApBridge = target.type === 'ap_bridge' || isMeshBridge;
+        const isRepeater = !isApBridge && (target.type === 'repeater' || target.isRepeater || (cache.repeater && cache.repeater.connected));
         const rep = cache.repeater || {};
         const ml = cache.multilink || {};
         const activeLink = Array.isArray(ml.links) && ml.links.length > 0 ? ml.links[0] : null;
+        const meshInfo = cache.mesh || {};
 
-        title = isRepeater ? 'Repeater Uplink' : (activeLink?.model || target.name || 'WAN Uplink');
-        sub = isRepeater ? (rep.ssid || 'Wi-Fi Uplink') : (activeLink?.id || 'usb0');
-        statusText = 'CONNECTED';
-        badgeClass = 'card-badge emerald';
-        iconSvg = isRepeater ? iconWifi : '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
+        if (isApBridge) {
+          title = target.controllerName || meshInfo.controller_name || 'Main Router';
+          sub = isMeshBridge ? 'Mesh Backhaul Uplink' : 'Access Point Bridge Uplink';
+          statusText = 'CONNECTED';
+          badgeClass = 'card-badge emerald';
+          iconSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>';
 
-        const wanIp = isRepeater ? rep.ip : (activeLink?.ip || target.ip || '10.228.157.1');
-        const wanGw = isRepeater ? (rep.gateway || '--') : (activeLink?.gw || '10.228.157.148');
-        const wanMode = isRepeater ? 'Wireless Bridge' : (ml.mode || 'USB 3.0 Tether');
-        const wanSpeed = (activeLink?.speed_mbps || ml.combined_speed_mbps || 0) + ' Mbps';
-        const totalMb = cache.traffic?.wan_total_mb ? (cache.traffic.wan_total_mb + ' MB') : (cache.lifetime_traffic?.lifetime_total_gb ? (cache.lifetime_traffic.lifetime_total_gb + ' GB') : '--');
+          const ctrlIp = target.ip || meshInfo.controller_ip || cache.network?.gateway_ip || '--';
+          const upSpeed = (cache.network?.uplink?.speed_mbps || 1000) + ' Mbps Ethernet';
+          rows += renderInfoRow(iconLink, isMeshBridge ? 'Backhaul' : 'Bridge Mode', isMeshBridge ? 'Mesh Node Uplink' : 'Access Point Bridge');
+          rows += renderInfoRow(iconIp, 'Main Router IP', ctrlIp, ctrlIp !== '--' ? ctrlIp : null);
+          rows += renderInfoRow(iconPort, 'IP Mode', (cache.ap_ip_mode || meshInfo.ap_ip_mode) === 'static' ? 'Static IP' : 'Main Router DHCP');
+          rows += renderInfoRow(iconSpeed, 'Uplink Speed', upSpeed);
+        } else {
+          title = isRepeater ? 'Repeater Uplink' : (activeLink?.model || target.name || 'WAN Uplink');
+          sub = isRepeater ? (rep.ssid || 'Wi-Fi Uplink') : (activeLink?.id || 'usb0');
+          statusText = 'CONNECTED';
+          badgeClass = 'card-badge emerald';
+          iconSvg = isRepeater ? iconWifi : '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>';
 
-        rows += renderInfoRow(iconLink, 'Connection Mode', wanMode);
-        rows += renderInfoRow(iconIp, 'Uplink IP', wanIp, wanIp);
-        rows += renderInfoRow(iconLink, 'Gateway', wanGw, wanGw);
-        rows += renderInfoRow(iconSpeed, 'Live Speed', wanSpeed);
-        rows += renderInfoRow(iconDrive, 'Total Data', totalMb);
+          const wanIp = isRepeater ? rep.ip : (activeLink?.ip || target.ip || '10.228.157.1');
+          const wanGw = isRepeater ? (rep.gateway || '--') : (activeLink?.gw || '10.228.157.148');
+          const wanMode = isRepeater ? 'Wireless Bridge' : (ml.mode || 'USB 3.0 Tether');
+          const wanSpeed = (activeLink?.speed_mbps || ml.combined_speed_mbps || 0) + ' Mbps';
+          const totalMb = cache.traffic?.wan_total_mb ? (cache.traffic.wan_total_mb + ' MB') : (cache.lifetime_traffic?.lifetime_total_gb ? (cache.lifetime_traffic.lifetime_total_gb + ' GB') : '--');
+
+          rows += renderInfoRow(iconLink, 'Connection Mode', wanMode);
+          rows += renderInfoRow(iconIp, 'Uplink IP', wanIp, wanIp);
+          rows += renderInfoRow(iconLink, 'Gateway', wanGw, wanGw);
+          rows += renderInfoRow(iconSpeed, 'Live Speed', wanSpeed);
+          rows += renderInfoRow(iconDrive, 'Total Data', totalMb);
+        }
       }
-      // CASE 2: Main / Root Router
+      // CASE 2: Main / Root Router / Local Mesh Node
       else if (target.id === 'root' || (target.type === 'router' && !target.uplinkPort)) {
-        title = 'MAXNET';
-        sub = 'Main Router';
+        const isMeshSelf = cache.operation_mode === 'mesh_node' || target.operation_mode === 'mesh_node' || target.type === 'mesh_node';
+        const isApSelf = cache.operation_mode === 'ap' || target.operation_mode === 'ap';
+        title = router.hostname || target.name || 'MAXNET';
+        sub = isMeshSelf ? 'Mesh Node' : (isApSelf ? 'Access Point' : 'Main Router');
         statusText = 'ONLINE';
         badgeClass = 'card-badge emerald';
         iconSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>';
 
         const ip = target.ip || router.ip || '10.0.0.1';
-        const mac = target.mac || router.mac || 'e2:88:93:58:1a:0b';
+        const mac = target.mac || router.mac || '--';
         const fw = cache.firmware || 'v2.2.59';
         const uptime = router.uptime || cache.uptime || '--';
         const cpu = (router.cpu_load || cache.system_info?.cpu_usage || '1') + '%';
@@ -3074,7 +3538,7 @@ function handleSettingsBack() {
 
         const clientCount = clients.length + ' Connected';
 
-        rows += renderInfoRow(iconIp, 'Gateway IP', ip, ip);
+        rows += renderInfoRow(iconIp, 'Management IP', ip, ip);
         rows += renderInfoRow(iconMac, 'Hardware MAC', mac, mac);
         rows += renderInfoRow(iconSpeed, 'Firmware Version', fw, fw);
         rows += renderInfoRow(iconUptime, 'System Uptime', uptime);
@@ -3083,25 +3547,65 @@ function handleSettingsBack() {
         rows += renderInfoRow(iconTemp, 'Temperature', tempVal);
         rows += renderInfoRow(iconClients, 'Active Clients', clientCount);
       }
-      // CASE 3: Subordinate Router Node
-      else if (target.type === 'ap' || (target.type === 'router' && target.uplinkPort)) {
-        title = target.name || 'Subordinate Node';
-        sub = target.uplinkPort ? `Uplink: ${target.uplinkPort.toUpperCase()}` : 'Network Node';
-        statusText = target.ip ? 'ONLINE' : 'CONFIGURED';
-        badgeClass = target.ip ? 'card-badge emerald' : 'card-badge amber';
-        iconSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/></svg>';
+      // CASE 3: Subordinate Mesh Node / AP / Router Node
+      else if (target.type === 'mesh_node' || target.type === 'ap' || (target.type === 'router' && target.uplinkPort)) {
+        const matchedMeshAp = (_apDevicesCache || []).find(a =>
+          (target.mac && a.device_id && a.device_id.toLowerCase() === target.mac.toLowerCase()) ||
+          (target.ip && (a.ip === target.ip || a.telemetry?.lan_ip === target.ip))
+        );
+        const t = matchedMeshAp?.telemetry || {};
+        const isMeshTarget = target.type === 'mesh_node' || target.mode === 'mesh_node' || matchedMeshAp?.mode === 'mesh_node';
+        title = target.name || t.hostname || (isMeshTarget ? 'Mesh Node' : 'Access Point');
+        sub = target.model || t.model || (isMeshTarget ? 'MAXNET Mesh Node' : (target.type === 'ap' ? 'Standalone Access Point' : 'Network Switch / Router'));
+        const isOnline = target.status !== 'offline' && (matchedMeshAp ? matchedMeshAp.online !== false : true);
+        statusText = isOnline ? (isMeshTarget ? 'MESH NODE' : (target.type === 'ap' ? 'AP ONLINE' : 'ONLINE')) : 'OFFLINE';
+        badgeClass = isOnline ? 'card-badge emerald' : 'card-badge red';
+        iconSvg = isMeshTarget
+          ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>'
+          : '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2"/></svg>';
 
-        const ip = target.ip || 'DHCP Dynamic';
-        const mac = target.mac || '--';
+        const ip = target.ip || t.lan_ip || matchedMeshAp?.ip || '--';
+        const mac = target.mac || matchedMeshAp?.device_id || '--';
         const uplink = target.uplinkPort ? target.uplinkPort.toUpperCase() : 'LAN Port';
-        const speed = target.wan_speed ? `${target.wan_speed} Mbps` : '1000 Mbps';
-        const ports = target.numPorts ? `${target.numPorts} Ports` : '4 Ports';
+        const wifi2 = target.wifi?.radio_2g?.ssid || t.wifi?.radio_2g?.ssid || '';
+        const wifi5 = target.wifi?.radio_5g?.ssid || t.wifi?.radio_5g?.ssid || '';
+        const wifiClientsCnt = (target.wireless_clients || t.wifi_stations || []).length;
+        const bhObj = target.backhaul || t.backhaul || matchedMeshAp?.backhaul;
+        const roamObj = target.roaming || t.roaming || {};
 
-        rows += renderInfoRow(iconIp, 'Node IP', ip, target.ip || null);
-        rows += renderInfoRow(iconMac, 'Node MAC', mac, target.mac || null);
-        rows += renderInfoRow(iconPort, 'Uplink Port', uplink);
-        rows += renderInfoRow(iconSpeed, 'Link Speed', speed);
-        rows += renderInfoRow(iconLink, 'Ethernet Ports', ports);
+        rows += renderInfoRow(iconIp, 'Node IP', ip, ip !== '--' ? ip : null);
+        rows += renderInfoRow(iconMac, 'Node MAC', mac, mac !== '--' ? mac : null);
+        rows += renderInfoRow(iconPort, 'Connected From', uplink);
+        if (bhObj && bhObj.type && bhObj.type !== 'none') {
+          rows += renderInfoRow(iconLink, 'Backhaul', formatBackhaulLabel(bhObj));
+        }
+        if (isMeshTarget) {
+          const rStr = roamObj.enabled === false ? 'Disabled' : `802.11r/k/v (${roamObj.mobility_domain || 'Active'})`;
+          rows += renderInfoRow(iconWifi, 'Roaming', rStr);
+        }
+        if (wifi2 || wifi5) {
+          rows += renderInfoRow(iconWifi, 'Wi-Fi Names', [wifi2, wifi5].filter(Boolean).join(' · '));
+        }
+        if (isMeshTarget || target.type === 'ap' || matchedMeshAp) {
+          rows += renderInfoRow(iconClients, 'Wi-Fi Clients', `${wifiClientsCnt} Connected`);
+          if (t.cpu_pct !== undefined || target.cpu_pct !== undefined) {
+            rows += renderInfoRow(iconCpu, 'CPU Load', `${Math.round(Number(t.cpu_pct ?? target.cpu_pct ?? 0))}%`);
+          }
+          if (t.temp_c || target.temp_c) {
+            rows += renderInfoRow(iconTemp, 'Temperature', `${Math.round(Number(t.temp_c || target.temp_c))}°C`);
+          }
+          if (t.firmware || target.firmware) {
+            rows += renderInfoRow(iconSpeed, 'Firmware', t.firmware || target.firmware);
+          }
+          if (matchedMeshAp?.device_id) {
+            rows += `<div style="margin-top:8px;"><button type="button" class="mh-btn" onclick="closeTopoNodeDetail(); openApDetailPage('${escapeHtml(matchedMeshAp.device_id)}')" style="width:100%; justify-content:center; padding:8px;">OPEN MESH NODE SETTINGS</button></div>`;
+          }
+        } else {
+          const speed = target.wan_speed ? `${target.wan_speed} Mbps` : '1000 Mbps';
+          const ports = target.numPorts ? `${target.numPorts} Ports` : '4 Ports';
+          rows += renderInfoRow(iconSpeed, 'Link Speed', speed);
+          rows += renderInfoRow(iconLink, 'Ethernet Ports', ports);
+        }
       }
       // CASE 4: USB Storage
       else if (target.type === 'storage' || target.device_type === 'storage') {
@@ -3259,6 +3763,7 @@ function syncMobileModalViewport() {
 
       const evidenceList = (node && Array.isArray(node.evidence) && node.evidence.length > 0) ? node.evidence : [
         (node && node.type === 'router') ? 'Host Gateway configured as primary network router' :
+        (node && node.type === 'mesh_node') ? 'Synced MAXNET Mesh Node (802.11r/k/v Roaming)' :
         (node && node.type === 'ap') ? 'Identified as infrastructure node via multi-MAC bridge port' :
         'Direct client connected to local network interface'
       ];
@@ -3641,6 +4146,17 @@ function syncMobileModalViewport() {
       return g;
     }
 
+    function drawMeshNodeIcon(x, y, color, parent) {
+      const g = mk("g", { style: `color:${color}; pointer-events:none;` }, parent);
+      mk("line", { x1: x, y1: y - 5.5, x2: x - 5.5, y2: y + 4.5, stroke: "currentColor", "stroke-width": 1.15, "stroke-linecap": "round" }, g);
+      mk("line", { x1: x, y1: y - 5.5, x2: x + 5.5, y2: y + 4.5, stroke: "currentColor", "stroke-width": 1.15, "stroke-linecap": "round" }, g);
+      mk("line", { x1: x - 5.5, y1: y + 4.5, x2: x + 5.5, y2: y + 4.5, stroke: "currentColor", "stroke-width": 1.15, "stroke-linecap": "round" }, g);
+      mk("circle", { cx: x, cy: y - 5.5, r: 2.0, fill: "#10b981", stroke: "currentColor", "stroke-width": 0.9 }, g);
+      mk("circle", { cx: x - 5.5, cy: y + 4.5, r: 1.9, fill: "currentColor" }, g);
+      mk("circle", { cx: x + 5.5, cy: y + 4.5, r: 1.9, fill: "currentColor" }, g);
+      return g;
+    }
+
     function drawSwitchIcon(x, y, color, parent) {
       const g = mk("g", { style: `color:${color}; pointer-events:none;` }, parent);
       mk("rect", { x: x - 8, y: y - 4, width: 16, height: 8, rx: 1.5, fill: "none", stroke: "currentColor", "stroke-width": 1.2 }, g);
@@ -3980,7 +4496,7 @@ function drawStorageIconSmall(x, y, color, parent) {
     function computeNodeInterfaceSlots(node, isMobile) {
       if (!node) return [];
       const lanPorts = node.ports || [];
-      const isRouterOrAp = (node.type === 'router' || node.type === 'ap' || node.type === 'switch');
+      const isRouterOrAp = (node.type === 'router' || node.type === 'ap' || node.type === 'mesh_node' || node.type === 'switch');
 
       const slots = [];
       // Always include WAN port for root gateway as W1
@@ -3998,7 +4514,10 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
 
       lanPorts.forEach((p, idx) => {
-        let portLabel = 'L' + (idx + 1);
+        let portLabel = p.link_type === 'wifi_backhaul' ? 'Mesh' : ('L' + (idx + 1));
+        if (p.role === 'uplink' || p.uplink) {
+          portLabel = portLabel + '↑';
+        }
         if (node.id === 'root') {
           if (node.wan_mode === 'lan_as_wan_1' && idx === 0) portLabel = 'W2';
           else if (node.wan_mode === 'lan_as_wan_4' && idx === 3) portLabel = 'W2';
@@ -4195,6 +4714,8 @@ function drawStorageIconSmall(x, y, color, parent) {
         clearInterval(window._topoRefreshTimer);
         window._topoRefreshTimer = null;
       }
+      // Topology tree is pre-built on the router and pushed in /ws and /cgi-bin/status.
+      // Only fetch /cgi-bin/topology_layers lazily if no tree has arrived yet and not polling.
       const prefs = getTopologyPrefs();
       let ms = 0;
       if (prefs.refreshRate === '5s') ms = 5000;
@@ -4204,17 +4725,15 @@ function drawStorageIconSmall(x, y, color, parent) {
       if (ms > 0) {
         window._topoRefreshTimer = setInterval(() => {
           if (document.hidden) return;
+          if (window._lastDataCache && window._lastDataCache.topology_layers && (window._wsConnected || (typeof timer !== 'undefined' && !!timer))) {
+            return;
+          }
           const tabOverview = document.getElementById('tabOverview');
           const isOverviewVisible = tabOverview && tabOverview.style.display !== 'none';
-          if (!isOverviewVisible) return;
-
           const topoAcc = document.getElementById('acc-topo-layers');
           const isSettingsOpen = topoAcc && topoAcc.classList.contains('active');
-
-          if (isOverviewVisible || isSettingsOpen) {
-            if (typeof fetchTopologyLayers === 'function') {
-              fetchTopologyLayers(true);
-            }
+          if ((isOverviewVisible || isSettingsOpen) && typeof fetchTopologyLayers === 'function') {
+            fetchTopologyLayers(true);
           }
         }, ms);
       }
@@ -4541,7 +5060,7 @@ function drawStorageIconSmall(x, y, color, parent) {
       let hasCollapsed = false;
       function check(n) {
         if (!n) return;
-        if (n.id !== 'root' && (n.type === 'router' || n.type === 'ap' || n.type === 'switch')) {
+        if (n.id !== 'root' && (n.type === 'router' || n.type === 'ap' || n.type === 'mesh_node' || n.type === 'switch')) {
           if (window._topoCollapsed.has(n.id)) hasCollapsed = true;
         }
         if (n.ports) n.ports.forEach(p => { if (p.child) check(p.child); });
@@ -4550,7 +5069,7 @@ function drawStorageIconSmall(x, y, color, parent) {
 
       function setExpand(n, expand) {
         if (!n) return;
-        if (n.id !== 'root' && (n.type === 'router' || n.type === 'ap' || n.type === 'switch')) {
+        if (n.id !== 'root' && (n.type === 'router' || n.type === 'ap' || n.type === 'mesh_node' || n.type === 'switch')) {
           window._topoManualToggleNodes.add(n.id);
           if (expand) {
             window._topoCollapsed.delete(n.id);
@@ -4660,11 +5179,6 @@ function drawStorageIconSmall(x, y, color, parent) {
       if (wanSpdEl) {
         wanSpdEl.textContent = spdStr;
         wanSpdEl.style.fill = isLightMode ? "#334155" : "#94a3b8";
-      }
-
-      const wanFlowEl = document.getElementById("topoWanFlowSpeedText");
-      if (wanFlowEl) {
-        wanFlowEl.textContent = spdStr;
       }
 
       const rtrSpdEl = document.getElementById("rtrCombinedSpeed");
@@ -4922,15 +5436,16 @@ function drawStorageIconSmall(x, y, color, parent) {
       }
       const usbStyle = getUsbThemeStyle(isUsb3 ? "usb3" : "usb2", isLight);
 
-      // 1. WAN UPLINK CHIP ON TOP OF GATEWAY (Curve UI matching cards, Hotspot tethering + ADB icons, USB standard wire speed)
-      // Only display WAN uplink card if USB is actively connected as a cellular/modem link, physical Ethernet WAN is plugged, or Wi-Fi Repeater is active
-      const isUsbActiveWan = uplinkConnected ? uplinkMode === 'usb_tether' : isUsbWanConn;
-      const isRepeaterActiveWan = uplinkConnected ? uplinkMode === 'repeater' : !!(d.repeater?.connected || d.topology_layers?.tree?.repeater_uplink?.connected || window._repeaterConnected);
-      const isEthActiveWan = isWanUp;
-      const hasAnyWan = isUsbActiveWan || isEthActiveWan || isRepeaterActiveWan;
+      // 1. WAN UPLINK / MESH BRIDGE / AP BRIDGE CHIP ON TOP OF GATEWAY
+      const isMeshBridgeWan = uplinkMode === 'mesh_bridge' || d.operation_mode === 'mesh_node' || d.mesh?.mode === 'mesh_node';
+      const isApBridgeWan = isMeshBridgeWan || uplinkMode === 'ap_bridge' || d.operation_mode === 'ap' || d.mesh?.mode === 'ap';
+      const isUsbActiveWan = !isApBridgeWan && (uplinkConnected ? uplinkMode === 'usb_tether' : isUsbWanConn);
+      const isRepeaterActiveWan = !isApBridgeWan && (uplinkConnected ? uplinkMode === 'repeater' : !!(d.repeater?.connected || d.topology_layers?.tree?.repeater_uplink?.connected || window._repeaterConnected));
+      const isEthActiveWan = !isApBridgeWan && isWanUp;
+      const hasAnyWan = isApBridgeWan || isUsbActiveWan || isEthActiveWan || isRepeaterActiveWan;
       if (prefs.showWan && hasAnyWan) {
 
-        const isRepeaterActive = isRepeaterActiveWan && !isUsbActiveWan;
+        const isRepeaterActive = isRepeaterActiveWan && !isUsbActiveWan && !isApBridgeWan;
         const wanW = isRepeaterActive ? (isPhone ? 234 : (isTablet ? 254 : 274)) : (isPhone ? 210 : (isTablet ? 230 : 250));
         const wanH = 34;
         const wanX = rtrCenterX - wanW / 2;
@@ -4980,7 +5495,9 @@ function drawStorageIconSmall(x, y, color, parent) {
         const tetheringIp = uDevWan.dhcp_ip || uDevWan.ip || window._lastDataCache?.mobile?.usb_ip || "";
 
         let liveWanIpStr = "";
-        if (typeof cacheNet.wan_ip === 'string' && cacheNet.wan_ip && cacheNet.wan_ip !== "--") {
+        if (isApBridgeWan) {
+          liveWanIpStr = d.mesh?.controller_ip || activeUplink.gateway || cacheNet.gateway_ip || "Main Router";
+        } else if (typeof cacheNet.wan_ip === 'string' && cacheNet.wan_ip && cacheNet.wan_ip !== "--") {
           liveWanIpStr = cacheNet.wan_ip;
         } else if (tetheringIp) {
           liveWanIpStr = tetheringIp;
@@ -5007,17 +5524,19 @@ function drawStorageIconSmall(x, y, color, parent) {
         const wireMidY = (wanY + wanH + rootY) / 2;
 
         const displaySsid = (repInfo.ssid && repInfo.ssid.length > 10) ? (repInfo.ssid.substring(0, 9) + '…') : (repInfo.ssid || "Wi-Fi");
-        const wanTitleStr = isUsbActiveWan ? "WAN" : (isRepeaterActive ? `REPEATER: ${displaySsid}` : "WAN ETHERNET");
-        const effectiveWanIp = isUsbActiveWan
-          ? (tetheringIp || liveWanIpStr || "Connected")
-          : (isRepeaterActive ? (repInfo.ip || liveWanIpStr || "Connected") : (liveWanIpStr || "DHCP Online"));
+        const wanTitleStr = isMeshBridgeWan ? "MESH UPLINK" : (isApBridgeWan ? "AP BRIDGE" : (isUsbActiveWan ? "WAN" : (isRepeaterActive ? `REPEATER: ${displaySsid}` : "WAN ETHERNET")));
+        const effectiveWanIp = isApBridgeWan
+          ? (liveWanIpStr || "Main Router")
+          : (isUsbActiveWan
+            ? (tetheringIp || liveWanIpStr || "Connected")
+            : (isRepeaterActive ? (repInfo.ip || liveWanIpStr || "Connected") : (liveWanIpStr || "DHCP Online")));
 
         // WAN Chip Card in NODES LAYER - curve UI matching other cards (rx: 8, ry: 8)
         const wanG = mk("g", {
           class: "topo-wan-chip",
           "data-node-id": "wan-uplink",
           role: "treeitem",
-          "aria-label": isUsbActiveWan ? "WAN Uplink USB0" : (isRepeaterActive ? `WAN Repeater ${repInfo.ssid || ''}` : "WAN Uplink Ethernet"),
+          "aria-label": isMeshBridgeWan ? "Mesh Node Uplink" : (isApBridgeWan ? "Access Point Bridge Uplink" : (isUsbActiveWan ? "WAN Uplink USB0" : (isRepeaterActive ? `WAN Repeater ${repInfo.ssid || ''}` : "WAN Uplink Ethernet"))),
           tabindex: "0",
           style: "cursor:pointer; animation: topoNodeSlideIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;"
         }, nodesLayer);
@@ -5025,8 +5544,9 @@ function drawStorageIconSmall(x, y, color, parent) {
         wanG.onclick = (e) => {
           showTopoNodeDetail({
             name: wanTitleStr,
-            type: isRepeaterActive ? "repeater" : "wan",
+            type: isMeshBridgeWan ? "mesh_bridge" : (isApBridgeWan ? "ap_bridge" : (isRepeaterActive ? "repeater" : "wan")),
             ip: effectiveWanIp || "Online",
+            controllerName: d.mesh?.controller_name || "Main Router",
             speed: `${liveWanTotalSpeed.toFixed(1)} Mbps`,
             status: "online",
             isRepeater: isRepeaterActive
@@ -5122,31 +5642,6 @@ function drawStorageIconSmall(x, y, color, parent) {
           class: "topo-pulse-dot",
           fill: "#10b981"
         }, wanG);
-
-        if (prefs.showSpeeds) {
-          const wanPillW = 62;
-          const wanLblG = mk("g", { class: "topo-wan-speed-pill" }, labelsLayer);
-          mk("rect", {
-            x: rtrCenterX - wanPillW / 2,
-            y: wireMidY - 8,
-            width: wanPillW,
-            height: 16,
-            rx: 4,
-            ry: 4,
-            fill: topoTheme.cardBg,
-            stroke: wanWireCol,
-            "stroke-width": 0.9,
-            style: `filter:${isLight ? 'drop-shadow(0 1px 2px rgba(0,0,0,0.06))' : 'drop-shadow(0 2px 4px rgba(0,0,0,0.5))'};`
-          }, wanLblG);
-          const tWanFlowSpd = mk("text", {
-            id: "topoWanFlowSpeedText",
-            x: rtrCenterX,
-            y: wireMidY + 3.5,
-            "text-anchor": "middle",
-            style: `font-size:7.5px; font-weight:800; font-family:var(--font-mono); fill:${wanWireCol};`
-          }, wanLblG);
-          tWanFlowSpd.textContent = liveSpeedStr;
-        }
       }
 
       // Recursive Layered Node Renderer
@@ -5561,7 +6056,10 @@ function drawStorageIconSmall(x, y, color, parent) {
           fill: isLight ? "rgba(0,0,0,0.025)" : "rgba(255,255,255,0.025)"
         }, chassisG);
 
-        if (isRoot) {
+        const isMeshNode = (node.type === 'mesh_node' || node.mode === 'mesh_node' || (isRoot && (d.operation_mode === 'mesh_node' || d.mesh?.mode === 'mesh_node')));
+        if (isMeshNode) {
+          drawMeshNodeIcon(rtrIconBoxX + 16, rtrIconBoxY + 16, nodeLayerColor, chassisG);
+        } else if (isRoot) {
           drawRouterBoxIcon(rtrIconBoxX + 16, rtrIconBoxY + 16, nodeLayerColor, chassisG);
         } else if (isSwitch) {
           drawSwitchIcon(rtrIconBoxX + 16, rtrIconBoxY + 16, nodeLayerColor, chassisG);
@@ -5569,27 +6067,27 @@ function drawStorageIconSmall(x, y, color, parent) {
           drawRouterApIcon(rtrIconBoxX + 16, rtrIconBoxY + 16, nodeLayerColor, chassisG);
         }
 
-        // Router Name on top row
+        // Router / Mesh Node Name on top row
         const tTitle = mk("text", {
           x: rtrX + 46,
           y: l.y + 16.5,
           style: `font-size:10px; font-weight:800; font-family:var(--font-mono); fill:${topoTheme.textMain};`
         }, chassisG);
-        let apTitle = isRoot ? ((window._lastDataCache && window._lastDataCache.router && window._lastDataCache.router.hostname) || node.name || "MAXNET") : (node.name || "Access Point");
+        let apTitle = isRoot ? ((window._lastDataCache && window._lastDataCache.router && window._lastDataCache.router.hostname) || node.name || "MAXNET") : (node.name || (isMeshNode ? "Mesh Node" : "Access Point"));
         if (apTitle.length > 14) apTitle = apTitle.substring(0, 13) + "…";
         tTitle.textContent = apTitle;
 
-        // Router IP on bottom row directly under router label
+        // Router / Mesh Node IP & Role on bottom row directly under label
         const tIp = mk("text", {
           x: rtrX + 46,
           y: l.y + 28.5,
-          style: `font-size:8px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMuted};`
+          style: `font-size:8px; font-weight:600; font-family:var(--font-mono); fill:${isMeshNode ? '#a855f7' : topoTheme.textMuted};`
         }, chassisG);
         const rtrRawIp = (isRoot ? ((window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || node.ip || "10.0.0.1") : (node.ip || "--"));
         const rtrIp = String(rtrRawIp).split(/[\s,]+/)[0].replace(/\/\d+$/, '');
-        tIp.textContent = rtrIp;
+        tIp.textContent = isMeshNode ? `${rtrIp} · MESH NODE` : (node.type === 'ap' ? `${rtrIp} · AP` : rtrIp);
 
-        // Combined Live Speed in Router Header - Soft Dark font color, 0.000 Mbps format, no background box
+        // Combined Live Speed in Root Header or MESH Badge on downstream Mesh Nodes
         if (isRoot) {
           const spdG = mk("g", { class: "topo-router-combined-speed" }, chassisG);
           const softDarkSpeedColor = isLight ? "#334155" : "#94a3b8";
@@ -5602,6 +6100,14 @@ function drawStorageIconSmall(x, y, color, parent) {
           }, spdG);
           const curSpd = (typeof getCombinedRouterSpeed === "function") ? getCombinedRouterSpeed() : "0.000 Mbps";
           tSpdVal.textContent = "⇄ " + curSpd;
+        } else if (isMeshNode) {
+          const badgeTxt = mk("text", {
+            x: rtrX + rtrW - 12,
+            y: l.y + 23.5,
+            "text-anchor": "end",
+            style: "font-size:9px; font-weight:800; font-family:var(--font-mono); fill:#a855f7; letter-spacing:0.4px;"
+          }, chassisG);
+          badgeTxt.textContent = "MESH";
         }
 
         // Online soft pulse dot on chassis at top-left
@@ -5640,7 +6146,7 @@ function drawStorageIconSmall(x, y, color, parent) {
           const socketCenterX = socketX + socketW / 2;
           const socketBottomY = socketY + socketH;
           const isLan = slot.type === 'lan';
-          const isConnected = isLan ? (slot.role !== 'empty') : (slot.count > 0);
+          const isConnected = isLan ? (slot.role !== 'empty' && (slot.role !== 'uplink' || slot.port?.link_up !== false)) : (slot.count > 0);
           const childCount = isLan ? computeSubtreeClientCount(slot.child) : slot.count;
 
           slot.socketCenterX = socketCenterX;
@@ -5761,6 +6267,9 @@ function drawStorageIconSmall(x, y, color, parent) {
               socketCenterX = sock.socketCenterX;
               socketBottomY = sock.socketBottomY;
             }
+            if (c.port && c.port.link_type === 'wifi_backhaul') {
+              conduitColor = themeColors.wifi;
+            }
             childX = c.child._layout.centerX;
             childY = c.child._layout.topY;
             childNodeId = c.child.id || c.child.ip || c.child.mac || 'lan-child';
@@ -5797,6 +6306,8 @@ function drawStorageIconSmall(x, y, color, parent) {
 
           const isChildOnline = (c.type === 'wifi_cluster') ? (c.clients.length > 0) : (c.child.status !== 'offline');
 
+          const isDashedEdge = (c.type === 'wifi_cluster') || (c.port && c.port.link_type === 'wifi_backhaul');
+
           // Render Conduit in EDGES LAYER (STRICTLY BEHIND NODES)
           mk("path", {
             class: `base ${isLayerDimmed ? 'topo-dimmed' : ''}`,
@@ -5806,7 +6317,7 @@ function drawStorageIconSmall(x, y, color, parent) {
             stroke: conduitColor,
             "stroke-width": 1.8,
             fill: "none",
-            style: (c.type === 'wifi_cluster' ? "stroke-dasharray:3 2.5; " : "") + (isChildOnline ? (isLight ? "opacity:0.75;" : "opacity:0.9;") : "opacity:0.3; stroke-dasharray:4 3;")
+            style: (isDashedEdge ? "stroke-dasharray:3 2.5; " : "") + (isChildOnline ? (isLight ? "opacity:0.75;" : "opacity:0.9;") : "opacity:0.3; stroke-dasharray:4 3;")
           }, edgesLayer);
 
           // Flow Animation in EDGES LAYER
@@ -5819,7 +6330,7 @@ function drawStorageIconSmall(x, y, color, parent) {
               stroke: conduitColor,
               "stroke-width": 2.0,
               fill: "none",
-              style: (c.type === 'wifi_cluster' ? "stroke-dasharray:3 2.5; " : "") + ((prefs.animMode === 'glow' || prefs.animMode === 'flowing') ? `filter:drop-shadow(0 0 4px ${conduitColor});` : '')
+              style: (isDashedEdge ? "stroke-dasharray:3 2.5; " : "") + ((prefs.animMode === 'glow' || prefs.animMode === 'flowing') ? `filter:drop-shadow(0 0 4px ${conduitColor});` : '')
             }, edgesLayer);
 
             if (prefs.animMode === "flowing") {
@@ -6374,8 +6885,11 @@ function drawStorageIconSmall(x, y, color, parent) {
       const curClientsTotal = clients.length;
       window._bwClientsTotal = curClientsTotal;
 
-      // Fingerprint connected clients so any disconnect / connect immediately re-renders SVG
-      const curConnectedKey = clients.filter(c => c && c.connected).map(c => `${c.mac}:${c.port}:${c.ip}`).sort().join('|');
+      // Fingerprint connected clients, mesh peers & pre-built topology scan ts so any roam/mesh change immediately re-renders SVG
+      const dCache = window._lastDataCache || {};
+      const meshSig = Array.isArray(dCache.mesh_nodes) ? dCache.mesh_nodes.map(m => `${m.device_id}:${m.online}:${(m.telemetry?.wifi_stations || []).length}:${(m.telemetry?.local_topology?.wired_clients || []).length}`).sort().join('|') : '';
+      const topoTs = dCache.topology_layers?.scan_timestamp || dCache.topology_layers?.tree?.scan_timestamp || '';
+      const curConnectedKey = clients.filter(c => c && c.connected).map(c => `${c.mac}:${c.port}:${c.ip}`).sort().join('|') + '||' + meshSig + '||' + topoTs;
       const prevConnectedKey = window._prevConnectedKey || '';
       window._prevConnectedKey = curConnectedKey;
 
@@ -6412,6 +6926,24 @@ function drawStorageIconSmall(x, y, color, parent) {
 
     function renderData(d) {
       if (!d) return;
+
+      // Keep Mesh Nodes cache and router-built topology tree hydrated BEFORE downstream SVG rendering
+      if (Array.isArray(d.mesh_nodes)) {
+        _apDevicesCache = d.mesh_nodes;
+      }
+      if (d.topology_layers && d.topology_layers.tree && Date.now() >= (window._topoLocalSaveUntil || 0)) {
+        const curDiscMode = typeof getTopologyDiscoveryMode === 'function' ? getTopologyDiscoveryMode() : 'live';
+        if (curDiscMode !== 'manual' || !window._topoTree) {
+          window._topologyLayers = d.topology_layers;
+          if (typeof normalizeTopologyTree === 'function') {
+            window._topoTree = normalizeTopologyTree(
+              d.topology_layers,
+              (d.network && d.network.lan_ip) || '10.0.0.1',
+              (d.network && d.network.lan_mac) || '--'
+            );
+          }
+        }
+      }
 
       if (d.mobile && d.mobile.uptime_seconds) {
         window._mobUptimeBase = Number(d.mobile.uptime_seconds);
@@ -6865,11 +7397,15 @@ function drawStorageIconSmall(x, y, color, parent) {
         if (ltUp) ltUp.textContent = (lt.lifetime_tx_gb ? lt.lifetime_tx_gb + ' GB' : fmtBytes(lt.lifetime_tx_bytes));
       }
 
-      // 9. Topology Layers Sync
-      if (d.topology_layers && !window._topologyLayersSavedLocally) {
-        window._topologyLayers = d.topology_layers;
-        if (!window._topoUiInitialized) {
+      // 9. Topology Layers UI Sync (never clobber focused form inputs in Settings)
+      if (d.topology_layers && d.topology_layers.tree) {
+        const topoContainer = document.getElementById('topoLayerPortsContainer');
+        const activeEl = document.activeElement;
+        const isEditingTopo = !!(topoContainer && activeEl && topoContainer.contains(activeEl) && /^(INPUT|SELECT|TEXTAREA)$/.test(activeEl.tagName));
+        const incomingTs = String(d.topology_layers.scan_timestamp || '');
+        if (!window._topoUiInitialized || (window._lastRenderedTopoTs !== incomingTs && !isEditingTopo && Date.now() >= (window._topoLocalSaveUntil || 0))) {
           window._topoUiInitialized = true;
+          window._lastRenderedTopoTs = incomingTs;
           renderTopologyLayersUI(d.topology_layers);
         }
       }
@@ -7043,7 +7579,9 @@ function drawStorageIconSmall(x, y, color, parent) {
             <div class="setting-label-col" style="flex:1; min-width:0; display:flex; flex-direction:column; gap:2px;">
               ${hostNameHtml}
               <div style="font-size:12px; font-family:var(--font-mono); color:var(--text-muted); line-height:1.3;">${escapeHtml(c.ip || '--')}</div>
-              <div style="font-size:11px; color:var(--text-dim); line-height:1.3;">${escapeHtml(vendor)}</div>
+              <div style="font-size:11px; color:var(--text-dim); line-height:1.3;">
+                <span>${escapeHtml(vendor)}</span>${c.port ? ` &bull; <span style="${c.mesh_wifi ? 'color:#10b981;font-weight:700;' : (c.mesh_wired ? 'color:#38bdf8;font-weight:700;' : 'color:var(--text-muted);font-weight:600;')}">${escapeHtml(c.port)}</span>` : ''}
+              </div>
             </div>
             <div class="setting-arrow-col" style="display:flex; align-items:center; gap:8px;">
               ${isClientBlocked ? `<button type="button" class="mh-btn btn-sm" onclick="event.stopPropagation(); unblockDevice('${escapeHtml(c.ip)}', '${escapeHtml(c.mac)}');" style="background:#ef4444; color:#fff; font-weight:700; font-size:10.5px; padding:4px 9px; border-radius:5px;">UNBLOCK</button>` : ''}
@@ -7227,7 +7765,7 @@ function drawStorageIconSmall(x, y, color, parent) {
         <div class="setting-row-item">
           <div class="setting-label-col">
             <span class="setting-label-bold">IPv4 Address</span>
-            <span class="setting-label-sub">${escapeHtml(c.ip)} &bull; Subnet mask: 255.255.255.0</span>
+            <span class="setting-label-sub">${escapeHtml(c.ip)} &bull; Subnet mask: ${escapeHtml((window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.netmask) || (document.getElementById('netMask') && document.getElementById('netMask').value) || '255.255.255.0')}</span>
           </div>
           <div class="setting-control-col">
             <button type="button" class="round-action-btn" title="Copy IPv4 Address" onclick="copyClientText('${escapeHtml(c.ip)}')">
@@ -7462,6 +8000,204 @@ function drawStorageIconSmall(x, y, color, parent) {
       const wifiClients = Array.isArray(d.wifi_clients) ? d.wifi_clients : [];
       const usbDevices = Array.isArray(d.usb_devices) ? d.usb_devices : [];
 
+      const apByKey = new Map();
+      const remoteApStationMacs = new Set();
+      const remoteApWiredMacs = new Set();
+      const meshNodesList = Array.isArray(d.mesh_nodes) && d.mesh_nodes.length > 0 ? d.mesh_nodes : (_apDevicesCache || []);
+      const clientByMac = new Map();
+      clients.forEach(c => {
+        const cm = String(c.mac || '').toLowerCase();
+        if (cm) clientByMac.set(cm, c);
+        if (c.mesh_wifi && cm) remoteApStationMacs.add(cm);
+        if (c.mesh_wired && cm) remoteApWiredMacs.add(cm);
+      });
+
+      meshNodesList.forEach(ap => {
+        if (!ap || (ap.mode !== 'ap' && ap.mode !== 'mesh_node') || !ap.online) return;
+        const macKey = String(ap.device_id || '').toLowerCase();
+        const ipKey = String(ap.telemetry?.lan_ip || ap.ip || '');
+        if (macKey) apByKey.set(macKey, ap);
+        if (ipKey) apByKey.set(ipKey, ap);
+        (ap.telemetry?.wifi_stations || []).forEach(st => {
+          if (st?.mac) remoteApStationMacs.add(String(st.mac).toLowerCase());
+        });
+        (ap.telemetry?.local_topology?.wired_clients || []).forEach(wc => {
+          if (wc?.mac) remoteApWiredMacs.add(String(wc.mac).toLowerCase());
+        });
+      });
+      const findApFor = (node) => {
+        if (!node) return null;
+        const macKey = String(node.mac || '').toLowerCase();
+        const ipKey = String(node.ip || '');
+        return (macKey && apByKey.get(macKey)) || (ipKey && apByKey.get(ipKey)) || null;
+      };
+      const formatApStations = (ap) => {
+        const list = ap?.telemetry?.wifi_stations || [];
+        return list.map(st => {
+          const smac = String(st.mac || '').toLowerCase();
+          const c = clientByMac.get(smac) || {};
+          const rawName = c.name || c.hostname || st.name || '';
+          const finalName = (rawName && rawName !== '*' && rawName.toLowerCase() !== 'device')
+            ? rawName
+            : (c.ip ? `WiFi (${c.ip})` : 'Wi-Fi client');
+          return {
+            id: `wdev-${smac.replace(/[:]/g, '')}`,
+            name: finalName,
+            ip: c.ip || st.ip || '',
+            mac: smac,
+            status: 'online',
+            band: st.band || '5 GHz',
+            linkSpeed: st.tx_bitrate || '866 Mbps'
+          };
+        });
+      };
+
+      const applyApLocalTopology = (targetNode, ap, depth, seenIds) => {
+        if (!targetNode || !ap || depth > 5) return;
+        const apMac = String(ap.device_id || '').toLowerCase();
+        const nextSeen = new Set(seenIds);
+        if (apMac) nextSeen.add(apMac);
+
+        targetNode.type = ap.mode === 'mesh_node' ? 'mesh_node' : 'ap';
+        targetNode.mode = ap.mode || targetNode.mode || 'mesh_node';
+        targetNode.name = ap.telemetry?.hostname || ap.hostname || targetNode.name;
+        targetNode.model = ap.model || targetNode.model || '';
+        targetNode.ip = ap.telemetry?.lan_ip || ap.ip || targetNode.ip || '';
+        targetNode.mac = apMac || targetNode.mac || '';
+        targetNode.status = ap.online ? 'online' : 'offline';
+        targetNode.cpu_pct = ap.telemetry?.cpu_pct ?? targetNode.cpu_pct ?? 0;
+        targetNode.ram_pct = ap.telemetry?.ram_pct ?? targetNode.ram_pct ?? 0;
+        targetNode.temp_c = ap.telemetry?.temp_c ?? targetNode.temp_c ?? 0;
+        targetNode.wifi = ap.telemetry?.wifi || targetNode.wifi || {};
+        targetNode.backhaul = ap.telemetry?.backhaul || targetNode.backhaul || null;
+        targetNode.wireless_clients = formatApStations(ap);
+
+        const localPorts = ap.telemetry?.local_topology?.ports;
+        if (!Array.isArray(localPorts) || localPorts.length === 0) return;
+
+        const filteredPorts = localPorts.filter(p =>
+          /^lan[1-8]$/i.test(p.name || '') || p.link_up || p.is_uplink || (Array.isArray(p.clients) && p.clients.length > 0)
+        );
+        const existingPorts = Array.isArray(targetNode.ports) ? targetNode.ports : [];
+        targetNode.numPorts = filteredPorts.length || targetNode.numPorts || 4;
+        targetNode.ports = filteredPorts.map((lp, pIdx) => {
+          const pid = `${targetNode.id}-${lp.name || ('p' + (pIdx + 1))}`;
+          const prevPort = existingPorts.find(ep => ep.id === pid);
+          if (prevPort && (prevPort.locked || (prevPort.child && (prevPort.child.manual || prevPort.child.isCustom)))) {
+            return prevPort;
+          }
+          if (lp.is_uplink) {
+            return {
+              id: pid,
+              label: lp.label || lp.name || `LAN ${pIdx + 1}`,
+              role: 'uplink',
+              uplink: true,
+              link_up: lp.link_up !== false,
+              speed_mbps: Number(lp.speed_mbps) || 0,
+              child: null
+            };
+          }
+          const rawClients = (Array.isArray(lp.clients) ? lp.clients : []).filter(cl => {
+            const cm = String(cl.mac || '').toLowerCase();
+            return cm && !nextSeen.has(cm) && !remoteApStationMacs.has(cm);
+          });
+          const subMeshItem = rawClients.find(cl => {
+            const m = findApFor(cl);
+            return m && !nextSeen.has(String(m.device_id || '').toLowerCase());
+          });
+          if (subMeshItem) {
+            const subAp = findApFor(subMeshItem);
+            const subMac = String(subAp.device_id || '').toLowerCase();
+            const subNode = (prevPort?.child && prevPort.child.type !== 'device')
+              ? prevPort.child
+              : { id: `ap-${subMac.replace(/[:]/g, '')}`, uplinkPort: pid, ports: [], wireless_clients: [] };
+            applyApLocalTopology(subNode, subAp, depth + 1, nextSeen);
+            return {
+              id: pid,
+              label: lp.label || lp.name || `LAN ${pIdx + 1}`,
+              role: 'node',
+              link_up: !!lp.link_up,
+              speed_mbps: Number(lp.speed_mbps) || 0,
+              child: subNode
+            };
+          }
+          if (rawClients.length === 1) {
+            const cl = rawClients[0];
+            const cm = String(cl.mac || '').toLowerCase();
+            const liveC = clientByMac.get(cm) || {};
+            return {
+              id: pid,
+              label: lp.label || lp.name || `LAN ${pIdx + 1}`,
+              role: 'device',
+              link_up: !!lp.link_up,
+              speed_mbps: Number(lp.speed_mbps) || 0,
+              child: {
+                id: `dev-${cm.replace(/[:]/g, '')}`,
+                type: 'device',
+                name: liveC.name || cl.name || 'Wired Client',
+                ip: liveC.ip || cl.ip || '',
+                mac: cm,
+                status: 'online',
+                speed_mbps: Number(cl.speed_mbps || lp.speed_mbps) || 0,
+                uplinkPort: pid
+              }
+            };
+          }
+          if (rawClients.length > 1) {
+            return {
+              id: pid,
+              label: lp.label || lp.name || `LAN ${pIdx + 1}`,
+              role: 'node',
+              link_up: !!lp.link_up,
+              speed_mbps: Number(lp.speed_mbps) || 0,
+              child: {
+                id: `${pid}-sw`,
+                type: 'switch',
+                name: `${lp.label || 'LAN'} Switch`,
+                ip: '',
+                mac: '',
+                status: 'online',
+                uplinkPort: pid,
+                numPorts: rawClients.length,
+                ports: rawClients.map((cl, si) => {
+                  const cm = String(cl.mac || '').toLowerCase();
+                  const liveC = clientByMac.get(cm) || {};
+                  const spid = `${pid}-sw-p${si + 1}`;
+                  return {
+                    id: spid,
+                    label: `Port ${si + 1}`,
+                    role: 'device',
+                    child: {
+                      id: `dev-${cm.replace(/[:]/g, '')}`,
+                      type: 'device',
+                      name: liveC.name || cl.name || 'Wired Client',
+                      ip: liveC.ip || cl.ip || '',
+                      mac: cm,
+                      status: 'online',
+                      speed_mbps: Number(cl.speed_mbps || lp.speed_mbps) || 0,
+                      uplinkPort: spid
+                    }
+                  };
+                }),
+                wireless_clients: []
+              }
+            };
+          }
+          return {
+            id: pid,
+            label: lp.label || lp.name || `LAN ${pIdx + 1}`,
+            role: 'empty',
+            link_up: !!lp.link_up,
+            speed_mbps: Number(lp.speed_mbps) || 0,
+            child: null
+          };
+        });
+      };
+
+      if (d.operation_mode) tree.operation_mode = d.operation_mode;
+      if (d.operation_mode === 'mesh_node') tree.type = 'mesh_node';
+      else if (d.operation_mode === 'ap' || d.operation_mode === 'bridge') tree.type = 'ap';
+
       // 0. Sync WAN uplink carrier & speed from live telemetry
       if (d.network) {
         if (d.network.wan_speed) tree.wan_speed = String(d.network.wan_speed);
@@ -7477,108 +8213,172 @@ function drawStorageIconSmall(x, y, color, parent) {
       // 1. Sync Physical LAN Ports using the router's live bridge-port telemetry.
       if (discoveryMode !== 'wireless' && Array.isArray(tree.ports)) {
         tree.ports.forEach((port, pIdx) => {
-          if (port.locked || (port.child && (port.child.manual || port.child.isCustom))) return;
+          if (port.locked || port.link_type === 'wifi_backhaul' || port.role === 'uplink' || (port.child && (port.child.manual || port.child.isCustom))) {
+            if (port.child && (port.child.type === 'mesh_node' || port.child.type === 'ap')) {
+              const lockedAp = findApFor(port.child);
+              if (lockedAp) applyApLocalTopology(port.child, lockedAp, 1, [String(tree.mac || '').toLowerCase()]);
+            }
+            return;
+          }
 
           const portNum = pIdx + 1;
           const portTag = `LAN ${portNum}`;
-          const attachedClients = clients.filter(c => c.connected && (c.port === portTag || c.port === `lan${portNum}`));
+          const attachedClients = clients.filter(c => {
+            const macLow = String(c.mac || '').toLowerCase();
+            if (macLow && (remoteApStationMacs.has(macLow) || remoteApWiredMacs.has(macLow))) return false;
+            return c.connected && (c.port === portTag || c.port === `lan${portNum}`);
+          });
           const candidates = discoveryMode === 'mac' ? attachedClients.filter(c => c.mac) : attachedClients;
           const stableValue = port.child ? (discoveryMode === 'ip' ? port.child.ip : port.child.mac) : '';
 
-          // Prefer existing router/node or detect subordinate router among candidates
+          // Prefer upstream switch/router/AP first if multiple LAN infrastructure nodes share a port, else Maxnet AP
           let routerCandidate = candidates.find(c => {
+            if (findApFor(c)) return false;
             const n = (c.name || '').toLowerCase();
             const vend = (c.vendor || '').toLowerCase();
-            return /asus|router|gateway|access point|openwrt|mesh|switch/i.test(n) ||
+            return /asus|router|gateway|openwrt|mesh|switch|\bap\b|^ap[-_]|[-_]ap$/i.test(n) ||
               /asus|tp-link|netgear|cisco/i.test(vend) ||
-              c.device_type === 'router' || c.device_type === 'ap';
-          });
+              c.device_type === 'router' || c.device_type === 'switch' || c.device_type === 'ap';
+          }) || candidates.find(c => !!findApFor(c) || c.device_type === 'ap');
 
-          const matchedClient = routerCandidate || candidates.find(c => stableValue && String(discoveryMode === 'ip' ? c.ip : (c.mac || '')).toLowerCase() === String(stableValue).toLowerCase()) || candidates[0];
+          const existingHeadClient = (port.child && port.child.type !== 'device' && port.child.mac)
+            ? candidates.find(c => c.mac && c.mac.toLowerCase() === port.child.mac.toLowerCase())
+            : null;
+          const matchedClient = routerCandidate || existingHeadClient || candidates.find(c => stableValue && String(discoveryMode === 'ip' ? c.ip : (c.mac || '')).toLowerCase() === String(stableValue).toLowerCase()) || candidates[0];
 
           if (matchedClient) {
+            const matchedAp = findApFor(matchedClient) || (port.child?.type === 'ap' ? findApFor(port.child) : null);
             const hasMultiple = candidates.length > 1;
-            const isNetworkNode = hasMultiple || matchedClient.device_type === 'router' || matchedClient.device_type === 'switch' || matchedClient.device_type === 'ap' ||
-              /asus|router|switch|repeater|access point|mesh|gateway|maxnet/i.test(matchedClient.name || '') ||
+            const isNetworkNode = !!matchedAp || hasMultiple || matchedClient.device_type === 'router' || matchedClient.device_type === 'switch' || matchedClient.device_type === 'ap' ||
+              /asus|router|switch|repeater|access point|mesh|gateway|maxnet|\bap\b|^ap[-_]|[-_]ap$/i.test(matchedClient.name || '') ||
               /asus|router|switch|repeater/i.test(matchedClient.model || '');
 
             if (isNetworkNode) {
               port.role = 'node';
-              const nodeName = (routerCandidate && matchedClient.name && !/poco|motorola|oppo|vivo|iphone|samsung|pixel|device/i.test(matchedClient.name)) ? matchedClient.name : `LAN ${portNum} Switch / AP`;
+              const isApHead = !!matchedAp || port.child?.type === 'ap' || port.child?.type === 'mesh_node' || /\bap\b|^ap[-_]|[-_]ap$/i.test(matchedClient.name || '');
+              const isMeshChild = (matchedAp?.mode === 'mesh_node') || port.child?.type === 'mesh_node';
+              const nodeName = (matchedAp && (matchedAp.telemetry?.hostname || matchedAp.hostname)) ||
+                (((routerCandidate || existingHeadClient) && matchedClient.name && !/poco|motorola|oppo|vivo|iphone|samsung|pixel|device/i.test(matchedClient.name)) ? matchedClient.name : (port.child?.name || `LAN ${portNum} Switch / AP`));
               if (!port.child || port.child.role === 'device' || port.child.type === 'device') {
                 port.child = {
-                  id: `node-lan${portNum}-${(matchedClient.mac || '').replace(/[:]/g, '')}`,
-                  type: 'router',
+                  id: `${isApHead ? 'ap' : 'node'}-lan${portNum}-${(matchedClient.mac || '').replace(/[:]/g, '')}`,
+                  type: isMeshChild ? 'mesh_node' : (isApHead ? 'ap' : 'router'),
+                  mode: matchedAp?.mode || (isMeshChild ? 'mesh_node' : undefined),
                   name: nodeName,
-                  ip: matchedClient.ip || '',
+                  model: matchedAp?.model || '',
+                  ip: matchedAp?.telemetry?.lan_ip || matchedClient.ip || '',
                   mac: matchedClient.mac || '',
-                  status: 'online',
+                  status: matchedAp ? (matchedAp.online ? 'online' : 'offline') : 'online',
                   uplinkPort: port.id,
                   numPorts: 4,
+                  wifi: matchedAp?.telemetry?.wifi || {},
                   ports: [
-                    { id: `node-lan${portNum}-p1`, label: 'Port 1', role: 'empty', child: null },
-                    { id: `node-lan${portNum}-p2`, label: 'Port 2', role: 'empty', child: null },
-                    { id: `node-lan${portNum}-p3`, label: 'Port 3', role: 'empty', child: null },
-                    { id: `node-lan${portNum}-p4`, label: 'Port 4', role: 'empty', child: null }
+                    { id: `node-lan${portNum}-p1`, label: 'LAN 1', role: 'empty', child: null },
+                    { id: `node-lan${portNum}-p2`, label: 'LAN 2', role: 'empty', child: null },
+                    { id: `node-lan${portNum}-p3`, label: 'LAN 3', role: 'empty', child: null },
+                    { id: `node-lan${portNum}-p4`, label: 'LAN 4', role: 'empty', child: null }
                   ],
-                  wireless_clients: []
+                  wireless_clients: matchedAp ? formatApStations(matchedAp) : []
                 };
               } else {
+                if (isMeshChild) port.child.type = 'mesh_node';
+                else if (isApHead) port.child.type = 'ap';
                 port.child.name = nodeName;
-                port.child.ip = matchedClient.ip || port.child.ip;
+                port.child.model = matchedAp?.model || port.child.model || '';
+                port.child.ip = matchedAp?.telemetry?.lan_ip || matchedClient.ip || port.child.ip;
                 port.child.mac = matchedClient.mac || port.child.mac;
-                port.child.status = 'online';
+                port.child.status = matchedAp ? (matchedAp.online ? 'online' : 'offline') : 'online';
+                if (matchedAp) {
+                  port.child.wifi = matchedAp.telemetry?.wifi || port.child.wifi || {};
+                  port.child.wireless_clients = formatApStations(matchedAp);
+                } else if (!Array.isArray(port.child.wireless_clients)) {
+                  port.child.wireless_clients = [];
+                }
                 if (!Array.isArray(port.child.ports)) {
                   port.child.ports = [
-                    { id: `node-lan${portNum}-p1`, label: 'Port 1', role: 'empty', child: null },
-                    { id: `node-lan${portNum}-p2`, label: 'Port 2', role: 'empty', child: null },
-                    { id: `node-lan${portNum}-p3`, label: 'Port 3', role: 'empty', child: null },
-                    { id: `node-lan${portNum}-p4`, label: 'Port 4', role: 'empty', child: null }
+                    { id: `node-lan${portNum}-p1`, label: 'LAN 1', role: 'empty', child: null },
+                    { id: `node-lan${portNum}-p2`, label: 'LAN 2', role: 'empty', child: null },
+                    { id: `node-lan${portNum}-p3`, label: 'LAN 3', role: 'empty', child: null },
+                    { id: `node-lan${portNum}-p4`, label: 'LAN 4', role: 'empty', child: null }
                   ];
-                }
-                if (!Array.isArray(port.child.wireless_clients)) {
-                  port.child.wireless_clients = [];
                 }
               }
 
-              // Attach other devices learned on this port under the subordinate router
-              const subClients = routerCandidate ? candidates.filter(c => c.mac && c.mac.toLowerCase() !== matchedClient.mac.toLowerCase()) : candidates;
-              if (Array.isArray(port.child.ports)) {
-                let subWiredIdx = 0;
-                subClients.forEach(sc => {
-                  const scMac = (sc.mac || '').toLowerCase();
-                  const isRandPhone = /^.[26ae]:/i.test(scMac) && /^(device|\*|android)?$/i.test((sc.name || 'device').trim());
-                  const isScWifi = isRandPhone || /poco|motorola|vivo|oppo|phone|mobile|iphone|galaxy|redmi|oneplus/i.test(sc.name || '') || sc.is_wifi;
-                  if (isScWifi) {
-                    if (!port.child.wireless_clients.some(wc => wc.mac && wc.mac.toLowerCase() === scMac)) {
-                      port.child.wireless_clients.push({
-                        id: `wdev-${scMac.replace(/[:]/g, '')}`,
-                        name: sc.name || 'Wireless Device',
-                        ip: sc.ip || '',
-                        mac: sc.mac || '',
-                        status: 'online',
-                        band: '5GHz',
-                        linkSpeed: sc.link_speed || '866 Mbps'
-                      });
+              // If the Mesh Node self-reported its local topology, apply it recursively instead of guessing from trunk FDB
+              if (matchedAp && matchedAp.telemetry?.local_topology && Array.isArray(matchedAp.telemetry.local_topology.ports)) {
+                applyApLocalTopology(port.child, matchedAp, 1, [String(tree.mac || '').toLowerCase()]);
+              } else {
+                // Fallback for unmanaged third-party AP/switch trunk
+                const headMacLow = String(matchedClient.mac || port.child?.mac || '').toLowerCase();
+                const subClients = (routerCandidate || existingHeadClient || (headMacLow && headMacLow === String(port.child?.mac || '').toLowerCase()))
+                  ? candidates.filter(c => c.mac && c.mac.toLowerCase() !== headMacLow)
+                  : candidates;
+                if (Array.isArray(port.child.ports)) {
+                  let subWiredIdx = 0;
+                  subClients.forEach(sc => {
+                    const scMac = (sc.mac || '').toLowerCase();
+                    if (remoteApStationMacs.has(scMac) || remoteApWiredMacs.has(scMac)) return;
+                    const subAp = findApFor(sc) || (port.child.ports[subWiredIdx]?.child?.type === 'ap' ? findApFor(port.child.ports[subWiredIdx].child) : null);
+                    const isRandPhone = !subAp && /^.[26ae]:/i.test(scMac) && /^(device|\*|android)?$/i.test((sc.name || 'device').trim());
+                    const isScWifi = !subAp && (isRandPhone || /poco|motorola|vivo|oppo|phone|mobile|iphone|galaxy|redmi|oneplus/i.test(sc.name || '') || sc.is_wifi);
+                    if (isScWifi) {
+                      if (!port.child.wireless_clients.some(wc => wc.mac && wc.mac.toLowerCase() === scMac)) {
+                        port.child.wireless_clients.push({
+                          id: `wdev-${scMac.replace(/[:]/g, '')}`,
+                          name: sc.name || 'Wireless Device',
+                          ip: sc.ip || '',
+                          mac: sc.mac || '',
+                          status: 'online',
+                          band: '5GHz',
+                          linkSpeed: sc.link_speed || '866 Mbps'
+                        });
+                      }
+                    } else if (subWiredIdx < port.child.ports.length) {
+                      const pSlot = port.child.ports[subWiredIdx];
+                      if (subAp || pSlot.child?.type === 'ap' || pSlot.child?.type === 'mesh_node') {
+                        const subMode = subAp?.mode || pSlot.child?.mode || (pSlot.child?.type === 'mesh_node' ? 'mesh_node' : 'ap');
+                        pSlot.role = 'node';
+                        pSlot.child = {
+                          id: `ap-${scMac.replace(/[:]/g, '')}`,
+                          type: subMode === 'mesh_node' ? 'mesh_node' : 'ap',
+                          mode: subMode,
+                          name: subAp?.telemetry?.hostname || subAp?.hostname || pSlot.child?.name || sc.name || (subMode === 'mesh_node' ? 'Mesh Node' : 'Access Point'),
+                          model: subAp?.model || pSlot.child?.model || '',
+                          ip: subAp?.telemetry?.lan_ip || sc.ip || pSlot.child?.ip || '',
+                          mac: sc.mac || pSlot.child?.mac || '',
+                          status: subAp ? (subAp.online ? 'online' : 'offline') : 'online',
+                          uplinkPort: pSlot.id,
+                          numPorts: 4,
+                          wifi: subAp?.telemetry?.wifi || pSlot.child?.wifi || {},
+                          ports: Array.isArray(pSlot.child?.ports) ? pSlot.child.ports : [
+                            { id: `${pSlot.id}-p1`, label: 'LAN 1', role: 'empty', child: null },
+                            { id: `${pSlot.id}-p2`, label: 'LAN 2', role: 'empty', child: null },
+                            { id: `${pSlot.id}-p3`, label: 'LAN 3', role: 'empty', child: null },
+                            { id: `${pSlot.id}-p4`, label: 'LAN 4', role: 'empty', child: null }
+                          ],
+                          wireless_clients: subAp ? formatApStations(subAp) : (pSlot.child?.wireless_clients || [])
+                        };
+                        if (subAp) applyApLocalTopology(pSlot.child, subAp, 2, [String(tree.mac || '').toLowerCase(), scMac]);
+                      } else {
+                        pSlot.role = 'device';
+                        pSlot.child = {
+                          id: `dev-${scMac.replace(/[:]/g, '')}`,
+                          type: 'device',
+                          name: sc.name || 'Wired Host',
+                          ip: sc.ip || '',
+                          mac: sc.mac || '',
+                          status: 'online',
+                          uplinkPort: pSlot.id
+                        };
+                      }
+                      subWiredIdx++;
                     }
-                  } else if (subWiredIdx < port.child.ports.length) {
-                    port.child.ports[subWiredIdx].role = 'device';
-                    port.child.ports[subWiredIdx].child = {
-                      id: `dev-${scMac.replace(/[:]/g, '')}`,
-                      type: 'device',
-                      name: sc.name || 'Wired Host',
-                      ip: sc.ip || '',
-                      mac: sc.mac || '',
-                      status: 'online',
-                      uplinkPort: port.child.ports[subWiredIdx].id
-                    };
-                    subWiredIdx++;
-                  }
-                });
-                for (let pi = subWiredIdx; pi < port.child.ports.length; pi++) {
-                  if (!port.child.ports[pi].child || !port.child.ports[pi].child.isCustom) {
-                    port.child.ports[pi].role = 'empty';
-                    port.child.ports[pi].child = null;
+                  });
+                  for (let pi = subWiredIdx; pi < port.child.ports.length; pi++) {
+                    if (!port.child.ports[pi].child || !port.child.ports[pi].child.isCustom) {
+                      port.child.ports[pi].role = 'empty';
+                      port.child.ports[pi].child = null;
+                    }
                   }
                 }
               }
@@ -7601,26 +8401,30 @@ function drawStorageIconSmall(x, y, color, parent) {
               }
             }
           } else if ((port.role === 'device' || port.role === 'node') && (!port.child || !port.child.isCustom)) {
-            // No client on this port anymore, reset to empty
             port.role = 'empty';
             port.child = null;
           }
         });
       }
 
-      // 2. Sync Direct Wireless Clients on Host Gateway
+      // 2. Sync Direct Wireless Clients on Host Gateway (excluding clients owned by synced APs)
       if (!Array.isArray(tree.wireless_clients)) tree.wireless_clients = [];
 
-      // Gather strictly active connected Wi-Fi clients
       const activeWifi = [];
       clients.forEach(c => {
+        const macLow = String(c.mac || '').toLowerCase();
+        if (macLow && (remoteApStationMacs.has(macLow) || remoteApWiredMacs.has(macLow) || apByKey.has(macLow))) return;
+        if (c.ip && apByKey.has(String(c.ip))) return;
         const isWifi = c.port === 'WiFi' || (c.conn_type && c.conn_type.includes('WiFi')) || c.is_wifi || (!c.port?.startsWith('LAN ') && c.port !== 'LOCAL (Router)');
         if (isWifi && c.connected === true) {
           activeWifi.push(c);
         }
       });
       wifiClients.forEach(wc => {
-        if (!activeWifi.some(c => c.mac && c.mac.toLowerCase() === (wc.mac || '').toLowerCase())) {
+        if (wc.ap_id && wc.ap_id !== 'root') return;
+        const wcMac = String(wc.mac || '').toLowerCase();
+        if (wcMac && remoteApStationMacs.has(wcMac)) return;
+        if (!activeWifi.some(c => c.mac && c.mac.toLowerCase() === wcMac)) {
           activeWifi.push(wc);
         }
       });
@@ -7687,15 +8491,17 @@ function drawStorageIconSmall(x, y, color, parent) {
     function normalizeTopologyTree(rawData, defaultLanIp, defaultMac) {
       if (!rawData) return createDefaultTopologyTree(defaultLanIp, defaultMac);
 
+      const stripLayoutJsonClone = (obj) => JSON.parse(JSON.stringify(obj, (k, v) => k === '_layout' ? undefined : v));
+
       if (rawData.tree && rawData.tree.id === 'root') {
-        const tree = JSON.parse(JSON.stringify(rawData.tree));
+        const tree = stripLayoutJsonClone(rawData.tree);
         if (tree.ip) tree.ip = String(tree.ip).split(/[\s,]+/)[0].replace(/\/\d+$/, '');
         validateAndFixNodeTree(tree);
         return tree;
       }
 
       if (rawData.id === 'root' && Array.isArray(rawData.ports)) {
-        const tree = JSON.parse(JSON.stringify(rawData));
+        const tree = stripLayoutJsonClone(rawData);
         if (tree.ip) tree.ip = String(tree.ip).split(/[\s,]+/)[0].replace(/\/\d+$/, '');
         validateAndFixNodeTree(tree);
         return tree;
@@ -7828,6 +8634,11 @@ function drawStorageIconSmall(x, y, color, parent) {
 
         if (!Array.isArray(node.ports)) node.ports = [];
 
+        const hasVirtualMeshPorts = node.ports.some(p => p && p.link_type === 'wifi_backhaul');
+        if (hasVirtualMeshPorts && node.ports.length > node.numPorts) {
+          node.numPorts = Math.min(48, node.ports.length);
+        }
+
         while (node.ports.length < node.numPorts) {
           const idx = node.ports.length + 1;
           node.ports.push({
@@ -7924,8 +8735,8 @@ function drawStorageIconSmall(x, y, color, parent) {
 
       function checkIp(ip, ownerDesc) {
         if (!ip) return;
-        const clean = ip.trim();
-        if (!clean) return;
+        const clean = String(ip).trim();
+        if (!clean || clean === '--' || clean === '0.0.0.0') return;
         if (seenIps.has(clean)) {
           errorMsg = `Duplicate IP address ${clean} used by "${ownerDesc}" and "${seenIps.get(clean)}"`;
           return false;
@@ -8664,9 +9475,10 @@ function drawStorageIconSmall(x, y, color, parent) {
       const isRoot = (depth === 1);
       const numPorts = Array.isArray(node.ports) ? node.ports.length : (node.numPorts || 4);
       const isRouter = node.type === 'router';
+      const isMeshNode = node.type === 'mesh_node' || node.mode === 'mesh_node';
       const isAp = node.type === 'ap';
       const isSwitch = node.type === 'switch';
-      const hasWifi = (isRouter || isAp);
+      const hasWifi = (isRouter || isAp || isMeshNode);
       const wClients = node.wireless_clients || [];
 
       const isLight = document.documentElement.getAttribute("data-theme") === "light";
@@ -8715,6 +9527,7 @@ function drawStorageIconSmall(x, y, color, parent) {
               </div>
               <div>
                 <select class="mh-input" onchange="onNodeFieldChange('${escapeHtml(node.id)}', 'type', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
+                  <option value="mesh_node" ${node.type === 'mesh_node' ? 'selected' : ''}>Mesh Node</option>
                   <option value="ap" ${node.type === 'ap' ? 'selected' : ''}>Access Point (AP)</option>
                   <option value="router" ${node.type === 'router' ? 'selected' : ''}>Router</option>
                   <option value="switch" ${node.type === 'switch' ? 'selected' : ''}>Ethernet Switch</option>
@@ -8835,6 +9648,7 @@ function drawStorageIconSmall(x, y, color, parent) {
           </div>
 
           ${(node.ports || []).map((port, pIdx) => {
+            const isUplink = port.role === 'uplink' || port.uplink === true;
             const isConnected = port.role !== 'empty';
             const isDevice = port.role === 'device';
             const isNode = port.role === 'node';
@@ -8850,7 +9664,10 @@ function drawStorageIconSmall(x, y, color, parent) {
             }
 
             let infoText = `${node.name || (isRoot ? 'Host Gateway' : 'Router')} &bull; ${portLabel}: Disconnected / Empty`;
-            if (isDevice) {
+            if (isUplink) {
+              const spdTxt = port.speed_mbps ? `${port.speed_mbps >= 1000 ? (port.speed_mbps / 1000) + ' Gbps' : port.speed_mbps + ' Mbps'}` : 'Active';
+              infoText = `${node.name || 'Node'} &bull; Uplink Backhaul to Upstream (${spdTxt})`;
+            } else if (isDevice) {
               infoText = `${node.name || 'Router'} &bull; Connected Client: ${devName || 'Device'} (${devIp || '--'})`;
             } else if (isNode) {
               infoText = `${node.name || 'Router'} &bull; Downstream Node: ${child.name || 'Subordinate Node'} (${child.ip || '--'}) &bull; Managed below as Layer ${depth + 1}`;
@@ -8879,6 +9696,7 @@ function drawStorageIconSmall(x, y, color, parent) {
 
                 <div style="display:flex; flex-direction:column; gap:8px; width:100%;">
                   <select class="mh-input" onchange="onPortRoleChange('${escapeHtml(port.id)}', this.value)" style="width:100%; box-sizing:border-box; font-size:12px;">
+                    ${isUplink ? `<option value="uplink" selected>Uplink Backhaul (Upstream Parent)</option>` : ''}
                     <option value="empty" ${port.role === 'empty' ? 'selected' : ''}>Empty (Disconnected)</option>
                     <option value="device" ${port.role === 'device' ? 'selected' : ''}>Direct End-Device</option>
                     <option value="node" ${port.role === 'node' ? 'selected' : ''}>Subordinate Router / AP / Switch</option>
@@ -9072,15 +9890,22 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const clean = {
         id: String(node.id || ''),
         type: String(node.type || 'router'),
+        mode: node.mode ? String(node.mode) : undefined,
+        discovery_mode: node.discovery_mode ? String(node.discovery_mode) : undefined,
         name: String(node.name || ''),
+        model: node.model ? String(node.model) : undefined,
         ip: String(node.ip || ''),
         mac: String(node.mac || ''),
+        status: node.status ? String(node.status) : undefined,
         uplinkPort: node.uplinkPort || null,
         numPorts: Number(node.numPorts) || (Array.isArray(node.ports) ? node.ports.length : 4),
         wan_mode: node.wan_mode || 'standard',
         wan_speed: node.wan_speed || '1000',
         manual: !!node.manual
       };
+      if (node.backhaul) clean.backhaul = node.backhaul;
+      if (node.roaming) clean.roaming = node.roaming;
+      if (node.wifi) clean.wifi = node.wifi;
       if (node.usb_config) {
         clean.usb_config = {
           mode: node.usb_config.mode || 'hub',
@@ -9105,6 +9930,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           label: String(p.label || ''),
           role: String(p.role || 'empty'),
           locked: !!p.locked,
+          uplink: !!p.uplink || p.role === 'uplink',
+          link_up: p.link_up,
+          speed_mbps: p.speed_mbps,
+          link_type: p.link_type,
           child: p.child ? (p.child.type === 'device' ? {
             id: String(p.child.id || ''),
             type: 'device',
@@ -9112,6 +9941,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             ip: String(p.child.ip || ''),
             mac: String(p.child.mac || ''),
             status: String(p.child.status || 'online'),
+            speed_mbps: p.child.speed_mbps,
             manual: !!p.child.manual,
             uplinkPort: String(p.id || '')
           } : sanitizeTopologyNode(p.child)) : null
@@ -9142,9 +9972,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
 
       const cleanTree = sanitizeTopologyNode(window._topoTree);
+      const discMode = getTopologyDiscoveryMode(cleanTree);
+      cleanTree.discovery_mode = discMode;
       const payload = {
         status: "ok",
         version: 2,
+        discovery_mode: discMode,
         tree: cleanTree,
         ports: synthesizeLegacyPorts(cleanTree)
       };
@@ -9158,7 +9991,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const result = await res.json();
         if (result && result.status === 'ok') {
           window._topologyLayers = payload;
-          window._topologyLayersSavedLocally = true;
+          window._topoLocalSaveUntil = Date.now() + 3000;
           if (typeof buildUsbBwSvg === 'function') buildUsbBwSvg();
           if (!silent) showSaveSuccessNotification('Topology configuration saved & verified successfully!');
         } else if (!silent) {
@@ -9181,6 +10014,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         tree.discovery_mode = 'live';
         localStorage.setItem('maxnet_topology_discovery_mode', 'live');
         localStorage.removeItem('maxnet_topo_auto_mode');
+        window._topoLocalSaveUntil = 0;
         window._topoTree = tree;
         window._topologyLayers = result;
         renderTopologyLayersUI(tree);
@@ -9224,6 +10058,21 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (typeof showToast === 'function') showToast('Choose an automatic topology type before refreshing discovery.', 'info');
         return;
       }
+      try {
+        const res = await apiFetch('/cgi-bin/topology_layers?action=auto_scan', { method: 'POST' });
+        if (res && res.ok) {
+          const fresh = await res.json();
+          if (fresh && fresh.tree) {
+            window._topologyLayers = fresh;
+            window._topoTree = normalizeTopologyTree(fresh);
+            if (window._lastDataCache) syncRealClientsToTopology(window._topoTree, window._lastDataCache);
+            renderTopologyLayersUI(window._topoTree);
+            if (typeof buildUsbBwSvg === 'function') buildUsbBwSvg();
+            showSaveSuccessNotification('Router topology tree rebuilt from live mesh & switch FDB telemetry!');
+            return;
+          }
+        }
+      } catch (e) {}
       syncRealClientsToTopology(window._topoTree, window._lastDataCache);
       renderTopologyLayersUI(window._topoTree);
       if (typeof buildUsbBwSvg === 'function') buildUsbBwSvg();
@@ -9420,8 +10269,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     async function submitManualBlock() {
-      const ip = document.getElementById('manualBlockIp').value.trim();
-      const mac = document.getElementById('manualBlockMac').value.trim();
+      const ipEl = document.getElementById('manualBlockIp');
+      const macEl = document.getElementById('manualBlockMac');
+      const ip = (ipEl?.value || '').trim();
+      const mac = (macEl?.value || '').trim();
       if (!ip && !mac) {
         showToast('Please enter an IP or MAC address to block.', 'warning');
         return;
@@ -9431,8 +10282,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         return;
       }
       await blockDevice(ip, mac, 'Firewall Blocked Device');
-      document.getElementById('manualBlockIp').value = '';
-      document.getElementById('manualBlockMac').value = '';
+      if (ipEl) ipEl.value = '';
+      if (macEl) macEl.value = '';
     }
 
     // ==================== USB DEVICES & HARDWARE TELEMETRY ====================
@@ -9842,6 +10693,19 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (unauthBanner) unauthBanner.style.display = isUnauth ? 'block' : 'none';
           if (authControls) authControls.style.display = isUnauth ? 'none' : 'flex';
 
+          const vSub = document.getElementById('dispDevVirtualIpSub');
+          const usb = data.usb || {};
+          const virtIp = usb.virtual_ip || data.virtual_ip || '--';
+          const slotNum = usb.slot || data.slot || usb.port || '1';
+          const adbConn = usb.adb_connect || (virtIp !== '--' ? `${virtIp}:5555` : '--');
+          const linkIface = usb.interface || data.net_interface || '';
+          const linkMode = linkIface ? `1:1 Tether (${linkIface}) + ADB Proxy` : 'ADB USB All-Port Tunnel';
+          window._currentAdbVirtualIp = virtIp;
+          window._currentAdbConnect = (adbConn !== '--') ? `adb connect ${adbConn}` : '';
+          if (vSub) {
+            vSub.innerHTML = `<strong style="color:#38bdf8;">${escapeHtml(virtIp)}</strong> (Slot #${escapeHtml(String(slotNum))}) &bull; <code>adb connect ${escapeHtml(adbConn)}</code> &bull; ${escapeHtml(linkMode)}`;
+          }
+
           if (isUnauth) {
             const ident = data.identity || {};
             const brand = data.brand || ident.brand || '';
@@ -9881,12 +10745,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           }
 
           // Serial & USB
-          const usb = data.usb || {};
           const serial = data.serial || ident.serial || data.device_id || selectedAdbSerial;
           const speed = data.speed_mbps || usb.speed_mbps || 480;
           const std = usb.standard || (speed >= 5000 ? 'USB 3.0' : 'USB 2.0');
           const port = data.port || usb.port || '1';
-          if (sSub) sSub.textContent = `Serial: ${serial} • Port: ${port} • ${std} (${speed} Mbps)`;
+          if (sSub) sSub.textContent = `Serial: ${serial} • Slot #${slotNum} • Port: ${port} • ${std} (${speed} Mbps)`;
 
           // Radio
           const radio = data.radio || {};
@@ -9915,6 +10778,15 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (navigator.clipboard) {
         navigator.clipboard.writeText(selectedAdbSerial);
         showToast(`Copied ADB Serial "${selectedAdbSerial}" to clipboard`, 'success');
+      }
+    }
+
+    function copyAdbVirtualConnect() {
+      const cmd = window._currentAdbConnect || (window._currentAdbVirtualIp ? `adb connect ${window._currentAdbVirtualIp}:5555` : '');
+      if (!cmd) return;
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(cmd);
+        showToast(`Copied "${cmd}" to clipboard`, 'success');
       }
     }
 
@@ -10932,6 +11804,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           body: JSON.stringify(payload)
         });
         const data = await res.json();
+        if (data && data.status === 'error') {
+          setSettingSaveStatus('error', 'Validation Failed');
+          if (typeof showToast === 'function') showToast(data.message || 'Invalid network configuration', 'error');
+          throw new Error(data.message || 'Validation failed');
+        }
         setSettingSaveStatus('saved', 'Configuration Saved');
         if (data && data.reboot_required) {
           markRebootRequired(data.reboot_reason || data.message || 'Network reconfiguration requires a gateway reboot.');
@@ -10958,6 +11835,15 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (key === 'pppoe_server_users') {
         openSettingPage('acc-pppoe-users');
         return;
+      }
+      if (_opModeState && ['mesh_node', 'ap', 'bridge'].includes(_opModeState.mode)) {
+        if (key === 'lan_ip') { openSettingModal('node_static_ip'); return; }
+        if (key === 'net_mask') { openSettingModal('node_static_mask'); return; }
+        if (key === 'net_gateway') { openSettingModal('node_static_gateway'); return; }
+        if (['dhcp_pool', 'client_history_days', 'ipv6_wan_mode', 'ipv6_ula', 'dhcp_retention_days', 'add_static_lease'].includes(key)) {
+          if (typeof showToast === 'function') showToast(`Managed by Main Router in ${getRoleDisplayLabel(_opModeState.mode)} Mode`, 'info');
+          return;
+        }
       }
       currentModalKey = key;
       const overlay = document.getElementById('settingEditModalOverlay');
@@ -11092,6 +11978,142 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             </select>
           </div>
         `;
+      } else if (key === 'ap_ip_config' || key === 'node_ip_mode') {
+        titleEl.textContent = 'Management IP Mode';
+        descEl.textContent = 'Choose how this router gets its local management IP address.';
+        const st = _opModeState || {};
+        _localApIpType = st.ap_ip_mode === 'static' ? 'static' : 'dhcp';
+        bodyEl.innerHTML = `
+          <div class="opmode-radio-group" role="radiogroup" aria-label="IP Mode" style="margin-bottom:0;">
+            <button type="button" class="opmode-radio-row${_localApIpType === 'dhcp' ? ' active' : ''}" id="btnModalApIpDhcp" role="radio" aria-checked="${_localApIpType === 'dhcp'}" onclick="setModalApIpType('dhcp')" style="padding:11px 13px;">
+              <div class="opmode-radio-copy">
+                <span class="setting-label-bold">Auto IP (Main Router DHCP)</span>
+                <span class="setting-label-sub">Recommended &bull; Automatic IP assignment</span>
+              </div>
+              <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+            </button>
+            <button type="button" class="opmode-radio-row${_localApIpType === 'static' ? ' active' : ''}" id="btnModalApIpStatic" role="radio" aria-checked="${_localApIpType === 'static'}" onclick="setModalApIpType('static')" style="padding:11px 13px;">
+              <div class="opmode-radio-copy">
+                <span class="setting-label-bold">Static IP Address</span>
+                <span class="setting-label-sub">Edit IP, subnet mask, gateway &amp; DNS individually</span>
+              </div>
+              <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+            </button>
+          </div>
+        `;
+      } else if (key === 'node_static_ip') {
+        const st = _opModeState || {};
+        titleEl.textContent = 'Static IPv4 Address';
+        descEl.textContent = 'Fixed management IPv4 address for this node on the LAN.';
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">IPv4 Address</label>
+            <input type="text" id="modalInput_node_ip" class="mh-input" value="${escapeHtml(st.lan_ip || '')}" placeholder="10.0.0.2" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+          </div>
+        `;
+      } else if (key === 'node_static_mask') {
+        const st = _opModeState || {};
+        titleEl.textContent = 'Subnet Mask';
+        descEl.textContent = 'Contiguous IPv4 subnet mask matching Main Router LAN.';
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Subnet Mask</label>
+            <input type="text" id="modalInput_node_mask" class="mh-input" value="${escapeHtml(st.netmask || '255.255.255.0')}" placeholder="255.255.255.0" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_node_mask').value='255.255.255.0'; document.getElementById('modalInput_node_mask').dispatchEvent(new Event('input'))">255.255.255.0 (/24)</button>
+            <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_node_mask').value='255.255.248.0'; document.getElementById('modalInput_node_mask').dispatchEvent(new Event('input'))">255.255.248.0 (/21)</button>
+            <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_node_mask').value='255.255.0.0'; document.getElementById('modalInput_node_mask').dispatchEvent(new Event('input'))">255.255.0.0 (/16)</button>
+          </div>
+        `;
+      } else if (key === 'node_static_gateway') {
+        const st = _opModeState || {};
+        const gwDef = st.gateway || st.paired_controller?.ip || '10.0.0.1';
+        titleEl.textContent = 'Default Gateway IP';
+        descEl.textContent = 'Main Router IP address used as upstream gateway.';
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Gateway IPv4</label>
+            <input type="text" id="modalInput_node_gw" class="mh-input" value="${escapeHtml(gwDef)}" placeholder="10.0.0.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+          </div>
+        `;
+      } else if (key === 'node_static_dns') {
+        const st = _opModeState || {};
+        const gwDef = st.gateway || st.paired_controller?.ip || '10.0.0.1';
+        titleEl.textContent = 'Node DNS Servers';
+        descEl.textContent = 'Optional space-separated DNS resolvers.';
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">DNS Servers</label>
+            <input type="text" id="modalInput_node_dns" class="mh-input" value="${escapeHtml(st.dns || gwDef)}" placeholder="10.0.0.1 1.1.1.1" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_node_dns').value='${escapeHtml(gwDef)} 1.1.1.1'; document.getElementById('modalInput_node_dns').dispatchEvent(new Event('input'))">Main Router + Cloudflare</button>
+            <button type="button" class="dns-preset-pill" onclick="document.getElementById('modalInput_node_dns').value='1.1.1.1 8.8.8.8'; document.getElementById('modalInput_node_dns').dispatchEvent(new Event('input'))">1.1.1.1 8.8.8.8</button>
+          </div>
+        `;
+      } else if (key === 'repeater_password') {
+        const ww = (_opModeState && _opModeState.wwan) || {};
+        titleEl.textContent = 'Uplink Wi-Fi Password';
+        descEl.textContent = `Update Wi-Fi password for ${ww.ssid || 'upstream Wi-Fi'}.`;
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Wi-Fi Password</label>
+            <div style="display:flex; gap:6px;">
+              <input type="password" id="modalInput_rep_key" class="mh-input" placeholder="Enter new uplink password" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              <button type="button" class="mh-btn btn-ghost btn-sm" onclick="togglePasswordVisibility('modalInput_rep_key', this)" style="padding:0 10px; font-size:11px;">Show</button>
+            </div>
+          </div>
+        `;
+      } else if (key === 'bridge_ports') {
+        const br = (_opModeState && _opModeState.bridge) || {};
+        const curPorts = new Set(String(br.ports || '').split(/\s+/).filter(Boolean));
+        const hwPorts = Array.isArray(br.switch_ports) && br.switch_ports.length > 0
+          ? br.switch_ports
+          : [{ port: 'wan', up: false, speed_mbps: 0 }, { port: 'lan1', up: false, speed_mbps: 0 }, { port: 'lan2', up: false, speed_mbps: 0 }, { port: 'lan3', up: false, speed_mbps: 0 }, { port: 'lan4', up: false, speed_mbps: 0 }];
+        titleEl.textContent = 'WAN / LAN Bridge Ports';
+        descEl.textContent = 'Select physical Ethernet switch ports included in br-lan.';
+        bodyEl.innerHTML = `
+          <div class="bridge-port-grid">
+            ${hwPorts.map(p => {
+              const nm = String(p.port || '').toLowerCase();
+              const checked = curPorts.size === 0 || curPorts.has(nm) || !!p.bridged;
+              const spd = p.up ? `${p.speed_mbps || 1000}M` : 'Down';
+              return `
+                <label class="bridge-port-chip">
+                  <span>${escapeHtml(nm.toUpperCase())} <small style="color:var(--text-dim);">(${spd})</small></span>
+                  <input type="checkbox" class="modal-bridge-port-chk" value="${escapeHtml(nm)}" ${checked ? 'checked' : ''}>
+                </label>
+              `;
+            }).join('')}
+          </div>
+        `;
+      } else if (key === 'bridge_vlan_id') {
+        const br = (_opModeState && _opModeState.bridge) || {};
+        titleEl.textContent = '802.1Q VLAN ID';
+        descEl.textContent = 'Assign IEEE 802.1Q bridge VLAN ID (1 - 4094).';
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">VLAN ID (1 - 4094)</label>
+            <input type="number" id="modalInput_bridge_vlan_id" class="mh-input" min="1" max="4094" value="${escapeHtml(br.vlan_id || '1')}" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+          </div>
+        `;
+      } else if (key === 'bridge_vlan_tags') {
+        const br = (_opModeState && _opModeState.bridge) || {};
+        const ports = String(br.ports || 'lan1 lan2 lan3 lan4 wan').split(/\s+/).filter(Boolean);
+        const taggedSet = new Set(String(br.tagged_ports || '').split(/\s+/).filter(Boolean));
+        titleEl.textContent = 'Port VLAN Tagging';
+        descEl.textContent = 'Mark uplink trunk ports Tagged (:t) or access ports Untagged.';
+        bodyEl.innerHTML = `
+          <div class="bridge-port-grid">
+            ${ports.map(p => `
+              <label class="bridge-port-chip">
+                <span>${escapeHtml(p.toUpperCase())} Tagged</span>
+                <input type="checkbox" class="modal-bridge-tag-chk" value="${escapeHtml(p)}" ${taggedSet.has(p) ? 'checked' : ''}>
+              </label>
+            `).join('')}
+          </div>
+        `;
       } else if (key === 'lan_ip') {
         titleEl.textContent = 'Gateway IP Address';
         descEl.textContent = 'Primary IPv4 address for the bridge router interface (br-lan). Default is 10.0.0.1.';
@@ -11116,6 +12138,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Prefix Size (CIDR)</label>
             <select id="modalSelect_cidr" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);" onchange="onModalCidrChange(this.value)">
               <option value="24" ${curCidr === '24' ? 'selected' : ''}>/24 (255.255.255.0 &bull; 254 hosts)</option>
+              <option value="22" ${curCidr === '22' ? 'selected' : ''}>/22 (255.255.252.0 &bull; 1022 hosts)</option>
+              <option value="21" ${curCidr === '21' ? 'selected' : ''}>/21 (255.255.248.0 &bull; 2046 hosts)</option>
               <option value="16" ${curCidr === '16' ? 'selected' : ''}>/16 (255.255.0.0 &bull; 65534 hosts)</option>
               <option value="8" ${curCidr === '8' ? 'selected' : ''}>/8 (255.0.0.0 &bull; Class A)</option>
               <option value="custom" ${curCidr === 'custom' ? 'selected' : ''}>Custom</option>
@@ -11981,10 +13005,27 @@ function onRemoveWifiClient(nodeId, clientIdent) {
               <option value="40" ${cur === '40' ? 'selected' : ''}>Channel 40 (5200 MHz - UNII-1)</option>
               <option value="44" ${cur === '44' ? 'selected' : ''}>Channel 44 (5220 MHz - UNII-1)</option>
               <option value="48" ${cur === '48' ? 'selected' : ''}>Channel 48 (5240 MHz - UNII-1)</option>
+              <option value="52" ${cur === '52' ? 'selected' : ''}>Channel 52 (5260 MHz - DFS)</option>
+              <option value="56" ${cur === '56' ? 'selected' : ''}>Channel 56 (5280 MHz - DFS)</option>
+              <option value="60" ${cur === '60' ? 'selected' : ''}>Channel 60 (5300 MHz - DFS)</option>
+              <option value="64" ${cur === '64' ? 'selected' : ''}>Channel 64 (5320 MHz - DFS)</option>
+              <option value="100" ${cur === '100' ? 'selected' : ''}>Channel 100 (5500 MHz - DFS)</option>
+              <option value="104" ${cur === '104' ? 'selected' : ''}>Channel 104 (5520 MHz - DFS)</option>
+              <option value="108" ${cur === '108' ? 'selected' : ''}>Channel 108 (5540 MHz - DFS)</option>
+              <option value="112" ${cur === '112' ? 'selected' : ''}>Channel 112 (5560 MHz - DFS)</option>
+              <option value="116" ${cur === '116' ? 'selected' : ''}>Channel 116 (5580 MHz - DFS)</option>
+              <option value="120" ${cur === '120' ? 'selected' : ''}>Channel 120 (5600 MHz - DFS)</option>
+              <option value="124" ${cur === '124' ? 'selected' : ''}>Channel 124 (5620 MHz - DFS)</option>
+              <option value="128" ${cur === '128' ? 'selected' : ''}>Channel 128 (5640 MHz - DFS)</option>
+              <option value="132" ${cur === '132' ? 'selected' : ''}>Channel 132 (5660 MHz - DFS)</option>
+              <option value="136" ${cur === '136' ? 'selected' : ''}>Channel 136 (5680 MHz - DFS)</option>
+              <option value="140" ${cur === '140' ? 'selected' : ''}>Channel 140 (5700 MHz - DFS)</option>
+              <option value="144" ${cur === '144' ? 'selected' : ''}>Channel 144 (5720 MHz - DFS)</option>
               <option value="149" ${cur === '149' ? 'selected' : ''}>Channel 149 (5745 MHz - UNII-3)</option>
               <option value="153" ${cur === '153' ? 'selected' : ''}>Channel 153 (5765 MHz - UNII-3)</option>
               <option value="157" ${cur === '157' ? 'selected' : ''}>Channel 157 (5785 MHz - UNII-3)</option>
               <option value="161" ${cur === '161' ? 'selected' : ''}>Channel 161 (5805 MHz - UNII-3)</option>
+              <option value="165" ${cur === '165' ? 'selected' : ''}>Channel 165 (5825 MHz - UNII-3)</option>
             </select>
           </div>
         `;
@@ -12028,42 +13069,51 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             </div>
           </div>
         `;
+      } else if (key === 'led_profile') {
+        const curProf = _cachedHwGestures?.led_profile || 'auto';
+        titleEl.textContent = 'LED Operating Profile';
+        descEl.textContent = 'Choose how the physical RGB status LED indicates connectivity, traffic, temperature, or stealth mode.';
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">LED Profile</label>
+            <select id="modalSelect_led_profile" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              <option value="auto" ${curProf === 'auto' ? 'selected' : ''}>Auto Gateway Intelligence (Boot Red, Blue Blink, Green Online)</option>
+              <option value="traffic" ${curProf === 'traffic' ? 'selected' : ''}>Live WAN Traffic Activity (Netdev RX/TX Blink)</option>
+              <option value="thermal" ${curProf === 'thermal' ? 'selected' : ''}>Thermal Monitor (Green Normal, Red Blink >75°C)</option>
+              <option value="heartbeat" ${curProf === 'heartbeat' ? 'selected' : ''}>System Heartbeat Pulse</option>
+              <option value="stealth" ${curProf === 'stealth' ? 'selected' : ''}>Stealth Dark Mode (All Status LEDs Off)</option>
+            </select>
+          </div>
+        `;
       } else if (key === 'reset_press_10s') {
+        const curAct = _cachedHwGestures?.press_10s || 'factory_reset';
         titleEl.textContent = '10s Long Press Reset Gesture';
         descEl.textContent = 'Hardware action triggered when the physical reset button is held down for 10 seconds or longer.';
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Trigger Action</label>
             <select id="modalSelect_reset_press_10s" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-              <option value="factory_reset" selected>Factory Reset (Default - Erase overlay & restore defaults)</option>
-              <option value="reboot">Reboot Gateway (Soft Restart)</option>
-              <option value="none">Disabled (Ignore long press)</option>
+              <option value="factory_reset" ${curAct === 'factory_reset' ? 'selected' : ''}>Factory Reset (Default - Erase overlay & restore defaults)</option>
+              <option value="reboot" ${curAct === 'reboot' ? 'selected' : ''}>Reboot Gateway (Soft Restart)</option>
+              <option value="disabled" ${(curAct === 'disabled' || curAct === 'none') ? 'selected' : ''}>Disabled (Ignore long press)</option>
             </select>
           </div>
         `;
-      } else if (key === 'reset_single_click') {
-        titleEl.textContent = 'Single Click (< 2s) Gesture';
-        descEl.textContent = 'Action triggered on quick physical reset button tap released in under 2 seconds.';
+      } else if (key === 'reset_single_click' || key === 'reset_double_click' || key === 'reset_triple_click') {
+        const clickMeta = {
+          reset_single_click: ['single_click', 'Single Click (< 2s) Gesture', 'Action triggered on quick physical reset button tap.', 'disabled'],
+          reset_double_click: ['double_click', 'Double Click (2x Push) Gesture', 'Action triggered when physical reset button is pushed twice within 2 seconds.', 'toggle_ap_mode'],
+          reset_triple_click: ['triple_click', 'Triple Click (3x Push) Gesture', 'Action triggered when physical reset button is pushed 3 times within 2 seconds.', 'disabled']
+        }[key];
+        const [field, t, d, defVal] = clickMeta;
+        const curAct = _cachedHwGestures?.[field] || defVal;
+        titleEl.textContent = t;
+        descEl.textContent = d;
         bodyEl.innerHTML = `
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Trigger Action</label>
-            <select id="modalSelect_reset_single_click" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-              <option value="reboot" selected>Reboot Gateway (Default)</option>
-              <option value="wifi_toggle">Toggle Wi-Fi (Turn 2.4G & 5G ON/OFF)</option>
-              <option value="none">Disabled</option>
-            </select>
-          </div>
-        `;
-      } else if (key === 'reset_triple_click') {
-        titleEl.textContent = 'Triple Click (3x Push) Gesture';
-        descEl.textContent = 'Action triggered when physical reset button is tapped 3 times in rapid succession within 2 seconds.';
-        bodyEl.innerHTML = `
-          <div>
-            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Trigger Action</label>
-            <select id="modalSelect_reset_triple_click" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
-              <option value="wifi_toggle" selected>Toggle Wi-Fi (Default - Turn radios ON/OFF)</option>
-              <option value="reboot">Reboot Gateway</option>
-              <option value="none">Disabled</option>
+            <select id="modalSelect_${key}" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              ${buildResetGestureOptionsHtml(curAct)}
             </select>
           </div>
         `;
@@ -12081,6 +13131,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             </select>
           </div>
         `;
+      } else if (key.startsWith('rem_node_')) {
+        openRemNodeFieldModal(key, titleEl, descEl, bodyEl);
       }
 
       clearTimeout(window._settingModalCloseTimer);
@@ -12116,6 +13168,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const sel = document.getElementById('modalSelect_cidr');
       if (!sel) return;
       if (mask === '255.255.255.0') sel.value = '24';
+      else if (mask === '255.255.252.0') sel.value = '22';
+      else if (mask === '255.255.248.0') sel.value = '21';
       else if (mask === '255.255.0.0') sel.value = '16';
       else if (mask === '255.0.0.0') sel.value = '8';
       else sel.value = 'custom';
@@ -12125,8 +13179,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const inp = document.getElementById('modalInput_net_mask');
       if (!inp) return;
       if (cidr === '24') inp.value = '255.255.255.0';
+      else if (cidr === '22') inp.value = '255.255.252.0';
+      else if (cidr === '21') inp.value = '255.255.248.0';
       else if (cidr === '16') inp.value = '255.255.0.0';
       else if (cidr === '8') inp.value = '255.0.0.0';
+      onModalLiveValidate(inp, 'net_mask');
     }
 
     let _settingModalPushed = false;
@@ -12362,19 +13419,118 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       });
     }
 
+    function ipv4ToInt(ip) {
+      const p = String(ip).trim().split('.').map(n => parseInt(n, 10));
+      return (((p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]) >>> 0);
+    }
+
+    function isValidUsableIpv4(ip) {
+      if (!isValidIpv4(ip)) return false;
+      const octs = ip.trim().split('.').map(n => parseInt(n, 10));
+      if (octs[0] === 0 || octs[0] === 127 || octs[0] >= 224) return false;
+      if (octs[0] === 169 && octs[1] === 254) return false;
+      return true;
+    }
+
     function isValidSubnetMask(mask) {
       if (!isValidIpv4(mask)) return false;
-      const validMasks = [
-        '255.255.255.255', '255.255.255.254', '255.255.255.252', '255.255.255.248',
-        '255.255.255.240', '255.255.255.224', '255.255.255.192', '255.255.255.128',
-        '255.255.255.0', '255.255.254.0', '255.255.252.0', '255.255.248.0',
-        '255.255.240.0', '255.255.224.0', '255.255.192.0', '255.255.128.0',
-        '255.255.0.0', '255.254.0.0', '255.252.0.0', '255.248.0.0',
-        '255.240.0.0', '255.224.0.0', '255.192.0.0', '255.128.0.0',
-        '255.0.0.0', '254.0.0.0', '252.0.0.0', '248.0.0.0',
-        '240.0.0.0', '224.0.0.0', '192.0.0.0', '128.0.0.0', '0.0.0.0'
-      ];
-      return validMasks.includes(mask.trim());
+      const m = ipv4ToInt(mask);
+      if (m === 0) return true;
+      const inv = (~m) >>> 0;
+      return (inv & (inv + 1)) === 0;
+    }
+
+    function isValidHostNetmask(mask) {
+      if (!isValidSubnetMask(mask)) return false;
+      const m = ipv4ToInt(mask);
+      return m >= 0xff000000 && m <= 0xfffffffc;
+    }
+
+    function isValidNetmask(mask) {
+      return isValidHostNetmask(mask);
+    }
+
+    function isValidIpv6(ip) {
+      if (typeof ip !== 'string') return false;
+      const s = ip.trim().toLowerCase();
+      if (!s || s === '::' || s === '::1' || s.length > 45) return false;
+      if (/[^0-9a-f:]/.test(s) || s.includes(':::')) return false;
+      const dbl = s.split('::');
+      if (dbl.length > 2) return false;
+      if ((s.startsWith(':') && !s.startsWith('::')) || (s.endsWith(':') && !s.endsWith('::'))) return false;
+      const groups = s.split(':');
+      if (dbl.length === 1 && groups.length !== 8) return false;
+      if (dbl.length === 2 && groups.length > 8) return false;
+      let nonEmpty = 0;
+      for (const g of groups) {
+        if (g === '') continue;
+        if (!/^[0-9a-f]{1,4}$/.test(g)) return false;
+        nonEmpty++;
+      }
+      return nonEmpty > 0;
+    }
+
+    function parseAndValidateDnsList(raw, { required = false, allowIpv6 = true } = {}) {
+      const cleaned = String(raw || '').replace(/,/g, ' ').trim();
+      if (!cleaned) {
+        return required
+          ? { valid: false, normalized: '', servers: [], error: 'Enter at least one DNS server IP' }
+          : { valid: true, normalized: '', servers: [], error: '' };
+      }
+      const tokens = cleaned.split(/\s+/).filter(Boolean);
+      if (tokens.length > 4) {
+        return { valid: false, normalized: '', servers: [], error: 'Maximum 4 DNS servers supported' };
+      }
+      const dedup = [];
+      for (const tok of tokens) {
+        const isV4 = isValidUsableIpv4(tok);
+        const isV6 = allowIpv6 && isValidIpv6(tok);
+        if (!isV4 && !isV6) {
+          return {
+            valid: false,
+            normalized: '',
+            servers: [],
+            error: `Invalid DNS server IP: ${tok}`
+          };
+        }
+        const norm = isV6 ? tok.toLowerCase() : tok;
+        if (!dedup.includes(norm)) dedup.push(norm);
+      }
+      return { valid: true, normalized: dedup.join(' '), servers: dedup, error: '' };
+    }
+
+    function validateIPv4NetworkRelation(ip, mask, gw = '') {
+      if (!isValidUsableIpv4(ip)) {
+        return 'Enter a valid unicast IPv4 host address';
+      }
+      const effMask = (mask || '255.255.255.0').trim();
+      if (!isValidHostNetmask(effMask)) {
+        return 'Enter a valid contiguous subnet mask (e.g. 255.255.255.0)';
+      }
+      const ipInt = ipv4ToInt(ip);
+      const maskInt = ipv4ToInt(effMask);
+      const netInt = (ipInt & maskInt) >>> 0;
+      const bcastInt = (netInt | ((~maskInt) >>> 0)) >>> 0;
+      if (ipInt === netInt || ipInt === bcastInt) {
+        return 'IP address cannot be the subnet network or broadcast address';
+      }
+      const gwTrim = (gw || '').trim();
+      if (gwTrim) {
+        if (!isValidUsableIpv4(gwTrim)) {
+          return 'Enter a valid unicast Gateway IPv4 address';
+        }
+        const gwInt = ipv4ToInt(gwTrim);
+        if (gwInt === ipInt) {
+          return 'Gateway IP cannot be the same as the device IP';
+        }
+        if (gwInt === netInt || gwInt === bcastInt) {
+          return 'Gateway IP cannot be the subnet network or broadcast address';
+        }
+        if (((gwInt & maskInt) >>> 0) !== netInt) {
+          return 'Gateway IP must lie inside the same subnet';
+        }
+      }
+      return '';
     }
 
     function isValidMac(mac) {
@@ -12531,16 +13687,96 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (disp) disp.textContent = `${selVal} Days Retention • Click to change duration`;
         showToast(`Client history retention set to ${selVal} days`, 'success');
         scheduleNetworkAutoSave();
+      } else if (currentModalKey === 'ap_ip_config' || currentModalKey === 'node_ip_mode') {
+        const st = _opModeState || {};
+        const gwDef = st.gateway || st.paired_controller?.ip || '10.0.0.1';
+        const ipDef = st.lan_ip || gwDef.replace(/\.\d+$/, '.200');
+        const applied = await applyLocalApIpSettings(_localApIpType, {
+          lan_ip: ipDef,
+          netmask: st.netmask || '255.255.255.0',
+          gateway: gwDef,
+          dns: st.dns || gwDef
+        });
+        if (!applied) return;
+      } else if (currentModalKey === 'node_static_ip' || currentModalKey === 'node_static_mask' || currentModalKey === 'node_static_gateway' || currentModalKey === 'node_static_dns') {
+        const st = _opModeState || {};
+        const gwDef = st.gateway || st.paired_controller?.ip || '10.0.0.1';
+        const vals = {
+          lan_ip: currentModalKey === 'node_static_ip' ? (document.getElementById('modalInput_node_ip')?.value || '').trim() : (st.lan_ip || ''),
+          netmask: currentModalKey === 'node_static_mask' ? (document.getElementById('modalInput_node_mask')?.value || '').trim() : (st.netmask || '255.255.255.0'),
+          gateway: currentModalKey === 'node_static_gateway' ? (document.getElementById('modalInput_node_gw')?.value || '').trim() : gwDef,
+          dns: currentModalKey === 'node_static_dns' ? (document.getElementById('modalInput_node_dns')?.value || '').trim() : (st.dns || '')
+        };
+        const applied = await applyLocalApIpSettings('static', vals);
+        if (!applied) return;
+      } else if (currentModalKey === 'repeater_password') {
+        const keyVal = (document.getElementById('modalInput_rep_key')?.value || '').trim();
+        const ww = (_opModeState && _opModeState.wwan) || {};
+        if (!ww.ssid) { showToast('Select a Wi-Fi Uplink SSID first', 'error'); return; }
+        if ((ww.encryption || 'psk2') !== 'none' && (keyVal.length < 8 || keyVal.length > 63)) {
+          showToast('Wi-Fi password must be 8-63 characters', 'error');
+          return;
+        }
+        try {
+          const res = await apiFetch('/cgi-bin/wifi_connect', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'connect',
+              ssid: ww.ssid,
+              key: keyVal,
+              encryption: ww.encryption || 'psk2',
+              proto: ww.proto || 'dhcp',
+              bssid: ww.bssid || undefined
+            })
+          });
+          const data = await res.json();
+          if (!data || data.status !== 'ok') {
+            showToast(data?.message || 'Failed to update Wi-Fi password', 'error');
+            return;
+          }
+          showToast(data.message || 'Updating Wi-Fi Uplink password...', 'success');
+          setTimeout(loadOperationModePage, 3500);
+        } catch (e) {
+          showToast('Error: ' + e.message, 'error');
+          return;
+        }
+      } else if (currentModalKey === 'bridge_ports') {
+        const chosen = Array.from(document.querySelectorAll('.modal-bridge-port-chk:checked')).map(el => el.value).filter(Boolean);
+        if (chosen.length === 0) { showToast('Select at least one bridge port', 'error'); return; }
+        const ok = await updateBridgeVlanSetting({ ports: chosen.join(' ') });
+        if (!ok) return;
+      } else if (currentModalKey === 'bridge_vlan_id') {
+        const vid = parseInt(document.getElementById('modalInput_bridge_vlan_id')?.value || '1', 10);
+        if (isNaN(vid) || vid < 1 || vid > 4094) { showToast('VLAN ID must be between 1 and 4094', 'error'); return; }
+        const ok = await updateBridgeVlanSetting({ vlan_enabled: true, vlan_id: String(vid) });
+        if (!ok) return;
+      } else if (currentModalKey === 'bridge_vlan_tags') {
+        const br = (_opModeState && _opModeState.bridge) || {};
+        const allPorts = String(br.ports || 'lan1 lan2 lan3 lan4 wan').split(/\s+/).filter(Boolean);
+        const tagged = Array.from(document.querySelectorAll('.modal-bridge-tag-chk:checked')).map(el => el.value).filter(Boolean);
+        const untagged = allPorts.filter(p => !tagged.includes(p));
+        const ok = await updateBridgeVlanSetting({
+          vlan_enabled: true,
+          tagged_ports: tagged.join(' '),
+          untagged_ports: untagged.join(' ')
+        });
+        if (!ok) return;
       } else if (currentModalKey === 'lan_ip') {
         const val = (document.getElementById('modalInput_lan_ip').value || '').trim();
-        if (!isValidIpv4(val)) {
-          showToast('Invalid IPv4 address format (e.g. 10.0.0.1)', 'error');
+        const curMask = (document.getElementById('netMask')?.value || '255.255.255.0').trim();
+        const curGw = (document.getElementById('netGateway')?.value || '').trim();
+        const relErr = validateIPv4NetworkRelation(val, curMask, '');
+        if (relErr) {
+          showToast(relErr, 'error');
           const el = document.getElementById('modalInput_lan_ip');
           if (el) el.focus();
           return;
         }
-        if (val === '0.0.0.0' || val === '255.255.255.255') {
-          showToast('Gateway IP cannot be 0.0.0.0 or broadcast', 'error');
+        if (curGw && curGw === val) {
+          showToast('Router LAN IP cannot be the same as the upstream gateway', 'error');
+          const el = document.getElementById('modalInput_lan_ip');
+          if (el) el.focus();
           return;
         }
         document.getElementById('netLanIp').value = val;
@@ -12549,8 +13785,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         scheduleNetworkAutoSave();
       } else if (currentModalKey === 'net_mask') {
         const maskVal = (document.getElementById('modalInput_net_mask').value || '').trim();
-        if (!isValidSubnetMask(maskVal)) {
-          showToast('Invalid subnet mask (e.g. 255.255.255.0)', 'error');
+        if (!isValidHostNetmask(maskVal)) {
+          showToast('Invalid subnet mask (e.g. 255.255.255.0, /8 - /30)', 'error');
           const el = document.getElementById('modalInput_net_mask');
           if (el) el.focus();
           return;
@@ -12563,11 +13799,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         scheduleNetworkAutoSave();
       } else if (currentModalKey === 'net_gateway') {
         const val = (document.getElementById('modalInput_gateway').value || '').trim();
-        if (val && !isValidIpv4(val)) {
-          showToast('Invalid gateway IPv4 address (leave empty for direct br-lan)', 'error');
-          const el = document.getElementById('modalInput_gateway');
-          if (el) el.focus();
-          return;
+        if (val) {
+          const curIp = (document.getElementById('netLanIp')?.value || '10.0.0.1').trim();
+          const curMask = (document.getElementById('netMask')?.value || '255.255.255.0').trim();
+          const relErr = validateIPv4NetworkRelation(curIp, curMask, val);
+          if (relErr) {
+            showToast(relErr, 'error');
+            const el = document.getElementById('modalInput_gateway');
+            if (el) el.focus();
+            return;
+          }
         }
         document.getElementById('netGateway').value = val;
         const disp = document.getElementById('disp_net_gateway');
@@ -12609,20 +13850,17 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         scheduleNetworkAutoSave();
       } else if (currentModalKey === 'custom_dns') {
         const val = (document.getElementById('modalInput_dns').value || '').trim();
-        if (val) {
-          const servers = val.split(/\s+/);
-          for (const s of servers) {
-            if (!isValidIpv4(s) && !s.includes(':')) {
-              showToast(`Invalid DNS server IP: ${s}`, 'error');
-              const el = document.getElementById('modalInput_dns');
-              if (el) el.focus();
-              return;
-            }
-          }
+        const dnsRes = parseAndValidateDnsList(val, { required: false, allowIpv6: true });
+        if (!dnsRes.valid) {
+          showToast(dnsRes.error || 'Invalid DNS server IP', 'error');
+          const el = document.getElementById('modalInput_dns');
+          if (el) el.focus();
+          return;
         }
-        document.getElementById('netDns').value = val || '1.1.1.1 8.8.8.8';
+        const finalDns = dnsRes.normalized || '1.1.1.1 8.8.8.8';
+        document.getElementById('netDns').value = finalDns;
         const disp = document.getElementById('disp_custom_dns');
-        if (disp) disp.textContent = val || '1.1.1.1 8.8.8.8';
+        if (disp) disp.textContent = finalDns;
         scheduleNetworkAutoSave();
       } else if (currentModalKey === 'add_static_lease') {
         const name = (document.getElementById('modalInput_lease_name').value || 'Client').trim();
@@ -12635,9 +13873,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (el) el.focus();
           return;
         }
-        if (!isValidIpv4(ip)) {
-          showToast('Invalid IPv4 address format (e.g. 10.0.0.50)', 'error');
+        if (!validateStaticLeaseModalInputs()) {
           const el = document.getElementById('modalInput_lease_ip');
+          showToast(document.getElementById('modalInputValidationMsg')?.textContent?.replace(/^[^\s]+\s*Error:\s*/i, '') || 'Invalid static IPv4 address', 'error');
           if (el) el.focus();
           return;
         }
@@ -12650,6 +13888,11 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             body: JSON.stringify({ action: 'add_lease', name, mac, ip })
           });
           const data = await res.json();
+          if (data && data.status === 'error') {
+            setSettingSaveStatus('error', 'Validation Failed');
+            showToast(data.message || 'Invalid reservation IP', 'error');
+            return;
+          }
           setSettingSaveStatus('saved', 'Reservation Added');
           await fetchNetworkConfig();
         } catch (e) {
@@ -13032,6 +14275,24 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           showToast(`Retention policy updated (${max} alerts, ${days} days)`, 'success');
           loadNotificationsPage();
         } catch (e) {}
+      } else if (currentModalKey === 'led_profile') {
+        const val = document.getElementById('modalSelect_led_profile')?.value || 'auto';
+        try {
+          await fetch('/cgi-bin/hardware_gestures', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'set_led', led_profile: val, led_auto: val === 'auto' })
+          });
+          _cachedHwGestures = { ...(_cachedHwGestures || {}), led_profile: val };
+          const disp = document.getElementById('disp_led_profile');
+          if (disp) disp.textContent = formatLedProfileLabel(val);
+          const autoToggle = document.getElementById('hwLedAutoToggle');
+          if (autoToggle) autoToggle.checked = (val === 'auto');
+          showToast(`LED profile updated: ${val.toUpperCase()}`, 'success');
+          fetchHwGesturesConfig();
+        } catch (e) {
+          showToast('Error updating LED profile: ' + e.message, 'error');
+        }
       } else if (currentModalKey === 'reset_press_10s') {
         const val = document.getElementById('modalSelect_reset_press_10s')?.value || 'factory_reset';
         try {
@@ -13040,33 +14301,29 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'set_gestures', reset_gestures: { press_10s: val } })
           });
+          _cachedHwGestures = { ...(_cachedHwGestures || {}), press_10s: val };
           const disp = document.getElementById('disp_reset_press_10s');
           if (disp) disp.textContent = val === 'factory_reset' ? 'Factory Reset (Permanent wipe and restore defaults)' : (val === 'reboot' ? 'Reboot Gateway' : 'Disabled');
           showToast('10-second reset gesture updated', 'success');
         } catch (e) {}
-      } else if (currentModalKey === 'reset_single_click') {
-        const val = document.getElementById('modalSelect_reset_single_click')?.value || 'reboot';
+      } else if (currentModalKey === 'reset_single_click' || currentModalKey === 'reset_double_click' || currentModalKey === 'reset_triple_click') {
+        const clickMap = {
+          reset_single_click: ['single_click', 'disp_reset_single_click', 'Single-click', 'disabled'],
+          reset_double_click: ['double_click', 'disp_reset_double_click', 'Double-click', 'toggle_ap_mode'],
+          reset_triple_click: ['triple_click', 'disp_reset_triple_click', 'Triple-click', 'disabled']
+        }[currentModalKey];
+        const [field, dispId, label, defVal] = clickMap;
+        const val = document.getElementById(`modalSelect_${currentModalKey}`)?.value || defVal;
         try {
           await fetch('/cgi-bin/hardware_gestures', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'set_gestures', reset_gestures: { single_click: val } })
+            body: JSON.stringify({ action: 'set_gestures', reset_gestures: { [field]: val } })
           });
-          const disp = document.getElementById('disp_reset_single_click');
-          if (disp) disp.textContent = val === 'reboot' ? 'Reboot Gateway' : (val === 'wifi_toggle' ? 'Toggle Wi-Fi Radios (On/Off)' : 'Disabled');
-          showToast('Single-click gesture updated', 'success');
-        } catch (e) {}
-      } else if (currentModalKey === 'reset_triple_click') {
-        const val = document.getElementById('modalSelect_reset_triple_click')?.value || 'wifi_toggle';
-        try {
-          await fetch('/cgi-bin/hardware_gestures', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'set_gestures', reset_gestures: { triple_click: val } })
-          });
-          const disp = document.getElementById('disp_reset_triple_click');
-          if (disp) disp.textContent = val === 'wifi_toggle' ? 'Toggle Wi-Fi Radios (On/Off)' : (val === 'reboot' ? 'Reboot Gateway' : 'Disabled');
-          showToast('Triple-click gesture updated', 'success');
+          _cachedHwGestures = { ...(_cachedHwGestures || {}), [field]: val };
+          const disp = document.getElementById(dispId);
+          if (disp) disp.textContent = formatResetGestureLabel(val);
+          showToast(`${label} gesture updated`, 'success');
         } catch (e) {}
       } else if (currentModalKey === 'dhcp_retention_days') {
         const days = parseInt(document.getElementById('modalSelect_dhcp_retention_days')?.value || '30', 10);
@@ -13080,6 +14337,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           if (disp) disp.textContent = `${days} Days (${days === 30 ? '1 Month' : Math.round(days/30) + ' Months'}) • Compact Flash Footprint`;
           showToast(`DHCP history retention set to ${days} days`, 'success');
         } catch (e) {}
+      } else if (currentModalKey.startsWith('rem_node_')) {
+        const ok = await saveRemNodeFieldModal(currentModalKey);
+        if (!ok) return;
       }
 
       closeSettingModal();
@@ -13211,9 +14471,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         const metaParts = [];
         if (ser) metaParts.push(ser);
+        if (d.slot) metaParts.push(`Slot #${d.slot}`);
         if (net) metaParts.push(net);
         if (oper) metaParts.push(oper);
-        if (ip) metaParts.push(`IP: ${ip}`);
+        if (ip) metaParts.push(`Virtual IP: ${ip}`);
         if (batt) metaParts.push(`Batt: ${batt}`);
         const metaStr = metaParts.join(' &bull; ');
 
@@ -14081,8 +15342,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     // LEGACY ROUTER DIAGNOSTIC FUNCTION
     async function runRouterDiagnostic() {
-      const tool = document.getElementById('diagToolSelect').value;
-      const target = document.getElementById('diagTargetInput').value.trim();
+      const toolEl = document.getElementById('diagToolSelect');
+      const targetEl = document.getElementById('diagTargetInput');
+      const tool = toolEl ? toolEl.value : 'ping';
+      const target = (targetEl?.value || '').trim();
       const guiCard = document.getElementById('diagGuiResults');
       const rawToggle = document.getElementById('diagRawToggleBox');
       const rawBox = document.getElementById('diagOutputBox');
@@ -14291,15 +15554,19 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (!mask) return '24';
       const map = {
         '255.255.255.0': '24',
+        '255.255.252.0': '22',
+        '255.255.248.0': '21',
         '255.255.0.0': '16',
         '255.0.0.0': '8'
       };
-      return map[mask] || '24';
+      return map[mask] || 'custom';
     }
 
     function cidrToMask(cidr) {
       const map = {
         '24': '255.255.255.0',
+        '22': '255.255.252.0',
+        '21': '255.255.248.0',
         '16': '255.255.0.0',
         '8': '255.0.0.0'
       };
@@ -14309,8 +15576,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     function syncCidrFromMask(mask) {
       const select = document.getElementById('netCidrSelect');
       if (!select) return;
-      if (['255.255.255.0', '255.255.0.0', '255.0.0.0'].includes(mask.trim())) {
-        select.value = maskToCidr(mask.trim());
+      const trimmed = mask.trim();
+      if (['255.255.255.0', '255.255.252.0', '255.255.248.0', '255.255.0.0', '255.0.0.0'].includes(trimmed)) {
+        select.value = maskToCidr(trimmed);
       } else {
         select.value = 'custom';
       }
@@ -14633,6 +15901,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (typeof loadWanInterfaceConfig === 'function') {
           loadWanInterfaceConfig(data);
         }
+        applyApModeRestrictions(_opModeState?.mode === 'ap', _opModeState);
       } catch (e) {
         console.error("fetchNetworkConfig error", e);
       }
@@ -16965,7 +18234,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         ws.onerror = () => {
           if (_nativeTerminal) {
-            _nativeTerminal.writeln('\r\n\x1b[31m[WebSocket connection to port 7681 failed — ensure ttyd is running and HTTP/WS is reachable]\x1b[0m');
+            _nativeTerminal.writeln('\r\n\x1b[31m[WebSocket connection to port 7681 failed: ensure ttyd is running and HTTP/WS is reachable]\x1b[0m');
           }
         };
 
@@ -19057,12 +20326,21 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
         // Update subtitle labels beneath settings
         updateWifiDisplayLabels();
+        if (data.repeater_lock && data.repeater_lock.active) {
+          const lockDev = data.repeater_lock.device;
+          const lockEl = lockDev === 'radio1'
+            ? document.getElementById('disp_wifi5_channel')
+            : document.getElementById('disp_wifi24_channel');
+          if (lockEl) lockEl.textContent += ` (Synced to Repeater: ${data.repeater_lock.ssid || 'Uplink'})`;
+        }
 
         // Stations are managed on the dedicated Wi-Fi Clients settings page.
+        _wifiApSources = Array.isArray(data.ap_sources) ? data.ap_sources : [];
         renderWifiClients(getWifiClientList(data));
 
         // Also check Wi-Fi WAN state
         checkWifiWanStatus();
+        applyApModeRestrictions(_opModeState?.mode === 'ap', _opModeState);
       } catch (err) {
         console.warn('fetchWifiConfig error:', err);
       }
@@ -19148,7 +20426,8 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           return;
         }
 
-        resultsContainer.innerHTML = nets.map(n => {
+        window._wifiScanCache = nets;
+        resultsContainer.innerHTML = nets.map((n, nIdx) => {
           const sig = parseInt(n.signal_dbm) || -80;
           let sigColor = '#10b981';
           let sigQuality = 'Strong';
@@ -19156,10 +20435,9 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           else if (sig < -65) { sigColor = '#f59e0b'; sigQuality = 'Fair'; }
 
           const isEnc = n.encryption && !n.encryption.toLowerCase().includes('none') && !n.encryption.toLowerCase().includes('open');
-          const encBadge = isEnc ? (n.encryption.includes('WPA3') ? 'WPA3' : 'WPA2') : 'OPEN';
+          const encBadge = isEnc ? (n.encryption.includes('SAE') || n.encryption.includes('WPA3') ? 'WPA3' : 'WPA2') : 'OPEN';
           const encBadgeCol = isEnc ? '#38bdf8' : '#10b981';
           const safeSsid = escapeHtml(n.ssid || 'Hidden Network');
-          const safeRawSsid = (n.ssid || '').replace(/'/g, "\\'");
 
           return `
             <div style="display:flex; align-items:center; justify-content:space-between; background:rgba(255,255,255,0.025); border:1px solid var(--border-sub, rgba(255,255,255,0.07)); border-radius:8px; padding:10px 14px; gap:10px;">
@@ -19172,14 +20450,14 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                     ${safeSsid}
                   </div>
                   <div style="font-size:10px; color:var(--text-dim); display:flex; gap:8px; align-items:center;">
-                    <span>Ch ${n.channel || '1'} (${n.band || '2.4GHz'})</span>
+                    <span>Ch ${n.channel || '1'} (${n.band || '2.4GHz'}${n.htmode ? ' · ' + escapeHtml(n.htmode) : ''})</span>
                     <span style="color:${sigColor};">${sig} dBm (${sigQuality})</span>
                     <span style="font-size:9px; padding:1px 4px; border-radius:3px; background:rgba(255,255,255,0.05); color:${encBadgeCol}; border:1px solid rgba(255,255,255,0.08);">${encBadge}</span>
                   </div>
                 </div>
               </div>
               <div>
-                <button type="button" class="mh-btn btn-sm btn-outline" onclick="connectToWifiNetwork('${safeRawSsid}', '${isEnc ? 'psk2' : 'none'}')" style="font-size:11px; padding:4px 10px; border-radius:6px;">Connect</button>
+                <button type="button" class="mh-btn btn-sm btn-outline" onclick="connectToWifiNetwork(${nIdx})" style="font-size:11px; padding:4px 10px; border-radius:6px;">Connect</button>
               </div>
             </div>
           `;
@@ -19198,10 +20476,16 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       }
     }
 
-    async function connectToWifiNetwork(ssid, enc) {
+    async function connectToWifiNetwork(netOrSsid, encArg) {
+      const net = (typeof netOrSsid === 'number' && Array.isArray(window._wifiScanCache))
+        ? window._wifiScanCache[netOrSsid]
+        : (typeof netOrSsid === 'object' ? netOrSsid : { ssid: netOrSsid, encryption: encArg || 'psk2' });
+      const ssid = net?.ssid || '';
+      const enc = net?.encryption || 'psk2';
       if (!ssid) return;
+      const isOpen = enc.toLowerCase().includes('none') || enc.toLowerCase().includes('open');
       let key = "";
-      if (enc !== 'none') {
+      if (!isOpen) {
         key = await customPrompt(`Enter password for Wi-Fi network "${ssid}":`, '', 'Wi-Fi Password');
         if (key === null) return;
         if (key.length < 8) {
@@ -19219,7 +20503,12 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             action: 'connect',
             ssid: ssid,
             key: key,
-            encryption: enc
+            encryption: enc,
+            device: net.device || 'auto',
+            band: net.band || '',
+            channel: net.channel || '',
+            bssid: net.bssid || '',
+            htmode: net.htmode || ''
           })
         });
         const data = await res.json();
@@ -19318,9 +20607,22 @@ function onRemoveWifiClient(nodeId, clientIdent) {
             if (isConn || data.client_wan.status === 'connecting') {
               activeCard.style.display = 'block';
               if (ssidEl) ssidEl.textContent = data.client_wan.ssid || '--';
-              if (infoEl) infoEl.textContent = `IP: ${data.client_wan.ip || 'Awaiting IP'} • Proto: ${(data.client_wan.proto || 'dhcp').toUpperCase()} • Radio: ${data.client_wan.device || 'Auto'}`;
+              const metaParts = [
+                `IP: ${data.client_wan.ip || 'Awaiting IP'}`,
+                `Proto: ${(data.client_wan.proto || 'dhcp').toUpperCase()}`,
+                `Radio: ${data.client_wan.device || 'Auto'}${data.client_wan.channel ? ' Ch ' + data.client_wan.channel : ''}`,
+                data.client_wan.htmode ? data.client_wan.htmode : null,
+                data.client_wan.bitrate ? data.client_wan.bitrate : null
+              ].filter(Boolean);
+              if (infoEl) infoEl.textContent = metaParts.join(' • ');
             } else {
               activeCard.style.display = 'none';
+            }
+          }
+          if (data.subnet_shifted && data.new_lan_ip && window._lastRepeaterShiftNotified !== data.new_lan_ip) {
+            window._lastRepeaterShiftNotified = data.new_lan_ip;
+            if (typeof showToast === 'function') {
+              showToast(`Upstream matches 10.0.0.x. Repeater LAN shifted to http://${data.new_lan_ip} to prevent routing collision.`, 'info');
             }
           }
         }
@@ -19372,6 +20674,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
           const band = net.band || (net.freq > 4000 ? '5GHz' : '2.4GHz');
           const bandBadge = band === '5GHz' ? 'card-badge cyan' : 'card-badge emerald';
           const safeSsid = escapeHtml(net.ssid || 'Hidden Network');
+          const htLabel = net.htmode ? ` &bull; ${escapeHtml(net.htmode)}` : '';
 
           return `
             <div class="setting-row-item" style="padding:10px 14px; border-bottom:1px solid var(--border-sub); display:flex; align-items:center; justify-content:space-between;">
@@ -19381,7 +20684,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
                   <span class="setting-label-bold" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${safeSsid}</span>
                 </div>
                 <span class="setting-label-sub" style="margin-top:2px; font-size:11px;">
-                  Ch ${net.channel || '--'} &bull; <span style="color:${sigColor}; font-weight:600;">${sig} dBm</span> &bull; ${escapeHtml(net.encryption || 'Open')}
+                  Ch ${net.channel || '--'}${htLabel} &bull; <span style="color:${sigColor}; font-weight:600;">${sig} dBm</span> &bull; ${escapeHtml(net.encryption || 'Open')}
                 </span>
               </div>
               <div class="setting-control-col" style="flex-shrink:0;">
@@ -19409,30 +20712,40 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (!overlay) return;
 
       const titleEl = document.getElementById('repModalSsidTitle');
+      const subEl = document.getElementById('repModalSubtitle');
+      const ssidGroup = document.getElementById('repSsidInputGroup');
       const targetSsid = document.getElementById('repTargetSsid');
       const hiddenBssid = document.getElementById('repHiddenBssid');
       const hiddenBand = document.getElementById('repHiddenBand');
       const hiddenChan = document.getElementById('repHiddenChannel');
+      const hiddenHt = document.getElementById('repHiddenHtmode');
       const hiddenEnc = document.getElementById('repHiddenEnc');
       const targetKey = document.getElementById('repTargetKey');
       const keyGroup = document.getElementById('repKeyGroup');
       const radioSel = document.getElementById('repTargetRadio');
       const hiddenNetwork = document.getElementById('repHiddenNetwork');
-      const customBssid = document.getElementById('repCustomBssid');
-      const manualEncryptionGroup = document.getElementById('repManualEncryptionGroup');
+      const hiddenTopControls = document.getElementById('repHiddenTopControls');
       const manualEncryption = document.getElementById('repManualEncryption');
       const encryption = net.encryption || (isHiddenNetwork ? 'WPA2/WPA3 PSK' : '');
 
-      if (titleEl) titleEl.textContent = `Connect to ${net.ssid || (isHiddenNetwork ? 'Hidden Wi-Fi' : 'Wi-Fi Uplink')}`;
-      if (targetSsid) { targetSsid.value = net.ssid || ''; targetSsid.readOnly = !isHiddenNetwork; targetSsid.placeholder = isHiddenNetwork ? 'Enter the exact hidden SSID' : 'Network Name'; }
+      if (titleEl) titleEl.textContent = isHiddenNetwork ? 'Connect to Hidden Wi-Fi' : `Connect to ${net.ssid || 'Wi-Fi Uplink'}`;
+      if (subEl) subEl.textContent = isHiddenNetwork
+        ? 'Enter hidden SSID, security type, and password'
+        : `${net.band || 'Wi-Fi'}${net.channel ? ' · Ch ' + net.channel : ''} · Enter Wi-Fi password`;
+      if (ssidGroup) ssidGroup.style.display = isHiddenNetwork ? 'block' : 'none';
+      if (targetSsid) {
+        targetSsid.value = net.ssid || '';
+        targetSsid.readOnly = !isHiddenNetwork;
+        targetSsid.placeholder = isHiddenNetwork ? 'Enter exact hidden SSID' : 'Network Name';
+      }
       if (hiddenBssid) hiddenBssid.value = net.bssid || '';
       if (hiddenBand) hiddenBand.value = net.band || '';
       if (hiddenChan) hiddenChan.value = net.channel || '';
+      if (hiddenHt) hiddenHt.value = net.htmode || '';
       if (hiddenEnc) hiddenEnc.value = encryption;
       if (hiddenNetwork) hiddenNetwork.value = isHiddenNetwork ? '1' : '0';
-      if (customBssid) customBssid.value = '';
       if (targetKey) targetKey.value = '';
-      if (manualEncryptionGroup) manualEncryptionGroup.style.display = isHiddenNetwork ? 'block' : 'none';
+      if (hiddenTopControls) hiddenTopControls.style.display = isHiddenNetwork ? 'grid' : 'none';
       if (manualEncryption) manualEncryption.value = 'sae-mixed';
 
       const isEnc = encryption && !encryption.toLowerCase().includes('none') && !encryption.toLowerCase().includes('open');
@@ -19443,16 +20756,15 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         else if (net.band === '2.4GHz') radioSel.value = 'radio0';
         else radioSel.value = 'auto';
       }
-      const manualRadioGroup = document.getElementById('repTargetRadio')?.closest('.mh-form-group');
-      if (manualRadioGroup) manualRadioGroup.style.display = isHiddenNetwork ? 'block' : 'none';
-      const advancedPanel = document.getElementById('repAdvancedPanel');
-      const advancedButton = document.getElementById('btnToggleRepAdv');
-      if (advancedPanel) advancedPanel.style.display = 'none';
-      if (advancedButton) advancedButton.textContent = 'SHOW ADVANCED UPLINK PARAMETERS';
 
-      setRepeaterProto('dhcp');
+      _repeaterProto = (_opModeState && _opModeState.wwan && _opModeState.wwan.proto) || 'dhcp';
       overlay.style.display = 'flex';
       requestAnimationFrame(() => overlay.classList.add('active'));
+      if (isHiddenNetwork && targetSsid) {
+        setTimeout(() => targetSsid.focus(), 60);
+      } else if (isEnc && targetKey) {
+        setTimeout(() => targetKey.focus(), 60);
+      }
     }
 
     function closeRepeaterConnectModal() {
@@ -19464,20 +20776,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     function setRepeaterProto(proto) {
-      _repeaterProto = proto;
-      const btnDhcp = document.getElementById('btnRepProtoDhcp');
-      const btnStatic = document.getElementById('btnRepProtoStatic');
-      const panelStatic = document.getElementById('repStaticFieldsPanel');
-
-      if (proto === 'static') {
-        if (btnStatic) btnStatic.className = 'tri-btn active';
-        if (btnDhcp) btnDhcp.className = 'tri-btn';
-        if (panelStatic) panelStatic.style.display = 'flex';
-      } else {
-        if (btnDhcp) btnDhcp.className = 'tri-btn active';
-        if (btnStatic) btnStatic.className = 'tri-btn';
-        if (panelStatic) panelStatic.style.display = 'none';
-      }
+      _repeaterProto = proto === 'static' ? 'static' : 'dhcp';
     }
 
     function openRepeaterHiddenNetworkModal() {
@@ -19492,14 +20791,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       if (keyGroup) keyGroup.style.display = encryption === 'none' ? 'none' : 'block';
     }
 
-    function toggleRepeaterAdvanced() {
-      const p = document.getElementById('repAdvancedPanel');
-      const b = document.getElementById('btnToggleRepAdv');
-      if (!p) return;
-      const isOpen = p.style.display === 'flex';
-      p.style.display = isOpen ? 'none' : 'flex';
-      if (b) b.textContent = isOpen ? 'SHOW ADVANCED UPLINK PARAMETERS' : 'HIDE ADVANCED PARAMETERS';
-    }
+    function toggleRepeaterAdvanced() {}
 
     async function submitRepeaterConnect() {
       const ssid = (document.getElementById('repTargetSsid')?.value || '').trim();
@@ -19507,75 +20799,40 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       const bssid = (document.getElementById('repHiddenBssid')?.value || '').trim();
       const band = (document.getElementById('repHiddenBand')?.value || '').trim();
       const channel = (document.getElementById('repHiddenChannel')?.value || '').trim();
+      const htmode = (document.getElementById('repHiddenHtmode')?.value || '').trim();
       const enc = (document.getElementById('repHiddenEnc')?.value || '').trim();
       const radio = document.getElementById('repTargetRadio')?.value || 'auto';
-      const mac = (document.getElementById('repCustomMac')?.value || '').trim();
-      const customBssid = (document.getElementById('repCustomBssid')?.value || '').trim();
       const hiddenNetwork = document.getElementById('repHiddenNetwork')?.value === '1';
       const manualEncryption = document.getElementById('repManualEncryption')?.value || 'psk2';
-      const mtu = (document.getElementById('repCustomMtu')?.value || '').trim();
-      const metric = (document.getElementById('repCustomMetric')?.value || '20').trim();
+      const finalEnc = hiddenNetwork ? manualEncryption : enc;
+      const isEnc = finalEnc && !finalEnc.toLowerCase().includes('none') && !finalEnc.toLowerCase().includes('open');
 
       if (!ssid || ssid.length > 32) {
         showToast('Enter a Wi-Fi name between 1 and 32 characters', 'error');
         return;
       }
-      if (mac && !isValidMac(mac)) {
-        showToast('Enter a valid custom radio MAC address', 'error');
+      if (isEnc && key.length > 0 && (key.length < 8 || key.length > 63)) {
+        showToast('Wi-Fi password must be 8-63 characters', 'error');
         return;
       }
-      if (customBssid && !isValidMac(customBssid)) {
-        showToast('Enter a valid access point BSSID', 'error');
-        return;
-      }
-      if (mtu && (!/^\d+$/.test(mtu) || Number(mtu) < 576 || Number(mtu) > 1500)) {
-        showToast('MTU must be between 576 and 1500', 'error');
-        return;
-      }
-      if (!/^\d+$/.test(metric) || Number(metric) < 1 || Number(metric) > 255) {
-        showToast('Route metric must be between 1 and 255', 'error');
+      if (isEnc && key.length === 0) {
+        showToast('Enter Wi-Fi password to connect', 'error');
         return;
       }
 
       const payload = {
         action: 'connect',
-        ssid: ssid,
-        key: key,
-        encryption: hiddenNetwork ? manualEncryption : enc,
+        ssid,
+        key,
+        encryption: finalEnc,
         hidden: hiddenNetwork,
-        proto: _repeaterProto,
+        proto: _repeaterProto || 'dhcp',
         device: radio,
-        band: band,
-        channel: channel,
-        bssid: customBssid || bssid || undefined,
-        macaddr: mac || undefined,
-        mtu: mtu || undefined,
-        metric: metric || '20'
+        band,
+        channel,
+        htmode,
+        bssid: bssid || undefined
       };
-
-      if (_repeaterProto === 'static') {
-        const ip = (document.getElementById('repStaticIp')?.value || '').trim();
-        const mask = (document.getElementById('repStaticNetmask')?.value || '255.255.255.0').trim();
-        const gw = (document.getElementById('repStaticGateway')?.value || '').trim();
-        const dns = (document.getElementById('repStaticDns')?.value || '').trim();
-
-        if (!ip || !gw) {
-          showToast('IP Address and Gateway are required for Static mode', 'error');
-          return;
-        }
-        if (!isValidIpv4(ip) || !isValidIpv4(gw) || !isValidSubnetMask(mask)) {
-          showToast('Enter valid static IP, gateway, and subnet mask values', 'error');
-          return;
-        }
-        if (dns && !dns.split(/\s+/).every(isValidIpv4)) {
-          showToast('Enter valid DNS IPv4 addresses separated by spaces', 'error');
-          return;
-        }
-        payload.ipaddr = ip;
-        payload.netmask = mask;
-        payload.gateway = gw;
-        payload.dns = dns;
-      }
 
       showToast(`Connecting to ${ssid}...`, 'info');
       closeRepeaterConnectModal();
@@ -19590,6 +20847,7 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         if (data && data.status === 'ok') {
           showToast(data.message || 'Connecting to uplink...', 'success');
           setTimeout(fetchRepeaterStatus, 3500);
+          setTimeout(refreshOperationModeBadge, 4500);
         } else {
           showToast(data?.message || 'Connection failed', 'error');
         }
@@ -19616,35 +20874,83 @@ function onRemoveWifiClient(nodeId, clientIdent) {
     }
 
     // ==================== HARDWARE LED & RESET GESTURES CONTROLLER ====================
+    let _cachedHwGestures = {
+      led_profile: 'auto',
+      press_10s: 'factory_reset',
+      single_click: 'disabled',
+      double_click: 'toggle_ap_mode',
+      triple_click: 'disabled'
+    };
+
+    function formatLedProfileLabel(profile) {
+      if (profile === 'stealth') return 'Stealth Dark Mode • All status LEDs disabled';
+      if (profile === 'traffic') return 'Live WAN Traffic • Netdev RX/TX activity pulse';
+      if (profile === 'thermal') return 'Thermal Monitor • Red warning above 75°C';
+      if (profile === 'heartbeat') return 'System Heartbeat • Periodic green load pulse';
+      return 'Auto Gateway Intelligence • Dynamic network & boot state';
+    }
+
+    const RESET_GESTURE_OPTIONS = [
+      ['toggle_ap_mode', 'Switch Main Router <-> AP Mode (Default)'],
+      ['wifi_toggle', 'Toggle Wi-Fi Radios (2.4G & 5G ON/OFF)'],
+      ['led_stealth', 'Toggle LED Stealth Mode (Lights ON/OFF)'],
+      ['reboot', 'Reboot Router'],
+      ['disabled', 'Disabled']
+    ];
+
+    function formatResetGestureLabel(act) {
+      if (act === 'toggle_ap_mode') return 'Switch Main Router <-> AP Mode (Default)';
+      if (act === 'wifi_toggle') return 'Toggle Wi-Fi Radios (On/Off)';
+      if (act === 'led_stealth') return 'Toggle LED Stealth Mode (Lights On/Off)';
+      if (act === 'reboot') return 'Reboot Router';
+      return 'Disabled';
+    }
+
+    function buildResetGestureOptionsHtml(selectedAct) {
+      const norm = (!selectedAct || selectedAct === 'none') ? 'disabled' : selectedAct;
+      return RESET_GESTURE_OPTIONS.map(([val, label]) =>
+        `<option value="${val}" ${norm === val ? 'selected' : ''}>${escapeHtml(label)}</option>`
+      ).join('');
+    }
+
     async function fetchHwGesturesConfig() {
       try {
         const res = await fetch('/cgi-bin/hardware_gestures?action=get');
         const data = await res.json();
         if (!data || data.status !== 'ok') return;
 
+        const g = data.reset_gestures || {};
+        _cachedHwGestures = {
+          led_profile: data.led_profile || 'auto',
+          press_10s: g.press_10s || 'factory_reset',
+          single_click: g.single_click || 'disabled',
+          double_click: g.double_click || 'toggle_ap_mode',
+          triple_click: g.triple_click || 'disabled'
+        };
+
         const autoToggle = document.getElementById('hwLedAutoToggle');
         if (autoToggle) autoToggle.checked = (data.led_auto !== false);
 
+        const dispProf = document.getElementById('disp_led_profile');
+        if (dispProf) dispProf.textContent = formatLedProfileLabel(_cachedHwGestures.led_profile);
+
         const badge = document.getElementById('ledStatusBadge');
-        if (badge) badge.textContent = (data.led_auto !== false) ? 'AUTOMATIC' : 'MANUAL';
+        if (badge) badge.textContent = (_cachedHwGestures.led_profile !== 'auto') ? _cachedHwGestures.led_profile.toUpperCase() : ((data.led_auto !== false) ? 'AUTOMATIC' : 'MANUAL');
 
         const p10 = document.getElementById('disp_reset_press_10s');
         if (p10) {
-          const act = data.reset_gestures?.press_10s || 'factory_reset';
+          const act = _cachedHwGestures.press_10s;
           p10.textContent = act === 'factory_reset' ? 'Factory Reset (Permanent wipe and restore defaults)' : (act === 'reboot' ? 'Reboot Gateway' : 'Disabled');
         }
 
         const s1 = document.getElementById('disp_reset_single_click');
-        if (s1) {
-          const act = data.reset_gestures?.single_click || 'reboot';
-          s1.textContent = act === 'reboot' ? 'Reboot Gateway' : (act === 'wifi_toggle' ? 'Toggle Wi-Fi Radios (On/Off)' : 'Disabled');
-        }
+        if (s1) s1.textContent = formatResetGestureLabel(_cachedHwGestures.single_click);
+
+        const d2 = document.getElementById('disp_reset_double_click');
+        if (d2) d2.textContent = formatResetGestureLabel(_cachedHwGestures.double_click);
 
         const t3 = document.getElementById('disp_reset_triple_click');
-        if (t3) {
-          const act = data.reset_gestures?.triple_click || 'wifi_toggle';
-          t3.textContent = act === 'wifi_toggle' ? 'Toggle Wi-Fi Radios (On/Off)' : (act === 'reboot' ? 'Reboot Gateway' : 'Disabled');
-        }
+        if (t3) t3.textContent = formatResetGestureLabel(_cachedHwGestures.triple_click);
 
         const dhcpRet = document.getElementById('disp_dhcp_retention_days');
         const days = data.dhcp_history?.retention_days || 30;
@@ -19762,6 +21068,10 @@ function onRemoveWifiClient(nodeId, clientIdent) {
       return lists.find(list => list.length > 0) || lists[0] || [];
     }
 
+    let _wifiAllClients = [];
+    let _wifiApSources = [];
+    let _wifiActiveApFilter = 'all';
+
     async function fetchWifiClients() {
       const container = document.getElementById('wifiClientsContainer');
       if (container) container.innerHTML = '<div style="text-align:center; color:var(--text-dim); padding:24px; font-size:12px;">Loading Wi-Fi stations...</div>';
@@ -19769,21 +21079,28 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const res = await apiFetch('/cgi-bin/wifi?action=get');
         const data = await res.json();
         if (!res.ok || (data.status && data.status !== 'ok')) throw new Error(data.message || 'Unable to load Wi-Fi stations');
-        renderWifiClients(getWifiClientList(data));
+        _wifiApSources = Array.isArray(data.ap_sources) ? data.ap_sources : [];
+        _wifiAllClients = getWifiClientList(data);
+        renderWifiClients(_wifiAllClients);
       } catch (error) {
         if (container) container.innerHTML = `<div style="text-align:center; color:#ef4444; padding:20px; font-size:12px;">${escapeHtml(error.message || 'Unable to load Wi-Fi stations.')}</div>`;
       }
     }
 
-    async function wifiClientAction(action, mac, blocked) {
+    function setWifiApFilter(apId) {
+      _wifiActiveApFilter = apId || 'all';
+      renderWifiClients(_wifiAllClients);
+    }
+
+    async function wifiClientAction(action, mac, blocked, apId, name) {
       const cleanMac = String(mac || '').trim().toUpperCase();
       if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(cleanMac)) {
         if (typeof showToast === 'function') showToast('Invalid Wi-Fi station MAC address', 'error');
         return;
       }
       const payload = action === 'client_block'
-        ? { action, mac: cleanMac, blocked: !!blocked }
-        : { action: 'client_kick', mac: cleanMac };
+        ? { action, mac: cleanMac, blocked: !!blocked, ap_id: apId || '', name: name || 'Wi-Fi station' }
+        : { action: 'client_kick', mac: cleanMac, ap_id: apId || '' };
       try {
         const res = await apiFetch('/cgi-bin/wifi', {
           method: 'POST',
@@ -19801,12 +21118,42 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
     function renderWifiClients(clients) {
       const container = document.getElementById('wifiClientsContainer');
+      const filterBar = document.getElementById('wifiApFilterBar');
       if (!container) return;
-      const stations = Array.isArray(clients) ? clients : [];
+      const allStations = Array.isArray(clients) ? clients : [];
+      if (Array.isArray(clients)) _wifiAllClients = allStations;
+
+      if (filterBar) {
+        if (_wifiApSources.length > 1) {
+          const validFilter = _wifiActiveApFilter === 'all' || _wifiApSources.some(src => String(src.ap_id || 'root').toLowerCase() === String(_wifiActiveApFilter).toLowerCase());
+          if (!validFilter) _wifiActiveApFilter = 'all';
+          filterBar.style.display = 'flex';
+          const countFor = (id) => id === 'all'
+            ? allStations.length
+            : allStations.filter(s => String(s.ap_id || 'root').toLowerCase() === String(id).toLowerCase()).length;
+          filterBar.innerHTML = [
+            `<button type="button" class="wifi-ap-filter-btn ${_wifiActiveApFilter === 'all' ? 'active' : ''}" onclick="setWifiApFilter('all')">All (${allStations.length})</button>`,
+            ..._wifiApSources.map(src => {
+              const id = String(src.ap_id || 'root');
+              const active = String(_wifiActiveApFilter).toLowerCase() === id.toLowerCase();
+              const lbl = src.ap_role === 'Main Router' ? `Main Router (${countFor(id)})` : `Mesh: ${escapeHtml(src.ap_name || src.ap_ip || 'Mesh Node')} (${countFor(id)})`;
+              return `<button type="button" class="wifi-ap-filter-btn ${active ? 'active' : ''}" onclick="setWifiApFilter('${escapeHtml(id)}')">${lbl}</button>`;
+            })
+          ].join('');
+        } else {
+          filterBar.style.display = 'none';
+          _wifiActiveApFilter = 'all';
+        }
+      }
+
+      const stations = _wifiActiveApFilter === 'all'
+        ? allStations
+        : allStations.filter(s => String(s.ap_id || 'root').toLowerCase() === String(_wifiActiveApFilter).toLowerCase());
+
       const countEl = document.getElementById('wifiClientCount');
       if (countEl) countEl.textContent = `${stations.length} CLIENT${stations.length === 1 ? '' : 'S'}`;
       if (stations.length === 0) {
-        container.innerHTML = '<div style="text-align:center; color:var(--text-dim); padding:24px; font-size:12px;">No Wi-Fi stations are currently reported.</div>';
+        container.innerHTML = '<div style="text-align:center; color:var(--text-dim); padding:24px; font-size:12px;">No Wi-Fi clients connected right now.</div>';
         return;
       }
 
@@ -19821,19 +21168,30 @@ function onRemoveWifiClient(nodeId, clientIdent) {
         const signal = station.signal ?? station.signal_dbm ?? station.rssi;
         const signalLabel = signal === undefined || signal === null || signal === '' ? 'Signal unavailable' : `${escapeHtml(signal)} dBm`;
         const txRate = station.tx_mbps ?? station.tx_rate ?? station.txrate;
+        const apId = String(station.ap_id || 'root');
+        const isRemoteAp = apId !== 'root';
+        const apBadgeText = isRemoteAp
+          ? `Mesh: ${station.ap_name || 'Mesh Node'}${station.ap_ip ? ` (${station.ap_ip})` : ''}`
+          : (station.ap_role === 'Mesh Node' || station.ap_role === 'AP Mode' ? 'This Node' : 'Main Router');
         const safeMac = escapeHtml(mac || 'Unknown MAC');
         const actionMac = validMac ? `'${mac}'` : "''";
+        const safeApId = `'${escapeHtml(apId)}'`;
+        const safeNameArg = `'${escapeHtml(String(name).replace(/'/g, ''))}'`;
         return `
           <div class="setting-row-item" style="display:flex; align-items:center; gap:12px; padding:11px 14px;">
             <div style="display:flex; align-items:center; justify-content:center; width:18px; min-width:18px;"><span style="display:inline-block; width:9px; height:9px; border-radius:50%; background:${isBlocked ? '#ef4444' : '#10b981'}; box-shadow:0 0 7px ${isBlocked ? 'rgba(239,68,68,.4)' : 'rgba(16,185,129,.4)'};"></span></div>
-            <div class="setting-label-col" style="flex:1; min-width:0; display:flex; flex-direction:column; gap:2px;">
-              <div class="setting-label-bold" style="font-size:13px;">${escapeHtml(name)} ${isBlocked ? '<span class="card-badge ruby" style="font-size:9px;">BLOCKED</span>' : ''}</div>
+            <div class="setting-label-col" style="flex:1; min-width:0; display:flex; flex-direction:column; gap:3px;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span class="setting-label-bold" style="font-size:13px;">${escapeHtml(name)}</span>
+                <span class="wifi-ap-badge ${isRemoteAp ? 'ap-remote' : ''}">${escapeHtml(apBadgeText)}</span>
+                ${isBlocked ? '<span class="card-badge ruby opmode-badge-keep" style="font-size:9px;">BLOCKED</span>' : ''}
+              </div>
               <div style="font-size:12px; font-family:var(--font-mono); color:var(--text-muted);">${safeMac}${ip ? ` · ${escapeHtml(ip)}` : ''}</div>
-              <div style="font-size:10.5px; color:var(--text-dim);">${escapeHtml(band)} · ${signalLabel}${txRate !== undefined && txRate !== null && txRate !== '' ? ` · ${escapeHtml(txRate)} Mbps` : ''}</div>
+              <div style="font-size:11px; color:var(--text-dim);">${escapeHtml(band)} · ${signalLabel}${txRate !== undefined && txRate !== null && txRate !== '' ? ` · ${escapeHtml(txRate)} Mbps` : ''}</div>
             </div>
             <div style="display:flex; align-items:center; justify-content:flex-end; gap:6px; flex-wrap:wrap;">
-              ${validMac ? `${isConnected ? `<button type="button" class="mh-btn btn-ghost" onclick="wifiClientAction('client_kick', ${actionMac})" style="padding:5px 8px; font-size:10px;">KICK</button>` : ''}
-              <button type="button" class="mh-btn ${isBlocked ? 'btn-primary' : 'btn-ghost'}" onclick="wifiClientAction('client_block', ${actionMac}, ${!isBlocked})" style="padding:5px 8px; font-size:10px; color:${isBlocked ? '' : '#ef4444'};">${isBlocked ? 'UNBLOCK' : 'BLOCK'}</button>` : '<span style="font-size:10px;color:var(--text-dim);">MAC unavailable</span>'}
+              ${validMac ? `${isConnected ? `<button type="button" class="mh-btn btn-ghost" onclick="wifiClientAction('client_kick', ${actionMac}, false, ${safeApId})" style="padding:5px 8px; font-size:10px;">KICK</button>` : ''}
+              <button type="button" class="mh-btn ${isBlocked ? 'btn-primary' : 'btn-ghost'}" onclick="wifiClientAction('client_block', ${actionMac}, ${!isBlocked}, ${safeApId}, ${safeNameArg})" style="padding:5px 8px; font-size:10px; color:${isBlocked ? '' : '#ef4444'};">${isBlocked ? 'UNBLOCK' : 'BLOCK'}</button>` : '<span style="font-size:10px;color:var(--text-dim);">MAC unavailable</span>'}
             </div>
           </div>
         `;
@@ -20682,6 +22040,1470 @@ function onRemoveWifiClient(nodeId, clientIdent) {
 
 
 
+    // ==================== ROUTER ROLES (6 MODES) & MESH NETWORK CONTROLLER ====================
+    let _opModeState = null;
+    let _apDevicesCache = [];
+    let _opModeApIpType = 'dhcp';
+    let _localApIpType = 'dhcp';
+
+    function setRadioRowState(id, isActive) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.classList.toggle('active', !!isActive);
+      el.setAttribute('aria-checked', isActive ? 'true' : 'false');
+    }
+
+    function setApDisabledElement(elId, disabled, subId, lockedMsg, lockToggleState = null) {
+      const row = document.getElementById(elId);
+      if (!row) return;
+      row.classList.toggle('setting-ap-disabled', !!disabled);
+      row.querySelectorAll('input, select, button').forEach(ctrl => {
+        ctrl.disabled = !!disabled;
+      });
+      if (disabled && lockToggleState !== null) {
+        const chk = row.querySelector('input[type="checkbox"]');
+        if (chk) chk.checked = !!lockToggleState;
+      }
+      if (subId) {
+        const sub = document.getElementById(subId);
+        if (sub) {
+          if (disabled) {
+            if (sub.dataset.defaultText === undefined) sub.dataset.defaultText = sub.textContent;
+            if (lockedMsg) sub.textContent = lockedMsg;
+          } else if (sub.dataset.defaultText !== undefined) {
+            sub.textContent = sub.dataset.defaultText;
+            delete sub.dataset.defaultText;
+          }
+        }
+      }
+    }
+
+    function formatBackhaulLabel(bh) {
+      if (!bh || !bh.type || bh.type === 'none') return 'Auto';
+      if (bh.type === 'ethernet') {
+        const mbps = bh.speed_mbps || bh.link_mbps;
+        const spd = mbps ? ` · ${mbps} Mbps` : '';
+        return `Ethernet${bh.interface ? ' (' + bh.interface + ')' : ''}${spd}`;
+      }
+      if (bh.type === 'wifi') {
+        const sig = bh.signal_dbm ? ` · ${bh.signal_dbm} dBm` : '';
+        return `Wi-Fi${bh.band ? ' (' + bh.band + ')' : ''}${sig}`;
+      }
+      return String(bh.type);
+    }
+
+    function applyRoleRestrictions(role, opData) {
+      const r = role === true ? 'ap' : (role === false ? 'router' : (role || 'router'));
+      const isL2Only = r === 'mesh_node' || r === 'ap' || r === 'bridge';
+      const isRepeater = r === 'repeater';
+      const isWisp = r === 'wisp';
+      const roleTitle = getRoleDisplayLabel(r);
+
+      const cardLocks = {
+        'card-interfaces': isL2Only ? `Disabled in ${roleTitle} Mode · Physical ports bridged to Main Router` : null,
+        'card-usb-wan': isL2Only ? `Disabled in ${roleTitle} Mode · USB WAN requires Router/WISP Mode` : null,
+        'card-pppoe': (isL2Only || isRepeater || isWisp) ? `Disabled in ${roleTitle} Mode · PPPoE requires Main Router Mode` : null,
+        'card-repeater': isL2Only ? `Disabled in ${roleTitle} Mode · Switch to Repeater or WISP Mode` : null,
+        'card-lan-clients': (isL2Only || isRepeater) ? `Disabled in ${roleTitle} Mode · Main Router assigns DHCP leases` : null,
+        'card-gaming': isL2Only ? `Disabled in ${roleTitle} Mode · QoS runs on Main Router` : null
+      };
+      Object.entries(cardLocks).forEach(([cardId, lockedDesc]) => {
+        const card = document.getElementById(cardId);
+        if (!card) return;
+        card.classList.toggle('setting-ap-disabled', !!lockedDesc);
+        const desc = card.querySelector('.snc-desc');
+        if (desc) {
+          if (lockedDesc) {
+            if (desc.dataset.defaultDesc === undefined) desc.dataset.defaultDesc = desc.textContent;
+            desc.textContent = lockedDesc;
+          } else if (desc.dataset.defaultDesc !== undefined) {
+            desc.textContent = desc.dataset.defaultDesc;
+            delete desc.dataset.defaultDesc;
+          }
+        }
+      });
+
+      const d = opData || _opModeState || {};
+      const ipDisplay = d.lan_ip || '--';
+      const gwDisplay = d.gateway || d.paired_controller?.ip || '10.0.0.1';
+      setApDisabledElement('rowNetLanIp', isL2Only, 'disp_lan_ip', `Managed in Operation Mode · ${ipDisplay}`);
+      setApDisabledElement('rowNetMask', isL2Only, 'disp_net_mask', `Managed in Operation Mode · ${d.netmask || '255.255.255.0'}`);
+      setApDisabledElement('rowNetGateway', isL2Only, 'disp_net_gateway', `Managed in Operation Mode · Gateway: ${gwDisplay}`);
+      setApDisabledElement('rowNetDhcpToggle', isL2Only || isRepeater, 'disp_net_dhcp_sub', `Disabled in ${roleTitle} Mode · Upstream router assigns IP addresses`, false);
+      setApDisabledElement('rowDhcpPool', isL2Only || isRepeater, 'disp_dhcp_pool', `Disabled in ${roleTitle} Mode · Handled by upstream router`);
+      setApDisabledElement('rowNetWanAsLan', isL2Only, 'disp_net_wan_as_lan_sub', `Locked ON in ${roleTitle} Mode · WAN port bridged to LAN`, true);
+      setApDisabledElement('rowNetUsbWanLink', isL2Only);
+      setApDisabledElement('rowNetClientHistory', isL2Only || isRepeater, 'disp_client_history_days', `Disabled in ${roleTitle} Mode`);
+      setApDisabledElement('rowNetStaticLeases', isL2Only || isRepeater, 'disp_static_leases_count', `Disabled in ${roleTitle} Mode`);
+      setApDisabledElement('rowNetDhcpLedger', isL2Only || isRepeater, 'disp_net_dhcp_history_sub', `Disabled in ${roleTitle} Mode`);
+      setApDisabledElement('rowNetDhcpRetention', isL2Only || isRepeater, 'disp_dhcp_retention_days', `Disabled in ${roleTitle} Mode`);
+      setApDisabledElement('rowNetDns', isL2Only && d.ap_ip_mode !== 'static', 'disp_custom_dns', 'Provided automatically by Main Router DHCP');
+      setApDisabledElement('rowIpv6Master', isL2Only, 'disp_ipv6_master_sub', `Disabled in ${roleTitle} Mode`, false);
+      setApDisabledElement('rowIpv6Addrs', isL2Only);
+      setApDisabledElement('rowIpv6WanMode', isL2Only, 'disp_ipv6_wan_mode', `Disabled in ${roleTitle} Mode`);
+      setApDisabledElement('rowIpv6Ra', isL2Only);
+      setApDisabledElement('rowIpv6Dhcp6', isL2Only);
+      setApDisabledElement('rowIpv6Ula', isL2Only);
+      setApDisabledElement('rowIpv6Privacy', isL2Only);
+      setApDisabledElement('rowNetMssClamp', isL2Only);
+      setApDisabledElement('rowNetDnsRebind', isL2Only);
+      setApDisabledElement('rowSecSynFlood', isL2Only);
+      setApDisabledElement('rowSecWanPing', isL2Only);
+
+      const isSyncedMeshNode = !!(r === 'mesh_node' && d.paired_controller?.id && d.auto_sync_wifi !== false);
+      const wifiNotice = document.getElementById('wifiApAutoSyncNotice');
+      const wifiNoticeText = document.getElementById('wifiApAutoSyncNoticeText');
+      const wifiWrap = document.getElementById('wifiControlsWrap');
+      if (wifiNotice) wifiNotice.style.display = isSyncedMeshNode ? 'flex' : 'none';
+      if (wifiNoticeText && isSyncedMeshNode) {
+        const pc = d.paired_controller || {};
+        wifiNoticeText.textContent = `SSID & Roaming synced with Main Router (${pc.name || 'MAXNET'} · ${pc.ip || '10.0.0.1'}). Edit Wi-Fi from Main Router Mesh Network.`;
+      }
+      if (wifiWrap) {
+        wifiWrap.classList.toggle('setting-ap-disabled', isSyncedMeshNode);
+        wifiWrap.querySelectorAll('input, select, button').forEach(el => {
+          el.disabled = isSyncedMeshNode;
+        });
+      }
+    }
+
+    function applyApModeRestrictions(isAp, opData) {
+      applyRoleRestrictions(typeof isAp === 'string' ? isAp : (isAp ? 'ap' : 'router'), opData);
+    }
+
+    function buildRoleNavRow(label, sub, valueBadge, onclickExpr) {
+      return `
+        <div class="setting-row-item setting-clickable-row" onclick="${onclickExpr}">
+          <div class="setting-label-col">
+            <span class="setting-label-bold">${escapeHtml(label)}</span>
+            <span class="setting-label-sub">${escapeHtml(sub)}</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-shrink:0;">
+            ${valueBadge ? `<span style="font-size:11.5px; color:var(--text-dim); font-family:var(--font-mono);">${escapeHtml(valueBadge)}</span>` : ''}
+            <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function buildRoleStaticIpRows(d) {
+      const ipMode = d.ap_ip_mode === 'static' ? 'static' : 'dhcp';
+      const gwDef = d.gateway || d.paired_controller?.ip || '10.0.0.1';
+      let html = buildRoleNavRow(
+        'LAN IP Mode',
+        ipMode === 'static' ? `Static IP · ${d.lan_ip || '--'}` : `Auto DHCP · Current IP: ${d.lan_ip || '--'}`,
+        ipMode === 'static' ? 'Static' : 'DHCP',
+        "openSettingModal('node_ip_mode')"
+      );
+      if (ipMode === 'static') {
+        html += buildRoleNavRow('Static IP Address', d.lan_ip || 'Tap to set fixed LAN IP', '', "openSettingModal('node_static_ip')");
+        html += buildRoleNavRow('Subnet Mask', d.netmask || '255.255.255.0', '', "openSettingModal('node_static_mask')");
+        html += buildRoleNavRow('Gateway IP', gwDef, '', "openSettingModal('node_static_gateway')");
+        html += buildRoleNavRow('DNS Servers', d.dns || 'Automatic', '', "openSettingModal('node_static_dns')");
+      }
+      return html;
+    }
+
+    function renderRoleConfigPanel(data) {
+      const panel = document.getElementById('opModeRolePanel');
+      if (!panel || !data) return;
+      const role = data.mode || 'router';
+      const pc = data.paired_controller || {};
+      const ww = data.wwan || {};
+      const br = data.bridge || {};
+      const meshNodes = (Array.isArray(_apDevicesCache) ? _apDevicesCache : []).filter(d =>
+        ['mesh_node', 'ap', 'bridge', 'repeater'].includes(d.mode) || d.paired_to_self
+      );
+      const onlineMesh = meshNodes.filter(d => d.online);
+
+      let rows = '<div class="setting-section-divider"></div>';
+      if (role === 'router') {
+        panel.innerHTML = '';
+        return;
+      } else if (role === 'mesh_node') {
+        rows += `<div class="setting-section-header">Mesh Node Settings</div>`;
+        rows += `
+          <div class="setting-row-item setting-clickable-row" onclick="triggerMeshJoinNow()">
+            <div class="setting-label-col">
+              <span class="setting-label-bold">Pairing</span>
+              <span class="setting-label-sub">${pc.id ? `Paired to ${escapeHtml(pc.name || 'Main Router')} (${escapeHtml(pc.ip || '--')}) · Tap to re-request join` : 'Sending join request to Main Router · Tap to retry now'}</span>
+            </div>
+            <span class="opmode-status-pill ${pc.id ? '' : 'amber'}">${pc.id ? 'Paired' : 'Join Now'}</span>
+          </div>
+          <div class="setting-row-item">
+            <div class="setting-label-col">
+              <span class="setting-label-bold">SSID Sync</span>
+              <span class="setting-label-sub">Auto-sync Wi-Fi name &amp; password from Main Router</span>
+            </div>
+            <div class="toggle-wrap-cell">
+              <label class="toggle-switch"><input type="checkbox" id="roleAutoSyncChk" ${data.auto_sync_wifi !== false ? 'checked' : ''} onchange="toggleMainAutoSyncWifi(this.checked)"><span class="toggle-slider"></span></label>
+            </div>
+          </div>
+          <div class="setting-row-item">
+            <div class="setting-label-col">
+              <span class="setting-label-bold">Roaming</span>
+              <span class="setting-label-sub">802.11r/k/v Fast Roaming (Mobility Domain ${escapeHtml(data.mobility_domain || 'auto')})</span>
+            </div>
+            <div class="toggle-wrap-cell">
+              <label class="toggle-switch"><input type="checkbox" id="roleRoamingChk" ${data.roaming_enabled !== false ? 'checked' : ''} onchange="toggleRoleRoaming(this.checked)"><span class="toggle-slider"></span></label>
+            </div>
+          </div>
+          <div class="setting-row-item">
+            <div class="setting-label-col">
+              <span class="setting-label-bold">Backhaul</span>
+              <span class="setting-label-sub">${escapeHtml(formatBackhaulLabel(data.backhaul))}</span>
+            </div>
+          </div>
+          <div class="setting-row-item">
+            <div class="setting-label-col">
+              <span class="setting-label-bold">Node Status</span>
+              <span class="setting-label-sub">${escapeHtml(data.hostname || 'Maxnet-Node')} &bull; ${escapeHtml(data.model || 'Router')} &bull; ${escapeHtml(data.lan_ip || '--')}</span>
+            </div>
+            <span class="opmode-status-dot ${pc.id ? 'online' : ''}"></span>
+          </div>
+        `;
+        rows += buildRoleStaticIpRows(data);
+      } else if (role === 'ap') {
+        rows += `<div class="setting-section-header">Access Point Settings</div>`;
+        rows += buildRoleStaticIpRows(data);
+        rows += `
+          <div class="setting-row-item">
+            <div class="setting-label-col">
+              <span class="setting-label-bold">DHCP</span>
+              <span class="setting-label-sub">DHCP Client Mode · Local DHCP Server disabled</span>
+            </div>
+            <span style="font-size:11.5px; color:var(--text-dim); font-family:var(--font-mono);">Server Off</span>
+          </div>
+        `;
+        rows += buildRoleNavRow('Wi-Fi', 'Standalone local SSID & security settings', '', "openSettingPage('acc-wifi')");
+        rows += `
+          <div class="setting-row-item">
+            <div class="setting-label-col">
+              <span class="setting-label-bold">Ethernet Backhaul</span>
+              <span class="setting-label-sub">${escapeHtml(formatBackhaulLabel(data.backhaul))} · All ports bridged</span>
+            </div>
+          </div>
+        `;
+      } else if (role === 'repeater') {
+        rows += `<div class="setting-section-header">Wi-Fi Repeater Settings</div>`;
+        rows += buildRoleNavRow('Wi-Fi Uplink', ww.active ? `Connected via ${ww.iface || 'STA'} (${data.relayd_available ? 'relayd L2 Bridge' : 'Proxy Bridge'})` : 'Scan & pick an upstream Wi-Fi network', ww.active ? 'Up' : 'Setup', "openSettingPage('acc-repeater')");
+        rows += buildRoleNavRow('SSID', ww.ssid || 'No uplink SSID selected', '', "openSettingPage('acc-repeater')");
+        rows += buildRoleNavRow('Password', ww.ssid ? 'Update uplink Wi-Fi passphrase' : 'Set Wi-Fi SSID first', '', ww.ssid ? "openSettingModal('repeater_password')" : "openSettingPage('acc-repeater')");
+        rows += `
+          <div class="setting-row-item">
+            <div class="setting-label-col">
+              <span class="setting-label-bold">Signal</span>
+              <span class="setting-label-sub">${ww.active ? `${ww.signal_dbm ?? '--'} dBm &bull; ${escapeHtml(ww.band || 'Wi-Fi')} Ch ${escapeHtml(ww.channel || '--')} &bull; ${ww.tx_mbps || '--'} Mbps` : 'Waiting for uplink connection'}</span>
+            </div>
+          </div>
+        `;
+        rows += buildRoleStaticIpRows(data);
+      } else if (role === 'bridge') {
+        rows += `<div class="setting-section-header">Bridge &amp; VLAN Settings</div>`;
+        rows += `
+          <div class="setting-row-item">
+            <div class="setting-label-col">
+              <span class="setting-label-bold">Bridge Interface</span>
+              <span class="setting-label-sub">br-lan Transparent Layer-2 Switch · Spanning Tree (STP)</span>
+            </div>
+            <div class="toggle-wrap-cell">
+              <label class="toggle-switch"><input type="checkbox" ${br.stp ? 'checked' : ''} onchange="toggleBridgeStp(this.checked)"><span class="toggle-slider"></span></label>
+            </div>
+          </div>
+        `;
+        rows += buildRoleNavRow('WAN / LAN', `Active ports: ${br.ports || 'wan lan1 lan2 lan3 lan4'}`, '', "openSettingModal('bridge_ports')");
+        rows += `
+          <div class="setting-row-item">
+            <div class="setting-label-col">
+              <span class="setting-label-bold">VLAN (802.1Q)</span>
+              <span class="setting-label-sub">${br.vlan_enabled ? `Bridge VLAN filtering active (VID ${br.vlan_id || '1'})` : 'Enable IEEE 802.1Q switch VLAN filtering'}</span>
+            </div>
+            <div class="toggle-wrap-cell">
+              <label class="toggle-switch"><input type="checkbox" ${br.vlan_enabled ? 'checked' : ''} onchange="toggleBridgeVlanFiltering(this.checked)"><span class="toggle-slider"></span></label>
+            </div>
+          </div>
+        `;
+        if (br.vlan_enabled) {
+          rows += buildRoleNavRow('VLAN ID', `Primary 802.1Q VLAN ${br.vlan_id || '1'}`, `${br.vlan_id || '1'}`, "openSettingModal('bridge_vlan_id')");
+          rows += buildRoleNavRow('Port Tagging', `Tagged: ${br.tagged_ports || 'None'} · Untagged: ${br.untagged_ports || br.ports || 'All'}`, '', "openSettingModal('bridge_vlan_tags')");
+        }
+        rows += buildRoleStaticIpRows(data);
+      } else if (role === 'wisp') {
+        rows += `<div class="setting-section-header">WISP Router Settings</div>`;
+        rows += buildRoleNavRow('Wi-Fi WAN', ww.ssid ? `${ww.ssid} · ${ww.active ? `${ww.signal_dbm ?? '--'} dBm (${ww.ip || 'Connecting'})` : 'Connecting...'}` : 'Scan & connect to Wireless ISP hotspot', ww.active ? 'Online' : 'Setup', "openSettingPage('acc-repeater')");
+        rows += buildRoleNavRow('NAT', data.nat_enabled !== false ? 'WWAN zone Masquerade & Firewall active' : 'NAT disabled', 'Active', "openSettingPage('acc-security')");
+        rows += buildRoleNavRow('DHCP', data.dhcp_server !== false ? `Serving local LAN leases on ${data.lan_ip || '10.0.0.1'}` : 'DHCP Server Off', data.dhcp_server !== false ? 'Active' : 'Off', "openSettingPage('acc-lan-clients')");
+        rows += buildRoleNavRow('Local LAN / Wi-Fi', 'Manage private local subnet & Wi-Fi radios', '', "openSettingPage('acc-network')");
+      }
+
+      panel.innerHTML = rows;
+    }
+
+    async function refreshOperationModeBadge() {
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode?action=get');
+        const data = await res.json();
+        if (!data || data.status !== 'ok') return;
+        _opModeState = data;
+        if (Array.isArray(data.devices)) {
+          _apDevicesCache = data.devices;
+        }
+        const role = data.mode || 'router';
+        const cardDesc = document.getElementById('descCardOpMode');
+        const apCardDesc = document.getElementById('descCardAccessPoints');
+        const meshNodes = _apDevicesCache.filter(d =>
+          ['mesh_node', 'ap', 'bridge', 'repeater'].includes(d.mode) || d.paired_to_self
+        );
+        const onlineNodes = meshNodes.filter(d => d.online);
+
+        if (cardDesc) {
+          const pc = data.paired_controller || {};
+          if (role === 'mesh_node') {
+            cardDesc.textContent = pc.ip
+              ? `Active: Mesh Node · ${pc.ip}`
+              : `Active: Mesh Node · ${data.lan_ip || '--'}`;
+          } else if (role === 'ap') {
+            cardDesc.textContent = `Active: Access Point · ${data.lan_ip || '--'}`;
+          } else if (role === 'repeater') {
+            cardDesc.textContent = `Active: Wi-Fi Repeater · ${data.repeater_ssid || 'Select SSID'}`;
+          } else if (role === 'bridge') {
+            cardDesc.textContent = `Active: Bridge (${data.bridge?.vlan_enabled ? 'VLAN ' + (data.bridge?.vlan_id || '1') : 'L2 Switch'})`;
+          } else if (role === 'wisp') {
+            cardDesc.textContent = `Active: WISP Router · ${data.repeater_ssid || 'Wi-Fi WAN'}`;
+          } else {
+            cardDesc.textContent = 'Active: Main Router';
+          }
+        }
+        if (apCardDesc) {
+          if (role === 'mesh_node') {
+            const pc = data.paired_controller || {};
+            apCardDesc.textContent = pc.ip ? `Main Router: ${pc.ip}` : '0 Online';
+          } else {
+            apCardDesc.textContent = `${onlineNodes.length} Online`;
+          }
+        }
+        applyRoleRestrictions(role, data);
+      } catch (e) {}
+    }
+
+    function applyOperationModeUI(data) {
+      if (!data) return;
+      _opModeState = data;
+      if (Array.isArray(data.devices)) {
+        _apDevicesCache = data.devices;
+      }
+      const role = data.mode || 'router';
+      setRadioRowState('opModeBtnRouter', role === 'router');
+      setRadioRowState('opModeBtnMeshNode', role === 'mesh_node');
+      setRadioRowState('opModeBtnAp', role === 'ap');
+      setRadioRowState('opModeBtnRepeater', role === 'repeater');
+      setRadioRowState('opModeBtnBridge', role === 'bridge');
+      setRadioRowState('opModeBtnWisp', role === 'wisp');
+
+      renderRoleConfigPanel(data);
+      if (role !== 'mesh_node') {
+        renderOpModeApLists(_apDevicesCache);
+      }
+      applyRoleRestrictions(role, data);
+    }
+
+    async function selectRouterRole(targetRole) {
+      const role = targetRole || 'router';
+      const curRole = _opModeState?.mode || 'router';
+      if (curRole === role) {
+        showToast(`Router is already in ${getRoleDisplayLabel(role)} Mode`, 'info');
+        return;
+      }
+      const rolePrompts = {
+        router: 'Enable full routing, WAN, DHCP server, NAT firewall, DNS, and QoS.',
+        mesh_node: 'Switch to Mesh Node mode, request pairing from Main Router, and sync SSID & 802.11r/k/v roaming.',
+        ap: 'Bridge ports with upstream router and run standalone Wi-Fi AP radios without DHCP server.',
+        repeater: 'Connect to an upstream Wi-Fi network as a wireless repeater.',
+        bridge: 'Turn this router into a transparent Layer-2 WAN/LAN switch bridge with optional 802.1Q VLAN.',
+        wisp: 'Use Wi-Fi as WAN uplink with full NAT firewall and local DHCP for your LAN & Wi-Fi.'
+      };
+      const ok = await customConfirm(
+        rolePrompts[role] || `Switch router role to ${getRoleDisplayLabel(role)}?`,
+        `Switch to ${getRoleDisplayLabel(role)}`,
+        'Switch Role',
+        false
+      );
+      if (!ok) return;
+
+      showToast(`Switching to ${getRoleDisplayLabel(role)} Mode...`, 'info');
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'set_mode', mode: role, ap_ip_mode: 'dhcp' })
+        });
+        const data = await res.json();
+        if (data.status === 'ok') {
+          showToast(data.message || `${getRoleDisplayLabel(role)} mode activated`, 'success');
+          if ((role === 'router' || role === 'wisp') && data.redirect_ip && data.redirect_ip !== window.location.hostname) {
+            setTimeout(() => { window.location.href = `http://${data.redirect_ip}/#setting=acc-operation-mode`; }, 4500);
+          } else {
+            setTimeout(loadOperationModePage, 4000);
+          }
+        } else {
+          showToast(data.message || 'Role switch failed', 'error');
+        }
+      } catch (e) {
+        showToast('Role switch error: ' + e.message, 'error');
+      }
+    }
+
+    async function toggleRoleRoaming(enabled) {
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'set_roaming', roaming_enabled: !!enabled })
+        });
+        const data = await res.json();
+        if (data && data.status === 'ok') {
+          if (_opModeState) _opModeState.roaming_enabled = !!enabled;
+          showToast(data.message || (enabled ? 'Fast Roaming enabled' : 'Fast Roaming disabled'), 'success');
+        } else {
+          showToast(data?.message || 'Failed to update roaming', 'error');
+        }
+      } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+      }
+    }
+
+    async function triggerMeshJoinNow() {
+      showToast('Sending Mesh Join Request to Main Router...', 'info');
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode?action=join_now');
+        const data = await res.json();
+        if (data && data.status === 'ok') {
+          showToast('Mesh Join Request sent cleanly', 'success');
+          setTimeout(loadOperationModePage, 2000);
+        } else {
+          showToast(data?.message || 'Main Router did not respond yet', 'info');
+        }
+      } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+      }
+    }
+
+    async function updateBridgeVlanSetting(patch) {
+      const br = (_opModeState && _opModeState.bridge) || {};
+      const payload = {
+        action: 'set_bridge_vlan',
+        stp: patch.stp !== undefined ? !!patch.stp : !!br.stp,
+        ports: patch.ports !== undefined ? patch.ports : (br.ports || 'wan lan1 lan2 lan3 lan4'),
+        vlan_enabled: patch.vlan_enabled !== undefined ? !!patch.vlan_enabled : !!br.vlan_enabled,
+        vlan_id: patch.vlan_id !== undefined ? String(patch.vlan_id) : String(br.vlan_id || '1'),
+        tagged_ports: patch.tagged_ports !== undefined ? patch.tagged_ports : (br.tagged_ports || ''),
+        untagged_ports: patch.untagged_ports !== undefined ? patch.untagged_ports : (br.untagged_ports || '')
+      };
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data && data.status === 'ok') {
+          showToast(data.message || 'Bridge configuration applied', 'success');
+          setTimeout(loadOperationModePage, 2500);
+          return true;
+        }
+        showToast(data?.message || 'Failed to update Bridge configuration', 'error');
+        return false;
+      } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+        return false;
+      }
+    }
+
+    async function toggleBridgeStp(enabled) {
+      await updateBridgeVlanSetting({ stp: !!enabled });
+    }
+
+    async function toggleBridgeVlanFiltering(enabled) {
+      await updateBridgeVlanSetting({ vlan_enabled: !!enabled });
+    }
+
+    function openOpModeRepeaterAction() {
+      openSettingPage('acc-repeater');
+    }
+
+    function setModalApIpType(t) {
+      _localApIpType = t === 'static' ? 'static' : 'dhcp';
+      setRadioRowState('btnModalApIpDhcp', _localApIpType === 'dhcp');
+      setRadioRowState('btnModalApIpStatic', _localApIpType === 'static');
+    }
+
+    function setLocalApIpType(t) {
+      setModalApIpType(t);
+    }
+
+    async function applyLocalApIpSettings(ipTypeOverride, staticVals) {
+      const ipType = (ipTypeOverride || _localApIpType) === 'static' ? 'static' : 'dhcp';
+      const payload = { action: 'set_ap_ip', ap_ip_mode: ipType };
+      if (ipType === 'static') {
+        const vals = staticVals || {};
+        const ip = (vals.lan_ip || '').trim();
+        const mask = (vals.netmask || '255.255.255.0').trim();
+        const gw = (vals.gateway || '').trim();
+        let dns = (vals.dns || '').trim();
+        if (!isValidUsableIpv4(ip) || !isValidHostNetmask(mask)) {
+          showToast('Enter a valid Static IP and Subnet Mask', 'error');
+          return false;
+        }
+        const relErr = validateIPv4NetworkRelation(ip, mask, gw);
+        if (relErr) {
+          showToast(relErr, 'error');
+          return false;
+        }
+        if (dns) {
+          const dnsRes = parseAndValidateDnsList(dns, { required: false, allowIpv6: true });
+          if (!dnsRes.valid) {
+            showToast(dnsRes.error || 'Enter valid DNS server address(es)', 'error');
+            return false;
+          }
+          dns = dnsRes.normalized;
+        }
+        payload.lan_ip = ip;
+        payload.netmask = mask;
+        payload.gateway = gw;
+        payload.dns = dns;
+      }
+      showToast(ipType === 'dhcp' ? 'Switching to Main Router DHCP...' : 'Applying Static IP...', 'info');
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.status === 'ok') {
+          showToast(data.message || 'Node IP settings updated', 'success');
+          if (ipType === 'static' && data.redirect_ip && data.redirect_ip !== window.location.hostname) {
+            setTimeout(() => { window.location.href = `http://${data.redirect_ip}/#setting=acc-operation-mode`; }, 4500);
+          } else {
+            setTimeout(loadOperationModePage, 4000);
+          }
+          return true;
+        }
+        showToast(data.message || 'Unable to update Node IP settings', 'error');
+        return false;
+      } catch (e) {
+        showToast('Error updating IP: ' + e.message, 'error');
+        return false;
+      }
+    }
+
+    async function loadOperationModePage() {
+      await refreshOperationModeBadge();
+      if (_opModeState) {
+        applyOperationModeUI(_opModeState);
+      }
+    }
+
+    async function loadAccessPointsPage() {
+      await refreshOperationModeBadge();
+      if (_opModeState && _opModeState.mode === 'mesh_node') {
+        const pairedBox = document.getElementById('pairedApRoutersList');
+        const pc = _opModeState.paired_controller || {};
+        if (pairedBox) {
+          const pcUrl = pc.ip ? `http://${encodeURIComponent(pc.ip)}/#setting=acc-mesh-network` : '';
+          pairedBox.innerHTML = `
+            <div class="setting-row-item" style="flex-direction:column; align-items:flex-start; gap:8px;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span class="opmode-status-dot ${pc.id ? 'online' : ''}"></span>
+                <span class="setting-label-bold">This router is a Mesh Node</span>
+              </div>
+              <span class="setting-label-sub">${pc.ip ? `Paired to Main Router (${escapeHtml(pc.name || 'MAXNET')} · ${escapeHtml(pc.ip)}). Open Mesh Network on Main Router to inspect all nodes.` : 'Waiting for Main Router pairing.'}</span>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                ${pcUrl ? `<a href="${pcUrl}" target="_blank" rel="noopener noreferrer" class="mh-btn btn-outline btn-sm" style="font-size:11px;">Open Main Router Mesh Network</a>` : `<button type="button" class="mh-btn btn-outline btn-sm" onclick="triggerMeshJoinNow()" style="font-size:11px;">Trigger Join Request</button>`}
+              </div>
+            </div>
+          `;
+        }
+        return;
+      }
+      renderOpModeApLists(_apDevicesCache);
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode?action=mesh_list');
+        const data = await res.json();
+        if (data && data.status === 'ok' && Array.isArray(data.devices)) {
+          _apDevicesCache = data.devices;
+          renderOpModeApLists(_apDevicesCache);
+        }
+      } catch (e) {}
+    }
+
+    const loadMeshNetworkPage = loadAccessPointsPage;
+
+    function openOpModeSwitchModal(targetMode) { selectRouterRole(targetRoleNormalize(targetMode)); }
+    function targetRoleNormalize(m) { return m || 'router'; }
+    function closeOpModeSwitchModal() {}
+    function setOpModeApIpType(t) { _opModeApIpType = t === 'static' ? 'static' : 'dhcp'; }
+    async function submitOpModeSwitch() {}
+
+    let _apListSearchQuery = '';
+    let _apListStatusFilter = 'all';
+    let _apListVisibleLimit = 50;
+
+    function setApListSearch(q) {
+      _apListSearchQuery = String(q || '').trim().toLowerCase();
+      _apListVisibleLimit = 50;
+      renderOpModeApLists(_apDevicesCache);
+    }
+
+    function setApListFilter(status) {
+      _apListStatusFilter = status || 'all';
+      _apListVisibleLimit = 50;
+      ['all', 'online', 'offline'].forEach(k => {
+        const btn = document.getElementById('apFilterBtn' + k.charAt(0).toUpperCase() + k.slice(1));
+        if (btn) btn.classList.toggle('active', k === _apListStatusFilter);
+      });
+      renderOpModeApLists(_apDevicesCache);
+    }
+
+    function loadMoreApListNodes() {
+      _apListVisibleLimit += 50;
+      renderOpModeApLists(_apDevicesCache);
+    }
+
+    function renderOpModeApLists(devices) {
+      const pairedBox = document.getElementById('pairedApRoutersList');
+      if (!pairedBox) return;
+      const list = Array.isArray(devices) ? devices : [];
+      const nodes = list.filter(d =>
+        ['mesh_node', 'ap', 'bridge', 'repeater'].includes(d.mode) || d.paired_to_self
+      );
+
+      const filterBar = document.getElementById('apListFilterBar');
+      const countSummary = document.getElementById('apListCountSummary');
+      if (filterBar) filterBar.style.display = nodes.length > 12 ? 'flex' : 'none';
+
+      if (nodes.length === 0) {
+        if (countSummary) countSummary.textContent = '';
+        pairedBox.innerHTML = '<div style="padding:14px; text-align:center; color:var(--text-dim); font-size:12px; border:1px dashed var(--border-sub); border-radius:10px;">No Mesh Nodes registered yet. Switch another router to Mesh Node mode and it will automatically register here.</div>';
+        return;
+      }
+
+      let filtered = nodes;
+      if (_apListStatusFilter === 'online') filtered = filtered.filter(d => !!d.online);
+      else if (_apListStatusFilter === 'offline') filtered = filtered.filter(d => !d.online);
+
+      if (_apListSearchQuery) {
+        filtered = filtered.filter(d => {
+          const t = d.telemetry || {};
+          const hay = `${t.hostname || d.hostname || ''} ${t.lan_ip || d.ip || ''} ${d.device_id || ''}`.toLowerCase();
+          return hay.includes(_apListSearchQuery);
+        });
+      }
+
+      filtered.sort((a, b) => {
+        if (!!a.online !== !!b.online) return a.online ? -1 : 1;
+        return String(a.hostname || a.device_id || '').localeCompare(String(b.hostname || b.device_id || ''));
+      });
+
+      const onlineTotal = nodes.filter(d => !!d.online).length;
+      if (countSummary) {
+        countSummary.textContent = nodes.length > 12 ? `${onlineTotal} / ${nodes.length} Online` : '';
+      }
+
+      if (filtered.length === 0) {
+        pairedBox.innerHTML = '<div style="padding:14px; text-align:center; color:var(--text-dim); font-size:12px;">No matching Mesh Nodes found.</div>';
+        return;
+      }
+
+      const slice = filtered.slice(0, _apListVisibleLimit);
+      let html = slice.map(d => {
+        const t = d.telemetry || {};
+        const safeId = escapeHtml(d.device_id);
+        const isOnline = !!d.online;
+        const ipShow = t.lan_ip || d.ip || '--';
+        const clientsCount = Array.isArray(t.wifi_stations) ? t.wifi_stations.length : (t.clients_online ?? 0);
+        const bhLabel = formatBackhaulLabel(t.backhaul || d.backhaul);
+        const subLine = isOnline
+          ? `${escapeHtml(ipShow)} &bull; ${escapeHtml(bhLabel)} &bull; ${clientsCount} client${clientsCount === 1 ? '' : 's'} &bull; ${t.temp_c ?? '--'}&deg;C`
+          : `${escapeHtml(ipShow)} &bull; Offline &bull; Tap for details or remove`;
+        return `
+          <div class="setting-row-item setting-clickable-row" onclick="openApDetailPage('${safeId}')">
+            <div class="setting-label-col" style="min-width:0;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span class="opmode-status-dot ${isOnline ? 'online' : 'offline'}"></span>
+                <span class="setting-label-bold">${escapeHtml(t.hostname || d.hostname || 'Mesh Node')}</span>
+              </div>
+              <span class="setting-label-sub">${subLine}</span>
+            </div>
+            <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+          </div>
+        `;
+      }).join('');
+
+      if (filtered.length > slice.length) {
+        const remaining = filtered.length - slice.length;
+        html += `
+          <div class="setting-row-item setting-clickable-row" onclick="loadMoreApListNodes()" style="justify-content:center; text-align:center;">
+            <span class="setting-label-bold" style="color:var(--accent-blue); font-size:12.5px;">Show More Nodes (${slice.length} of ${filtered.length} shown, ${remaining} more)</span>
+          </div>
+        `;
+      }
+      pairedBox.innerHTML = html;
+    }
+
+    async function refreshOpModeDiscovery(showFeedback = false) {
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode?action=mesh_list');
+        const data = await res.json();
+        if (data && data.status === 'ok') {
+          _apDevicesCache = Array.isArray(data.devices) ? data.devices : [];
+          renderOpModeApLists(_apDevicesCache);
+          if (showFeedback) showToast(`${_apDevicesCache.filter(d => d.online).length} Mesh Node(s) online`, 'success');
+        }
+      } catch (e) {}
+    }
+
+    async function toggleMainAutoSyncWifi(enabled) {
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'set_auto_sync', auto_sync_wifi: !!enabled })
+        });
+        const data = await res.json();
+        if (data.status === 'ok') {
+          if (_opModeState) _opModeState.auto_sync_wifi = !!enabled;
+          showToast(enabled ? 'SSID Auto-Sync enabled' : 'SSID Auto-Sync paused', 'success');
+        } else {
+          showToast(data.message || 'Unable to save Auto-Sync preference', 'error');
+        }
+      } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+      }
+    }
+
+    async function resyncMeshAps() {
+      showToast('Syncing Mesh Nodes...', 'info');
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode?action=resync');
+        const data = await res.json();
+        if (data.status === 'ok') {
+          _apDevicesCache = Array.isArray(data.devices) ? data.devices : _apDevicesCache;
+          renderOpModeApLists(_apDevicesCache);
+          showToast(`Synced Main Wi-Fi to ${data.synced_count ?? 0} Mesh Node(s)`, 'success');
+        } else {
+          showToast(data.message || 'Sync failed', 'error');
+        }
+      } catch (e) {
+        showToast('Sync error: ' + e.message, 'error');
+      }
+    }
+
+    let _currentRemApData = null;
+    let _remNodeModalIpChoice = 'dhcp';
+
+    function formatRemSecurityLabel(enc) {
+      if (enc === 'none') return 'Open (No Password)';
+      if (enc === 'psk2') return 'WPA2 Personal';
+      if (enc === 'sae') return 'WPA3 Personal';
+      return 'WPA2 / WPA3';
+    }
+
+    function formatRemHtmodeLabel(ht) {
+      if (ht === 'HE160') return '160 MHz (Ultra-Wide)';
+      if (ht === 'HE80') return '80 MHz (Recommended)';
+      if (ht === 'HE40') return '40 MHz';
+      if (ht === 'HT20') return '20 MHz Legacy';
+      return '20 MHz (Best Range)';
+    }
+
+    function formatRemChannelLabel(ch) {
+      if (!ch || ch === 'auto') return 'Auto';
+      return `Ch ${ch}`;
+    }
+
+    function refreshRemApDetailDisplay() {
+      const ctx = _currentRemApData;
+      if (!ctx) return;
+      const { apId, cachedAp, st, isOnline, customWifi } = ctx;
+      const setTxt = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = val;
+      };
+      const navTitle = document.getElementById('settingsDetailNavTitle');
+      if (navTitle) navTitle.textContent = st.hostname || 'Mesh Node Details';
+
+      setTxt('remApModalTitle', st.hostname || 'Mesh Node');
+      setTxt('remApModalSub', `${st.model || 'MAXNET Mesh Node'} • ${isOnline ? 'Online' : 'Offline'} • ID: ${apId}`);
+      const dotEl = document.getElementById('remApDetailDot');
+      if (dotEl) dotEl.className = 'opmode-status-dot ' + (isOnline ? 'online' : 'offline');
+
+      setTxt('remApStatIp', st.lan_ip || cachedAp?.ip || '--');
+      setTxt('remApStatLoad', `${Math.round(Number(st.cpu_pct || 0))}% CPU / ${Math.round(Number(st.ram_pct || 0))}% RAM`);
+      const cliCnt = Array.isArray(st.wifi_stations) ? st.wifi_stations.length : (st.clients_online ?? 0);
+      setTxt('remApStatTemp', `${st.temp_c ?? '--'}°C / ${cliCnt} Wi-Fi Client${cliCnt === 1 ? '' : 's'}`);
+      setTxt('remApStatFw', st.firmware || '--');
+      setTxt('remApBackhaulInfo', formatBackhaulLabel(st.backhaul || cachedAp?.backhaul));
+
+      const roamObj = st.roaming || {};
+      const roamOn = roamObj.enabled !== undefined ? !!roamObj.enabled : (st.roaming_enabled !== false);
+      const roamMd = roamObj.mobility_domain || st.mobility_domain || _opModeState?.mobility_domain || '--';
+      setTxt('remApRoamingInfo', roamOn ? `802.11r/k/v Active · Domain ${roamMd}` : 'Fast Roaming Disabled');
+
+      const w2 = st.wifi?.radio_2g || {};
+      const w5 = st.wifi?.radio_5g || {};
+      const ch2Label = w2.enabled === false ? 'Off' : formatRemChannelLabel(w2.channel);
+      const ch5Label = w5.enabled === false ? 'Off' : formatRemChannelLabel(w5.channel);
+      setTxt('remApChannelsInfo', `2.4 GHz: ${ch2Label} · 5 GHz: ${ch5Label} (Non-Overlapping Mesh)`);
+
+      renderApDetailClients(st);
+
+      const customToggle = document.getElementById('remApCustomWifiToggle');
+      if (customToggle) customToggle.checked = !!customWifi;
+      const syncSub = document.getElementById('remApWifiSyncSub');
+      if (syncSub) {
+        syncSub.textContent = customWifi
+          ? 'Enabled. Using custom Wi-Fi settings for this Mesh Node.'
+          : `Disabled. Synced with Main Router (${w2.ssid || 'MAXNET'} / ${w5.ssid || 'MAXNET-5G'}).`;
+      }
+      const manualBox = document.getElementById('remApWifiManualBox');
+      if (manualBox) manualBox.style.display = customWifi ? 'flex' : 'none';
+
+      const setChk = (id, v) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = !!v;
+      };
+      setChk('remAp2gEn', w2.enabled);
+      setTxt('disp_rem_2g_ssid', w2.ssid || 'MAXNET');
+      setTxt('disp_rem_2g_enc', formatRemSecurityLabel(w2.encryption || 'sae-mixed'));
+      setTxt('disp_rem_2g_key', (w2.encryption === 'none') ? 'No Password (Open)' : (w2.key ? '•••••••• (Tap to change)' : 'Not Set'));
+      setTxt('disp_rem_2g_channel', formatRemChannelLabel(w2.channel || 'auto'));
+      setTxt('disp_rem_2g_htmode', formatRemHtmodeLabel(w2.htmode || 'HE20'));
+      setChk('remAp2gHidden', w2.hidden);
+
+      setChk('remAp5gEn', w5.enabled);
+      setTxt('disp_rem_5g_ssid', w5.ssid || 'MAXNET-5G');
+      setTxt('disp_rem_5g_enc', formatRemSecurityLabel(w5.encryption || 'sae-mixed'));
+      setTxt('disp_rem_5g_key', (w5.encryption === 'none') ? 'No Password (Open)' : (w5.key ? '•••••••• (Tap to change)' : 'Not Set'));
+      setTxt('disp_rem_5g_channel', formatRemChannelLabel(w5.channel || '36'));
+      setTxt('disp_rem_5g_htmode', formatRemHtmodeLabel(w5.htmode || 'HE80'));
+      setChk('remAp5gHidden', w5.hidden);
+
+      const ipMode = st.ap_ip_mode === 'static' ? 'static' : 'dhcp';
+      setTxt('disp_rem_hostname', st.hostname || 'MAXNET-Node');
+      setTxt('disp_rem_ip_mode', ipMode === 'static' ? 'Custom Static IP' : 'Auto IP (Main Router DHCP)');
+      const staticBox = document.getElementById('remApStaticIpBox');
+      if (staticBox) staticBox.style.display = ipMode === 'static' ? 'flex' : 'none';
+      setTxt('disp_rem_static_ip', st.lan_ip || cachedAp?.ip || '--');
+      setTxt('disp_rem_static_mask', st.netmask || '255.255.255.0');
+      setTxt('disp_rem_static_gw', st.gateway || '10.0.0.1');
+      setTxt('disp_rem_static_dns', st.dns || '10.0.0.1 1.1.1.1');
+      setChk('remApLedAuto', st.led_auto !== false);
+    }
+
+    function renderApDetailClients(telemetry) {
+      const box = document.getElementById('remApClientsList');
+      if (!box) return;
+      const list = Array.isArray(telemetry?.wifi_stations) ? telemetry.wifi_stations : [];
+      if (list.length === 0) {
+        box.innerHTML = '<div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-sub">No Wi-Fi clients connected to this Mesh Node</span></div></div>';
+        return;
+      }
+      box.innerHTML = list.map(st => {
+        const mac = String(st.mac || '').toUpperCase();
+        const sig = st.signal_dbm !== undefined ? `${st.signal_dbm} dBm` : '--';
+        const rate = st.tx_bitrate ? String(st.tx_bitrate).split(' ')[0] + ' Mbps' : '--';
+        return `
+          <div class="setting-row-item">
+            <div class="setting-label-col" style="min-width:0;">
+              <span class="setting-label-bold" style="font-family:var(--font-mono);">${escapeHtml(mac)}</span>
+              <span class="setting-label-sub">${escapeHtml(st.band || 'Wi-Fi')} &bull; ${escapeHtml(st.ssid || '--')} &bull; ${escapeHtml(sig)} &bull; ${escapeHtml(rate)}</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function openApDetailPage(apId, pushHistory = true) {
+      if (!apId) return;
+      if (window._currentSettingPage !== 'acc-mesh-network') {
+        openSettingPage('acc-mesh-network', false);
+      }
+      const listView = document.getElementById('apListView');
+      const detailView = document.getElementById('apDetailView');
+      if (!detailView) return;
+
+      window._currentApDetail = apId;
+      if (listView) listView.style.display = 'none';
+      detailView.style.display = 'flex';
+
+      const cachedAp = _apDevicesCache.find(d => d.device_id && d.device_id.toLowerCase() === String(apId).toLowerCase());
+      const navTitle = document.getElementById('settingsDetailNavTitle');
+      if (navTitle) navTitle.textContent = cachedAp?.telemetry?.hostname || cachedAp?.hostname || 'Mesh Node Details';
+
+      if (pushHistory) {
+        try {
+          history.pushState(
+            { tab: 'settings', page: 'setting-detail', settingId: 'acc-mesh-network', apId },
+            '',
+            '#setting=acc-mesh-network&ap=' + encodeURIComponent(apId)
+          );
+        } catch (e) {}
+      }
+
+      document.getElementById('remApId').value = apId;
+      const populateDetail = (st, isOnline) => {
+        _currentRemApData = {
+          apId,
+          cachedAp,
+          isOnline: !!isOnline,
+          customWifi: !!cachedAp?.custom_wifi,
+          st: Object.assign({}, cachedAp?.telemetry || {}, st || {})
+        };
+        refreshRemApDetailDisplay();
+      };
+
+      if (cachedAp) {
+        populateDetail(cachedAp.telemetry || { hostname: cachedAp.hostname, model: cachedAp.model, lan_ip: cachedAp.ip, backhaul: cachedAp.backhaul }, !!cachedAp.online);
+      }
+
+      if (cachedAp && !cachedAp.online) {
+        return;
+      }
+
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'ap_status', ap_id: apId })
+        });
+        const st = await res.json();
+        if (st.status !== 'ok') throw new Error(st.message || 'Failed to load Mesh Node telemetry');
+        populateDetail(st, true);
+
+        const tabSettings = document.getElementById('tabSettings');
+        if (window.innerWidth >= 900 && tabSettings) tabSettings.scrollTo({ top: 0, behavior: 'instant' });
+        else window.scrollTo({ top: 0, behavior: 'instant' });
+      } catch (e) {
+        if (!cachedAp) showToast('Mesh Node error: ' + e.message, 'error');
+      }
+    }
+
+    function closeApDetailPage(triggerHistoryBack = true) {
+      if (!window._currentApDetail) {
+        const lv = document.getElementById('apListView');
+        const dv = document.getElementById('apDetailView');
+        if (lv) lv.style.display = 'flex';
+        if (dv) dv.style.display = 'none';
+        return;
+      }
+      window._currentApDetail = null;
+      const lv = document.getElementById('apListView');
+      const dv = document.getElementById('apDetailView');
+      if (dv) dv.style.display = 'none';
+      if (lv) lv.style.display = 'flex';
+      const navTitle = document.getElementById('settingsDetailNavTitle');
+      if (navTitle && (window._currentSettingPage === 'acc-mesh-network' || window._currentSettingPage === 'acc-access-points')) navTitle.textContent = 'Mesh Network';
+      if (triggerHistoryBack) {
+        try {
+          if ((window.location.hash || '').includes('&ap=')) {
+            history.back();
+          }
+        } catch (e) {}
+      }
+    }
+
+    async function openApRemoteConfigModal(apId) {
+      return openApDetailPage(apId, true);
+    }
+
+    async function toggleRemCustomWifi(customEnabled) {
+      const apId = document.getElementById('remApId')?.value || _currentRemApData?.apId;
+      if (!apId) return;
+      const enabled = !!customEnabled;
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'set_auto_sync', ap_id: apId, custom_wifi: enabled })
+        });
+        const data = await res.json();
+        if (data.status !== 'ok') {
+          showToast(data.message || 'Unable to update Custom Wi-Fi toggle', 'error');
+          refreshRemApDetailDisplay();
+          return;
+        }
+        if (_currentRemApData) _currentRemApData.customWifi = enabled;
+        const cached = _apDevicesCache.find(d => d.device_id && d.device_id.toLowerCase() === String(apId).toLowerCase());
+        if (cached) cached.custom_wifi = enabled;
+        refreshRemApDetailDisplay();
+
+        if (!enabled) {
+          showToast('Synced with Main Router & optimizing channels...', 'success');
+          await apiFetch('/cgi-bin/operation_mode', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'ap_sync_wifi' })
+          }).catch(() => {});
+          setTimeout(() => {
+            if (window._currentApDetail === apId) openApDetailPage(apId, false);
+          }, 1200);
+        } else {
+          showToast('Custom Wi-Fi enabled for this Mesh Node', 'success');
+        }
+        setTimeout(() => refreshOpModeDiscovery(false), 1500);
+      } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+      }
+    }
+
+    async function toggleApRemoteWifiOverride(autoSyncEnabled) {
+      return toggleRemCustomWifi(!autoSyncEnabled);
+    }
+
+    function closeApRemoteConfigModal() {
+      closeApDetailPage(false);
+    }
+
+    async function copyMainWifiToRemoteModal() {
+      return syncMainWifiToSingleAp(document.getElementById('remApId')?.value || _currentRemApData?.apId);
+    }
+
+    function applyRemoteWifiPatchToLocalState(patch) {
+      if (!_currentRemApData?.st) return;
+      _currentRemApData.customWifi = true;
+      if (!_currentRemApData.st.wifi) _currentRemApData.st.wifi = {};
+      const w = _currentRemApData.st.wifi;
+      const mapField = {
+        enable_2g: ['radio_2g', 'enabled'],
+        ssid_2g: ['radio_2g', 'ssid'],
+        enc_2g: ['radio_2g', 'encryption'],
+        key_2g: ['radio_2g', 'key'],
+        channel_2g: ['radio_2g', 'channel'],
+        htmode_2g: ['radio_2g', 'htmode'],
+        hidden_2g: ['radio_2g', 'hidden'],
+        enable_5g: ['radio_5g', 'enabled'],
+        ssid_5g: ['radio_5g', 'ssid'],
+        enc_5g: ['radio_5g', 'encryption'],
+        key_5g: ['radio_5g', 'key'],
+        channel_5g: ['radio_5g', 'channel'],
+        htmode_5g: ['radio_5g', 'htmode'],
+        hidden_5g: ['radio_5g', 'hidden']
+      };
+      for (const [k, [band, field]] of Object.entries(mapField)) {
+        if (patch[k] !== undefined) {
+          if (!w[band]) w[band] = {};
+          w[band][field] = patch[k];
+        }
+      }
+      refreshRemApDetailDisplay();
+    }
+
+    async function saveRemoteApWifiPatch(patch) {
+      const apId = document.getElementById('remApId')?.value || _currentRemApData?.apId;
+      if (!apId) return false;
+      const params = Object.assign({ custom_wifi: true }, patch);
+      showToast('Saving Wi-Fi to Mesh Node...', 'info');
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'ap_set_wifi', ap_id: apId, params })
+        });
+        const data = await res.json();
+        if (data.status === 'ok') {
+          applyRemoteWifiPatchToLocalState(patch);
+          showToast(data.message || 'Mesh Node Wi-Fi updated', 'success');
+          setTimeout(() => refreshOpModeDiscovery(false), 1800);
+          return true;
+        }
+        showToast(data.message || 'Mesh Node Wi-Fi update failed', 'error');
+        refreshRemApDetailDisplay();
+        return false;
+      } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+        refreshRemApDetailDisplay();
+        return false;
+      }
+    }
+
+    async function saveRemoteApWifi() {
+      const st = _currentRemApData?.st || {};
+      const w2 = st.wifi?.radio_2g || {};
+      const w5 = st.wifi?.radio_5g || {};
+      return saveRemoteApWifiPatch({
+        enable_2g: !!w2.enabled,
+        ssid_2g: w2.ssid || 'MAXNET',
+        enc_2g: w2.encryption || 'sae-mixed',
+        key_2g: w2.key || '',
+        channel_2g: w2.channel || 'auto',
+        htmode_2g: w2.htmode || 'HE20',
+        hidden_2g: !!w2.hidden,
+        enable_5g: !!w5.enabled,
+        ssid_5g: w5.ssid || 'MAXNET-5G',
+        enc_5g: w5.encryption || 'sae-mixed',
+        key_5g: w5.key || '',
+        channel_5g: w5.channel || '36',
+        htmode_5g: w5.htmode || 'HE80',
+        hidden_5g: !!w5.hidden
+      });
+    }
+
+    async function saveRemoteApSystemPatch(patch) {
+      const apId = document.getElementById('remApId')?.value || _currentRemApData?.apId;
+      if (!apId) return false;
+      const cur = _currentRemApData?.st || {};
+      const cached = _currentRemApData?.cachedAp || {};
+      const ipMode = patch.ap_ip_mode !== undefined ? patch.ap_ip_mode : (cur.ap_ip_mode === 'static' ? 'static' : 'dhcp');
+      const hostname = (patch.hostname !== undefined ? patch.hostname : (cur.hostname || 'MAXNET-Node')).trim();
+      const ledAuto = patch.led_auto !== undefined ? !!patch.led_auto : (cur.led_auto !== false);
+      if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(hostname)) {
+        showToast('Node name must use 1-63 letters, digits, or hyphens', 'error');
+        return false;
+      }
+      const params = { hostname, ap_ip_mode: ipMode, led_auto: ledAuto };
+      if (ipMode === 'static') {
+        const lanIp = (patch.lan_ip !== undefined ? patch.lan_ip : (cur.lan_ip || cached.ip || '')).trim();
+        const netmask = (patch.netmask !== undefined ? patch.netmask : (cur.netmask || '255.255.255.0')).trim();
+        const gateway = (patch.gateway !== undefined ? patch.gateway : (cur.gateway || _opModeState?.lan_ip || '10.0.0.1')).trim();
+        const dnsRaw = (patch.dns !== undefined ? patch.dns : (cur.dns || '10.0.0.1 1.1.1.1')).trim();
+        const relErr = validateIPv4NetworkRelation(lanIp, netmask, gateway);
+        if (relErr) {
+          showToast(relErr, 'error');
+          return false;
+        }
+        const dnsRes = validateDnsList(dnsRaw, true);
+        if (!dnsRes.valid) {
+          showToast(dnsRes.error, 'error');
+          return false;
+        }
+        params.lan_ip = lanIp;
+        params.netmask = netmask;
+        params.gateway = gateway;
+        params.dns = dnsRes.normalized;
+      }
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'ap_set_system', ap_id: apId, params })
+        });
+        const data = await res.json();
+        if (data.status === 'ok') {
+          if (_currentRemApData?.st) Object.assign(_currentRemApData.st, params);
+          refreshRemApDetailDisplay();
+          showToast(data.message || 'Mesh Node setting updated', 'success');
+          setTimeout(() => refreshOpModeDiscovery(false), 2000);
+          return true;
+        }
+        showToast(data.message || 'Failed to update Mesh Node settings', 'error');
+        refreshRemApDetailDisplay();
+        return false;
+      } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+        refreshRemApDetailDisplay();
+        return false;
+      }
+    }
+
+    async function saveRemoteApSystem() {
+      return saveRemoteApSystemPatch({});
+    }
+
+    function setModalRemNodeIpType(mode) {
+      _remNodeModalIpChoice = mode === 'static' ? 'static' : 'dhcp';
+      const d = document.getElementById('btnModalRemIpDhcp');
+      const s = document.getElementById('btnModalRemIpStatic');
+      if (d) { d.classList.toggle('active', _remNodeModalIpChoice === 'dhcp'); d.setAttribute('aria-checked', String(_remNodeModalIpChoice === 'dhcp')); }
+      if (s) { s.classList.toggle('active', _remNodeModalIpChoice === 'static'); s.setAttribute('aria-checked', String(_remNodeModalIpChoice === 'static')); }
+    }
+
+    function buildRemNodeWifiFieldMeta(key) {
+      const m = /^rem_node_(2g|5g)_(ssid|enc|key|channel|htmode)$/.exec(key);
+      if (!m) return null;
+      const band = m[1];
+      const field = m[2];
+      const bandTitle = band === '2g' ? '2.4 GHz' : '5 GHz';
+      const st = _currentRemApData?.st || {};
+      const bandObj = (band === '2g' ? st.wifi?.radio_2g : st.wifi?.radio_5g) || {};
+      return {
+        band,
+        field,
+        bandTitle,
+        bandObj,
+        cur: field === 'ssid' ? (bandObj.ssid || (band === '2g' ? 'MAXNET' : 'MAXNET-5G'))
+          : field === 'enc' ? (bandObj.encryption || 'sae-mixed')
+          : field === 'key' ? (bandObj.key || '')
+          : field === 'channel' ? (bandObj.channel || (band === '2g' ? 'auto' : '36'))
+          : (bandObj.htmode || (band === '2g' ? 'HE20' : 'HE80'))
+      };
+    }
+
+    function openRemNodeFieldModal(key, titleEl, descEl, bodyEl) {
+      const st = _currentRemApData?.st || {};
+      const cached = _currentRemApData?.cachedAp || {};
+      if (key === 'rem_node_hostname') {
+        titleEl.textContent = 'Node Name';
+        descEl.textContent = 'Set hostname for this Mesh Node on your network.';
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Hostname</label>
+            <input type="text" id="modalInput_rem_node_hostname" class="mh-input" value="${escapeHtml(st.hostname || 'MAXNET-Node')}" placeholder="MAXNET-NODE" maxlength="63" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+          </div>
+        `;
+        return;
+      }
+      if (key === 'rem_node_ip_mode') {
+        titleEl.textContent = 'IP Address Mode';
+        descEl.textContent = 'Choose how this Mesh Node obtains its management IP address.';
+        _remNodeModalIpChoice = st.ap_ip_mode === 'static' ? 'static' : 'dhcp';
+        bodyEl.innerHTML = `
+          <div class="opmode-radio-group" role="radiogroup" aria-label="Node IP Mode" style="margin-bottom:0;">
+            <button type="button" class="opmode-radio-row${_remNodeModalIpChoice === 'dhcp' ? ' active' : ''}" id="btnModalRemIpDhcp" role="radio" aria-checked="${_remNodeModalIpChoice === 'dhcp'}" onclick="setModalRemNodeIpType('dhcp')" style="padding:11px 13px;">
+              <div class="opmode-radio-copy">
+                <span class="setting-label-bold">Auto IP (Main Router DHCP)</span>
+                <span class="setting-label-sub">Recommended &bull; Automatic IP assignment</span>
+              </div>
+              <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+            </button>
+            <button type="button" class="opmode-radio-row${_remNodeModalIpChoice === 'static' ? ' active' : ''}" id="btnModalRemIpStatic" role="radio" aria-checked="${_remNodeModalIpChoice === 'static'}" onclick="setModalRemNodeIpType('static')" style="padding:11px 13px;">
+              <div class="opmode-radio-copy">
+                <span class="setting-label-bold">Custom Static IP</span>
+                <span class="setting-label-sub">Configure static IP, mask, gateway &amp; DNS</span>
+              </div>
+              <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+            </button>
+          </div>
+        `;
+        return;
+      }
+      const sysFieldSpecs = {
+        rem_node_static_ip: ['Static IP Address', 'Fixed IPv4 address for this Mesh Node on the Main Router LAN.', 'IPv4 Address', st.lan_ip || cached.ip || '', '10.0.0.4'],
+        rem_node_static_mask: ['Subnet Mask', 'Contiguous IPv4 subnet mask matching Main Router LAN.', 'Subnet Mask', st.netmask || '255.255.255.0', '255.255.255.0'],
+        rem_node_static_gw: ['Gateway', 'Main Router IPv4 gateway address for this Mesh Node.', 'Gateway IPv4', st.gateway || '10.0.0.1', '10.0.0.1'],
+        rem_node_static_dns: ['DNS Server', 'Space-separated DNS resolver IPs (IPv4 or IPv6).', 'DNS Servers', st.dns || '10.0.0.1 1.1.1.1', '10.0.0.1 1.1.1.1']
+      };
+      if (sysFieldSpecs[key]) {
+        const [title, desc, label, curVal, ph] = sysFieldSpecs[key];
+        titleEl.textContent = title;
+        descEl.textContent = desc;
+        let presetsHtml = '';
+        if (key === 'rem_node_static_mask') {
+          presetsHtml = `
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+              <button type="button" class="dns-preset-pill" onclick="const i=document.getElementById('modalInput_rem_node_static_mask'); i.value='255.255.255.0'; i.dispatchEvent(new Event('input'))">255.255.255.0 (/24)</button>
+              <button type="button" class="dns-preset-pill" onclick="const i=document.getElementById('modalInput_rem_node_static_mask'); i.value='255.255.248.0'; i.dispatchEvent(new Event('input'))">255.255.248.0 (/21)</button>
+              <button type="button" class="dns-preset-pill" onclick="const i=document.getElementById('modalInput_rem_node_static_mask'); i.value='255.255.0.0'; i.dispatchEvent(new Event('input'))">255.255.0.0 (/16)</button>
+            </div>`;
+        } else if (key === 'rem_node_static_dns') {
+          presetsHtml = `
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+              <button type="button" class="dns-preset-pill" onclick="const i=document.getElementById('modalInput_rem_node_static_dns'); i.value='10.0.0.1 1.1.1.1'; i.dispatchEvent(new Event('input'))">Main Router + 1.1.1.1</button>
+              <button type="button" class="dns-preset-pill" onclick="const i=document.getElementById('modalInput_rem_node_static_dns'); i.value='1.1.1.1 8.8.8.8'; i.dispatchEvent(new Event('input'))">1.1.1.1 8.8.8.8</button>
+            </div>`;
+        }
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">${label}</label>
+            <input type="text" id="modalInput_${key}" class="mh-input" value="${escapeHtml(curVal)}" placeholder="${ph}" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+          </div>
+          ${presetsHtml}
+        `;
+        return;
+      }
+      const wm = buildRemNodeWifiFieldMeta(key);
+      if (!wm) return;
+      if (wm.field === 'ssid') {
+        titleEl.textContent = `${wm.bandTitle} Wi-Fi Name (SSID)`;
+        descEl.textContent = `Custom wireless SSID broadcast on this Mesh Node's ${wm.bandTitle} radio.`;
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">SSID Name (1-32 characters)</label>
+            <input type="text" id="modalInput_${key}" class="mh-input" value="${escapeHtml(wm.cur)}" maxlength="32" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+          </div>
+        `;
+      } else if (wm.field === 'enc') {
+        titleEl.textContent = `${wm.bandTitle} Security Mode`;
+        descEl.textContent = `Select wireless encryption protocol for ${wm.bandTitle}.`;
+        const opts = [['sae-mixed', 'WPA2 / WPA3'], ['sae', 'WPA3 Personal'], ['psk2', 'WPA2 Personal'], ['none', 'Open (No Password)']];
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Security Protocol</label>
+            <select id="modalSelect_${key}" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              ${opts.map(([v, l]) => `<option value="${v}" ${wm.cur === v ? 'selected' : ''}>${l}</option>`).join('')}
+            </select>
+          </div>
+        `;
+      } else if (wm.field === 'key') {
+        titleEl.textContent = `${wm.bandTitle} Wi-Fi Password`;
+        descEl.textContent = `Pre-shared security key for ${wm.bandTitle} (8-63 characters).`;
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Wi-Fi Password</label>
+            <div style="display:flex; gap:6px;">
+              <input type="password" id="modalInput_${key}" class="mh-input" value="${escapeHtml(wm.cur)}" placeholder="8-63 characters" style="flex:1; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              <button type="button" class="mh-btn btn-ghost btn-sm" onclick="togglePasswordVisibility('modalInput_${key}', this)" style="padding:0 10px; font-size:11px;">Show</button>
+            </div>
+          </div>
+        `;
+      } else if (wm.field === 'channel') {
+        titleEl.textContent = `${wm.bandTitle} Operating Channel`;
+        descEl.textContent = `Select frequency channel for this Mesh Node's ${wm.bandTitle} radio.`;
+        const opts = wm.band === '2g'
+          ? [['auto', 'Auto'], ['1', 'Ch 1'], ['6', 'Ch 6'], ['11', 'Ch 11'], ['2', 'Ch 2'], ['3', 'Ch 3'], ['4', 'Ch 4'], ['5', 'Ch 5'], ['7', 'Ch 7'], ['8', 'Ch 8'], ['9', 'Ch 9'], ['10', 'Ch 10']]
+          : [['auto', 'Auto'], ['36', 'Ch 36'], ['40', 'Ch 40'], ['44', 'Ch 44'], ['48', 'Ch 48'], ['52', 'Ch 52 (DFS)'], ['56', 'Ch 56 (DFS)'], ['60', 'Ch 60 (DFS)'], ['64', 'Ch 64 (DFS)'], ['100', 'Ch 100 (DFS)'], ['132', 'Ch 132 (DFS)'], ['149', 'Ch 149'], ['153', 'Ch 153'], ['157', 'Ch 157'], ['161', 'Ch 161'], ['165', 'Ch 165']];
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Channel</label>
+            <select id="modalSelect_${key}" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              ${opts.map(([v, l]) => `<option value="${v}" ${wm.cur === v ? 'selected' : ''}>${l}</option>`).join('')}
+            </select>
+          </div>
+        `;
+      } else if (wm.field === 'htmode') {
+        titleEl.textContent = `${wm.bandTitle} Channel Width`;
+        descEl.textContent = `Select channel bandwidth for this Mesh Node's ${wm.bandTitle} radio.`;
+        const opts = wm.band === '2g'
+          ? [['HE20', '20 MHz (Best Range)'], ['HE40', '40 MHz'], ['HT20', '20 MHz Legacy']]
+          : [['HE80', '80 MHz (Recommended)'], ['HE160', '160 MHz (Ultra-Wide)'], ['HE40', '40 MHz'], ['HE20', '20 MHz']];
+        bodyEl.innerHTML = `
+          <div>
+            <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Channel Width</label>
+            <select id="modalSelect_${key}" class="mh-input" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+              ${opts.map(([v, l]) => `<option value="${v}" ${wm.cur === v ? 'selected' : ''}>${l}</option>`).join('')}
+            </select>
+          </div>
+        `;
+      }
+    }
+
+    async function saveRemNodeFieldModal(key) {
+      if (key === 'rem_node_hostname') {
+        const val = (document.getElementById('modalInput_rem_node_hostname')?.value || '').trim();
+        return saveRemoteApSystemPatch({ hostname: val });
+      }
+      if (key === 'rem_node_ip_mode') {
+        return saveRemoteApSystemPatch({ ap_ip_mode: _remNodeModalIpChoice });
+      }
+      const sysKeyMap = {
+        rem_node_static_ip: 'lan_ip',
+        rem_node_static_mask: 'netmask',
+        rem_node_static_gw: 'gateway',
+        rem_node_static_dns: 'dns'
+      };
+      if (sysKeyMap[key]) {
+        const val = (document.getElementById('modalInput_' + key)?.value || '').trim();
+        return saveRemoteApSystemPatch({ ap_ip_mode: 'static', [sysKeyMap[key]]: val });
+      }
+      const wm = buildRemNodeWifiFieldMeta(key);
+      if (!wm) return true;
+      if (wm.field === 'ssid') {
+        const val = (document.getElementById('modalInput_' + key)?.value || '').trim();
+        if (!val || val.length > 32) {
+          showToast(`Enter a ${wm.bandTitle} Wi-Fi name (1-32 characters)`, 'error');
+          return false;
+        }
+        return saveRemoteApWifiPatch({ ['ssid_' + wm.band]: val });
+      }
+      if (wm.field === 'key') {
+        const val = document.getElementById('modalInput_' + key)?.value || '';
+        const enc = wm.bandObj.encryption || 'sae-mixed';
+        if (enc !== 'none' && (val.length < 8 || val.length > 63)) {
+          showToast(`${wm.bandTitle} Wi-Fi password must be 8-63 characters`, 'error');
+          return false;
+        }
+        return saveRemoteApWifiPatch({ ['key_' + wm.band]: val });
+      }
+      if (wm.field === 'enc') {
+        const val = document.getElementById('modalSelect_' + key)?.value || 'sae-mixed';
+        if (val !== 'none' && (wm.bandObj.key || '').length < 8) {
+          showToast(`Set an 8-63 character ${wm.bandTitle} password before enabling encryption`, 'error');
+          return false;
+        }
+        return saveRemoteApWifiPatch({ ['enc_' + wm.band]: val });
+      }
+      if (wm.field === 'channel' || wm.field === 'htmode') {
+        const val = document.getElementById('modalSelect_' + key)?.value || '';
+        return saveRemoteApWifiPatch({ [`${wm.field}_${wm.band}`]: val });
+      }
+      return true;
+    }
+
+    async function syncMainWifiToSingleAp(apId) {
+      if (!apId) return;
+      showToast('Syncing Main Router Wi-Fi & Roaming to Mesh Node...', 'info');
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'resync', ap_id: apId })
+        });
+        const data = await res.json();
+        if (data && data.status === 'ok') {
+          if (Array.isArray(data.devices)) {
+            _apDevicesCache = data.devices;
+            renderOpModeApLists(_apDevicesCache);
+          } else {
+            await refreshOpModeDiscovery(false);
+          }
+          showToast(data.message || 'Mesh Node synced', 'success');
+        } else {
+          showToast(data?.message || 'Mesh Node sync failed: check RPC link', 'error');
+        }
+      } catch (e) {
+        showToast('Sync error: ' + e.message, 'error');
+      }
+    }
+
+    async function rebootRemoteAp(apId) {
+      if (!apId || !(await customConfirm('Restart this Mesh Node?', 'Restart Mesh Node', 'Restart', true))) return;
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'ap_reboot', ap_id: apId })
+        });
+        const data = await res.json();
+        showToast(data.message || 'Mesh Node restarting...', data.status === 'ok' ? 'success' : 'error');
+        closeApDetailPage(true);
+      } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+      }
+    }
+
+    async function switchRemoteApToRouterMode() {
+      const apId = document.getElementById('remApId')?.value;
+      if (!apId || !(await customConfirm('Switch this Mesh Node back to Main Router Role?', 'Switch to Router Role', 'Switch Role', true))) return;
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'ap_set_system', ap_id: apId, params: { mode: 'router' } })
+        });
+        const data = await res.json();
+        showToast(data.message || 'Switching back to Main Router Role...', data.status === 'ok' ? 'success' : 'error');
+        closeApDetailPage(true);
+      } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+      }
+    }
+
+    async function removeOfflineAp(apId) {
+      if (!apId || !(await customConfirm('Remove this node from the Mesh Network list?', 'Remove Mesh Node', 'Remove', true))) return;
+      try {
+        const res = await apiFetch('/cgi-bin/operation_mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'unpair', ap_id: apId })
+        });
+        const data = await res.json();
+        showToast(data.message || 'Mesh Node removed', data.status === 'ok' ? 'success' : 'info');
+        if (window._currentApDetail === apId) closeApDetailPage(true);
+        await refreshOpModeDiscovery(false);
+      } catch (e) {
+        showToast('Error: ' + e.message, 'error');
+      }
+    }
 
 
 /* ==============================================================================
@@ -20894,6 +23716,7 @@ if (typeof window !== 'undefined') {
     updateAdbTorchUI,
     fetchAdbLiveTelemetry,
     copyAdbSerial,
+    copyAdbVirtualConnect,
   openImportAdbKeysModal,
   closeImportAdbKeysModal,
   exportAdbKeys,
@@ -21118,6 +23941,7 @@ if (typeof window !== 'undefined') {
     confirmCleanUpdate,
     fetchWifiConfig,
     fetchWifiClients,
+    setWifiApFilter,
     wifiClientAction,
     renderWifiClients,
     loadSystemSettings,
@@ -21172,7 +23996,57 @@ if (typeof window !== 'undefined') {
     clearAllNotificationsWebui,
     toggleNotificationTrigger,
     loadNotificationTriggers,
-    dismissPageLoader
+    dismissPageLoader,
+    refreshOperationModeBadge,
+    loadOperationModePage,
+    refreshOpModeDiscovery,
+    openOpModeSwitchModal,
+    closeOpModeSwitchModal,
+    openOpModeRepeaterAction,
+    setModalApIpType,
+    setOpModeApIpType,
+    submitOpModeSwitch,
+    setLocalApIpType,
+    applyLocalApIpSettings,
+    toggleMainAutoSyncWifi,
+    resyncMeshAps,
+    openApRemoteConfigModal,
+    closeApRemoteConfigModal,
+    toggleApRemoteWifiOverride,
+    toggleRemCustomWifi,
+    saveRemoteApWifiPatch,
+    saveRemoteApSystemPatch,
+    setModalRemNodeIpType,
+    copyMainWifiToRemoteModal,
+    saveRemoteApWifi,
+    saveRemoteApSystem,
+    syncMainWifiToSingleAp,
+    openApDetailPage,
+    closeApDetailPage,
+    loadAccessPointsPage,
+    loadMeshNetworkPage,
+    setApListSearch,
+    setApListFilter,
+    loadMoreApListNodes,
+    renderOpModeApLists,
+    drawMeshNodeIcon,
+    selectRouterRole,
+    applyRoleRestrictions,
+    renderRoleConfigPanel,
+    toggleRoleRoaming,
+    triggerMeshJoinNow,
+    updateBridgeVlanSetting,
+    toggleBridgeStp,
+    toggleBridgeVlanFiltering,
+    getRoleDisplayLabel,
+    getDisabledPagesForRole,
+    rebootRemoteAp,
+    switchRemoteApToRouterMode,
+    removeOfflineAp,
+    validateApIpModalInputs,
+    validateRepeaterStaticInputs,
+    validateOpModeStaticInputs,
+    validateRemApSystemInputs
   });
 }
 
@@ -21383,6 +24257,7 @@ export {
   updateAdbTorchUI,
   fetchAdbLiveTelemetry,
   copyAdbSerial,
+  copyAdbVirtualConnect,
   openImportAdbKeysModal,
   closeImportAdbKeysModal,
   exportAdbKeys,
@@ -21601,6 +24476,7 @@ export {
   confirmCleanUpdate,
   fetchWifiConfig,
   fetchWifiClients,
+  setWifiApFilter,
   wifiClientAction,
   renderWifiClients,
   loadSystemSettings,
@@ -21684,5 +24560,55 @@ export {
   markRebootRequired,
   promptPendingRebootModal,
   closeRebootRequiredModal,
-  confirmRebootNow
+  confirmRebootNow,
+  refreshOperationModeBadge,
+  loadOperationModePage,
+  refreshOpModeDiscovery,
+  openOpModeSwitchModal,
+  closeOpModeSwitchModal,
+  openOpModeRepeaterAction,
+  setModalApIpType,
+  setOpModeApIpType,
+  submitOpModeSwitch,
+  setLocalApIpType,
+  applyLocalApIpSettings,
+  toggleMainAutoSyncWifi,
+  resyncMeshAps,
+  openApRemoteConfigModal,
+  closeApRemoteConfigModal,
+  toggleApRemoteWifiOverride,
+  toggleRemCustomWifi,
+  saveRemoteApWifiPatch,
+  saveRemoteApSystemPatch,
+  setModalRemNodeIpType,
+  copyMainWifiToRemoteModal,
+  saveRemoteApWifi,
+  saveRemoteApSystem,
+  syncMainWifiToSingleAp,
+  openApDetailPage,
+  closeApDetailPage,
+  loadAccessPointsPage,
+  loadMeshNetworkPage,
+  setApListSearch,
+  setApListFilter,
+  loadMoreApListNodes,
+  renderOpModeApLists,
+  drawMeshNodeIcon,
+  selectRouterRole,
+  applyRoleRestrictions,
+  renderRoleConfigPanel,
+  toggleRoleRoaming,
+  triggerMeshJoinNow,
+  updateBridgeVlanSetting,
+  toggleBridgeStp,
+  toggleBridgeVlanFiltering,
+  getRoleDisplayLabel,
+  getDisabledPagesForRole,
+  rebootRemoteAp,
+  switchRemoteApToRouterMode,
+  removeOfflineAp,
+  validateApIpModalInputs,
+  validateRepeaterStaticInputs,
+  validateOpModeStaticInputs,
+  validateRemApSystemInputs
 };

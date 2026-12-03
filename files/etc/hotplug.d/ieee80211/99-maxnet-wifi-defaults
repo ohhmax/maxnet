@@ -1,0 +1,7 @@
+#!/bin/sh
+# Configure late-probing PCIe radios (e.g., QCN9074 5 GHz radio1) as soon as ieee80211 initializes.
+[ "${ACTION}" = "add" ] || exit 0
+[ -f /usr/lib/maxnet/wifi_defaults.sh ] || exit 0
+
+. /usr/lib/maxnet/wifi_defaults.sh
+apply_maxnet_wifi_defaults reload

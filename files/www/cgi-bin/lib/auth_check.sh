@@ -100,3 +100,19 @@ require_auth() {
     export CURRENT_AUTH_TOKEN="$AUTH_TOKEN"
     return 0
 }
+
+# Read HTTP POST body once without losing payload already consumed by require_auth.
+read_post_body() {
+    local max_len="${1:-65536}"
+    if [ -n "${POST_DATA:-}" ]; then
+        printf '%s' "$POST_DATA"
+        return 0
+    fi
+    case "${CONTENT_LENGTH:-}" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    [ "$CONTENT_LENGTH" -gt 0 ] 2>/dev/null && [ "$CONTENT_LENGTH" -le "$max_len" ] 2>/dev/null || return 1
+    POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+    export POST_DATA
+    printf '%s' "$POST_DATA"
+}

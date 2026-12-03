@@ -1,0 +1,49 @@
+From: Mahendra Mali (Max) <max@maxnet.lan>
+Date: Mon, 01 Dec 2026 00:00:00 +0530
+Subject: [PATCH] net: ethernet: mtk_ppe: accelerate hardware flow bind threshold and retention
+
+================================================================================
+MAXNET High-Performance Kernel Engine & Hardware Architecture Optimization
+Engineered & Developed by Mahendra Mali (Max) for MAXNET Router OS
+Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+================================================================================
+
+On MediaTek Filogic (MT7986/MT7981/MT7988) platforms with hardware PPE + WED
+offloading:
+1. Default MTK_PPE_BIND_RATE_BIND = 30 pkt/s delays hardware FOE promotion for
+   short/medium TCP bursts and low-pps UDP/QUIC streams. Lowering the threshold
+   to 10 pkt/s shifts active NAT/bridge flows into hardware faster.
+2. Extending BIND_AGE0_DELTA_UDP (12 -> 20) and BIND_AGE1_DELTA_TCP (7 -> 15)
+   prevents premature hardware flow aging during idle gaps in Wi-Fi repeater
+   and streaming sessions.
+
+Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
+---
+--- a/drivers/net/ethernet/mediatek/mtk_ppe.c
++++ b/drivers/net/ethernet/mediatek/mtk_ppe.c
+@@ -1372,22 +1372,22 @@ void mtk_ppe_start(struct mtk_ppe *ppe)
+ 	      FIELD_PREP(MTK_PPE_UNBIND_AGE_DELTA, 3);
+ 	ppe_w32(ppe, MTK_PPE_UNBIND_AGE, val);
+ 
+-	val = FIELD_PREP(MTK_PPE_BIND_AGE0_DELTA_UDP, 12) |
++	val = FIELD_PREP(MTK_PPE_BIND_AGE0_DELTA_UDP, 20) |
+ 	      FIELD_PREP(MTK_PPE_BIND_AGE0_DELTA_NON_L4, 1);
+ 	ppe_w32(ppe, MTK_PPE_BIND_AGE0, val);
+ 
+ 	val = FIELD_PREP(MTK_PPE_BIND_AGE1_DELTA_TCP_FIN, 1) |
+-	      FIELD_PREP(MTK_PPE_BIND_AGE1_DELTA_TCP, 7);
++	      FIELD_PREP(MTK_PPE_BIND_AGE1_DELTA_TCP, 15);
+ 	ppe_w32(ppe, MTK_PPE_BIND_AGE1, val);
+ 
+ 	val = MTK_PPE_BIND_LIMIT0_QUARTER | MTK_PPE_BIND_LIMIT0_HALF;
+ 	ppe_w32(ppe, MTK_PPE_BIND_LIMIT0, val);
+ 
+ 	val = MTK_PPE_BIND_LIMIT1_FULL |
+ 	      FIELD_PREP(MTK_PPE_BIND_LIMIT1_NON_L4, 1);
+ 	ppe_w32(ppe, MTK_PPE_BIND_LIMIT1, val);
+ 
+-	val = FIELD_PREP(MTK_PPE_BIND_RATE_BIND, 30) |
++	val = FIELD_PREP(MTK_PPE_BIND_RATE_BIND, 10) |
+ 	      FIELD_PREP(MTK_PPE_BIND_RATE_PREBIND, 1);
+ 	ppe_w32(ppe, MTK_PPE_BIND_RATE, val);
+ 

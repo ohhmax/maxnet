@@ -15,10 +15,14 @@ if [ "$REQUEST_METHOD" = "OPTIONS" ]; then
 fi
 
 if [ "$REQUEST_METHOD" = "POST" ]; then
-    read -r POST_DATA
+    POST_DATA=$(read_post_body 65536 2>/dev/null || true)
     ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 
     if [ "$ACTION" = "issue_duckdns" ]; then
+        if ! command -v acme.sh >/dev/null 2>&1 && [ ! -x /usr/bin/acme.sh ]; then
+            echo '{"status":"error","error":"ACME client (acme.sh) is not installed on this firmware."}'
+            exit 0
+        fi
         SUBDOMAIN=$(echo "$POST_DATA" | jq -r '.subdomain // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9-')
         TOKEN=$(echo "$POST_DATA" | jq -r '.token // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9-')
 

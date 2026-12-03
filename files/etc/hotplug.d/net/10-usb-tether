@@ -1,10 +1,10 @@
 #!/bin/sh
-# Bring up wan_usb automatically and optimize USB 3.0 High-Speed Tethering
+# Bring up wan_usb* automatically and optimize USB 3.0 High-Speed Tethering & Cellular Dongles
 case "$DEVICENAME" in
-    usb*|ncm*|rndis*) ;;
+    usb*|ncm*|rndis*|wwan*) ;;
     *)
         case "$INTERFACE" in
-            usb*|ncm*|rndis*) DEVICENAME="$INTERFACE" ;;
+            usb*|ncm*|rndis*|wwan*) DEVICENAME="$INTERFACE" ;;
             *) exit 0 ;;
         esac
         ;;
@@ -28,20 +28,32 @@ if [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || [ "$ACTION" = "change" ]; 
     echo 4096 > "/sys/class/net/$DEVICENAME/queues/rx-0/rps_flow_cnt" 2>/dev/null || true
     echo 8 > "/sys/class/net/$DEVICENAME/queues/tx-0/xps_cpus" 2>/dev/null || true
 
+    # CDC-NCM aggregation fallback and QMI raw-ip alignment for high-throughput USB 5G modems
+    NCM_SYS="/sys/class/net/$DEVICENAME/cdc_ncm"
+    if [ -d "$NCM_SYS" ]; then
+        echo 16384 > "$NCM_SYS/tx_max" 2>/dev/null || true
+        echo 16384 > "$NCM_SYS/rx_max" 2>/dev/null || true
+        echo 400 > "$NCM_SYS/tx_timer_usecs" 2>/dev/null || true
+    fi
+    if [ -w "/sys/class/net/$DEVICENAME/qmi/raw_ip" ]; then
+        echo Y > "/sys/class/net/$DEVICENAME/qmi/raw_ip" 2>/dev/null || true
+    fi
+
     for irq in $(awk -F: '/xhci/{gsub(/ /,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
         [ -w "/proc/irq/$irq/smp_affinity" ] && echo 8 > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
     done
 
     # Match carrier cellular path MTU (1400/1420) and bounded qlen (1000) to avoid rndis_host NETDEV WATCHDOG TX stalls
     USB_SEC="usb0"
-    NET_SEC="wan_usb"
+    NET_SEC=""
     case "$DEVICENAME" in
+        usb0) NET_SEC="wan_usb" ;;
         usb[1-5])
             USB_SEC="$DEVICENAME"
             NET_SEC="wan_usb${DEVICENAME#usb}"
             ;;
     esac
-    USB_MTU=$(uci -q get "usb_wan.${USB_SEC}.mtu" || uci -q get "network.${NET_SEC}.mtu" || echo 1420)
+    USB_MTU=$(uci -q get "usb_wan.${USB_SEC}.mtu" || uci -q get "network.${NET_SEC:-wan_usb}.mtu" || echo 1420)
     [ -z "$USB_MTU" ] && USB_MTU=1420
     ip link set "$DEVICENAME" mtu "$USB_MTU" qlen 1000 2>/dev/null || ifconfig "$DEVICENAME" mtu "$USB_MTU" txqueuelen 1000 2>/dev/null || true
 
@@ -62,25 +74,6 @@ if [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || [ "$ACTION" = "change" ]; 
     sysctl -w "net.ipv6.conf.$DEVICENAME.router_solicitations=3" >/dev/null 2>&1 || true
     ip link set "$DEVICENAME" allmulticast on 2>/dev/null || true
 
-    ifup "$NET_SEC"
-
-    # Wait for gateway IP address assignment and update ADB-Forward redirect only if defined and changed
-    (
-        for i in $(seq 1 15); do
-            sleep 1
-            gw=$(ip route show default dev "$DEVICENAME" 2>/dev/null | awk '{print $3}' | head -n 1)
-            if [ -n "$gw" ]; then
-                if uci -q get firewall.adb_forward >/dev/null 2>&1; then
-                    cur_dest=$(uci -q get firewall.adb_forward.dest_ip)
-                    if [ "$cur_dest" != "$gw" ]; then
-                        uci set firewall.adb_forward.dest_ip="$gw"
-                        uci commit firewall
-                        /etc/init.d/firewall reload >/dev/null 2>&1
-                    fi
-                fi
-                break
-            fi
-        done
-    ) &
+    [ -n "$NET_SEC" ] && ifup "$NET_SEC" 2>/dev/null || true
 fi
 exit 0

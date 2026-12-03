@@ -7,26 +7,15 @@ echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo ""
 
-[ "$REQUEST_METHOD" = "POST" ] && [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null && POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+. /www/cgi-bin/lib/ip_validate.sh 2>/dev/null || . "$(dirname "$0")/lib/ip_validate.sh" 2>/dev/null || exit 1
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+
+if [ "$REQUEST_METHOD" = "POST" ] && [ -z "${POST_DATA:-}" ] && [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null; then
+    POST_DATA=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+fi
 
 ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
-
-is_valid_ipv4() {
-    local ip="$1"
-    [ -z "$ip" ] && return 1
-    echo "$ip" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
-    local o1 o2 o3 o4
-    o1=$(echo "$ip" | cut -d. -f1)
-    o2=$(echo "$ip" | cut -d. -f2)
-    o3=$(echo "$ip" | cut -d. -f3)
-    o4=$(echo "$ip" | cut -d. -f4)
-    [ "$o1" -ge 0 ] && [ "$o1" -le 255 ] && \
-    [ "$o2" -ge 0 ] && [ "$o2" -le 255 ] && \
-    [ "$o3" -ge 0 ] && [ "$o3" -le 255 ] && \
-    [ "$o4" -ge 0 ] && [ "$o4" -le 255 ] || return 1
-    return 0
-}
 
 is_valid_mac() {
     echo "$1" | grep -Eq '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'
@@ -44,8 +33,8 @@ if [ "$ACTION" = "add_lease" ]; then
         echo '{"status": "error", "message": "Invalid MAC address (format AA:BB:CC:DD:EE:FF)."}'
         exit 0
     fi
-    if ! is_valid_ipv4 "$L_IP"; then
-        echo '{"status": "error", "message": "Invalid static IPv4 address."}'
+    if ! is_valid_usable_ipv4 "$L_IP"; then
+        echo '{"status": "error", "message": "Invalid static IPv4 address (must be a valid unicast host IP)."}'
         exit 0
     fi
 
@@ -108,10 +97,25 @@ if [ "$ACTION" = "set_wan" ]; then
         uci -q delete network.wan.netmask
         uci -q delete network.wan.gateway
     elif [ "$WAN_P" = "static" ]; then
+        WAN_IP_VAL=$(echo "$WAN_IP_VAL" | tr -d ' ')
+        WAN_NM=$(echo "${WAN_NM:-255.255.255.0}" | tr -d ' ')
+        WAN_GW=$(echo "$WAN_GW" | tr -d ' ')
+        REL_ERR=$(validate_ipv4_network_relation "$WAN_IP_VAL" "$WAN_NM" "$WAN_GW") || {
+            jq -cn --arg msg "$REL_ERR" '{status:"error",message:$msg}'
+            exit 0
+        }
+        if [ -n "$(printf '%s' "$WAN_DNS" | tr -d ' ,\t\r\n')" ]; then
+            WAN_DNS=$(normalize_dns_list "$WAN_DNS" 1) || {
+                echo '{"status":"error","message":"Invalid WAN DNS server IP address."}'
+                exit 0
+            }
+        else
+            WAN_DNS=""
+        fi
         uci set network.wan.proto="static"
-        [ -n "$WAN_IP_VAL" ] && uci set network.wan.ipaddr="$WAN_IP_VAL"
-        [ -n "$WAN_NM" ] && uci set network.wan.netmask="$WAN_NM"
-        [ -n "$WAN_GW" ] && uci set network.wan.gateway="$WAN_GW"
+        uci set network.wan.ipaddr="$WAN_IP_VAL"
+        uci set network.wan.netmask="$WAN_NM"
+        [ -n "$WAN_GW" ] && uci set network.wan.gateway="$WAN_GW" || uci -q delete network.wan.gateway
         if [ -n "$WAN_DNS" ]; then
             uci -q delete network.wan.dns
             for s in $WAN_DNS; do uci add_list network.wan.dns="$s"; done
@@ -216,19 +220,10 @@ if [ "$ACTION" = "set" ]; then
 
     # Device Hostname
     if [ -n "$DEV_HOST" ]; then
-        ACTIVE_LAN_IP="${LAN_IP:-$OLD_LAN_IP}"
-        ACTIVE_LAN_IP=$(echo "$ACTIVE_LAN_IP" | awk '{print $1}' | cut -d/ -f1)
-        [ -z "$ACTIVE_LAN_IP" ] && ACTIVE_LAN_IP="10.0.0.1"
         uci -q set system.@system[0].hostname="$DEV_HOST"
         uci commit system
         echo "$DEV_HOST" > /proc/sys/kernel/hostname 2>/dev/null
-        h_lower=$(echo "$DEV_HOST" | tr 'A-Z' 'a-z')
-        sed -i "s/127.0.0.1 localhost.*/127.0.0.1 localhost/" /etc/hosts 2>/dev/null
-        sed -i "/^${ACTIVE_LAN_IP} /d;/^${OLD_LAN_IP} /d" /etc/hosts 2>/dev/null
-        echo "${ACTIVE_LAN_IP} ${h_lower}.lan ${h_lower}.local ${DEV_HOST} maxnet.local maxnet.lan maxnet smb.local smb.lan disk.local disk.lan" >> /etc/hosts
-        echo "${ACTIVE_LAN_IP} ${h_lower}.local maxnet.local maxnet.lan maxnet" > /etc/avahi/hosts 2>/dev/null
-        killall -HUP dnsmasq 2>/dev/null
-        /etc/init.d/avahi-daemon reload 2>/dev/null || /etc/init.d/avahi-daemon restart 2>/dev/null
+        type sync_router_identity_hosts >/dev/null 2>&1 && sync_router_identity_hosts
     fi
 
     # Custom MAC Address Override
@@ -238,27 +233,51 @@ if [ "$ACTION" = "set" ]; then
         uci set network.lan.macaddr="$CUST_MAC"
     fi
 
-    if [ -n "$LAN_IP" ]; then
-        if ! is_valid_ipv4 "$LAN_IP"; then
-            echo '{"status": "error", "message": "Invalid LAN IP address."}'
+    LAN_IP_TRIM=$(printf '%s' "$LAN_IP" | tr -d ' ')
+    NETMASK_TRIM=$(printf '%s' "$NETMASK" | tr -d ' ')
+    GATEWAY_TRIM=$(printf '%s' "$GATEWAY" | tr -d ' ')
+    [ "$GATEWAY_TRIM" = "null" ] && GATEWAY_TRIM=""
+    EFF_IP="${LAN_IP_TRIM:-${OLD_LAN_IP%% *}}"
+    EFF_IP="${EFF_IP%%/*}"
+    EFF_MASK="${NETMASK_TRIM:-${OLD_NETMASK:-255.255.255.0}}"
+
+    if [ -n "$LAN_IP_TRIM" ] || [ -n "$NETMASK_TRIM" ] || [ -n "$GATEWAY_TRIM" ]; then
+        if [ -n "$NETMASK_TRIM" ] && ! is_valid_subnet_mask "$NETMASK_TRIM"; then
+            echo '{"status": "error", "message": "Invalid subnet mask format (e.g. 255.255.255.0)."}'
             exit 0
         fi
+        if [ -n "$LAN_IP_TRIM" ] || [ -n "$GATEWAY_TRIM" ]; then
+            REL_ERR=$(validate_ipv4_network_relation "$EFF_IP" "$EFF_MASK" "$GATEWAY_TRIM") || {
+                jq -cn --arg msg "$REL_ERR" '{status:"error",message:$msg}'
+                exit 0
+            }
+        fi
+    fi
+
+    NORM_DNS=""
+    if [ -n "$DNS" ] && [ "$DNS" != "null" ] && [ -n "$(printf '%s' "$DNS" | tr -d ' ,\t\r\n')" ]; then
+        NORM_DNS=$(normalize_dns_list "$DNS" 1) || {
+            echo '{"status": "error", "message": "Invalid DNS server IP address (use space or comma separated IPv4/IPv6)."}'
+            exit 0
+        }
+    fi
+
+    if [ -n "$LAN_IP_TRIM" ]; then
+        LAN_IP="$LAN_IP_TRIM"
         uci set network.lan.ipaddr="$LAN_IP"
     fi
 
-    [ -n "$NETMASK" ] && uci set network.lan.netmask="$NETMASK"
+    [ -n "$NETMASK_TRIM" ] && { NETMASK="$NETMASK_TRIM"; uci set network.lan.netmask="$NETMASK"; }
 
-    if [ -n "$GATEWAY" ] && [ "$GATEWAY" != "null" ] && [ "$GATEWAY" != "" ]; then
-        if is_valid_ipv4 "$GATEWAY"; then
-            uci set network.lan.gateway="$GATEWAY"
-        fi
-    else
+    if [ -n "$GATEWAY_TRIM" ]; then
+        uci set network.lan.gateway="$GATEWAY_TRIM"
+    elif [ "$GATEWAY" = "" ] || [ "$GATEWAY" = "null" ]; then
         uci -q delete network.lan.gateway
     fi
 
-    if [ -n "$DNS" ] && [ "$DNS" != "null" ]; then
+    if [ -n "$NORM_DNS" ]; then
         uci -q delete network.lan.dns
-        for srv in $DNS; do
+        for srv in $NORM_DNS; do
             [ -n "$srv" ] && uci add_list network.lan.dns="$srv"
         done
     fi
@@ -273,27 +292,55 @@ if [ "$ACTION" = "set" ]; then
     fi
 
     # Apply IPv6 Configuration
+    reload_v6=0
     if [ "$IPV6_EN" = "1" ]; then
+        uci -q delete network.wan6.disabled
+        uci set network.lan.ip6assign='60'
         uci set dhcp.lan.ra='server'
+        uci set dhcp.lan.dhcpv6='server'
         uci set dhcp.lan.ra_slaac='1'
         uci set dhcp.lan.ra_default='1'
+        uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
+        uci -q add_list dhcp.lan.ra_flags='managed-config'
+        uci -q add_list dhcp.lan.ra_flags='other-config'
         sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1
+        reload_v6=1
     elif [ "$IPV6_EN" = "0" ]; then
         uci set dhcp.lan.ra='disabled'
         uci set dhcp.lan.dhcpv6='disabled'
         sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1
+        reload_v6=1
+    fi
+
+    if [ -n "$IPV6_WAN" ] && [ "$IPV6_WAN" != "null" ]; then
+        case "$IPV6_WAN" in
+            disabled|off)
+                uci set network.wan6.disabled='1'
+                ;;
+            dhcpv6|auto|slaac|static|6in4|6rd)
+                uci -q delete network.wan6.disabled
+                [ "$IPV6_WAN" = "auto" ] || [ "$IPV6_WAN" = "slaac" ] && IPV6_WAN="dhcpv6"
+                uci set network.wan6.proto="$IPV6_WAN"
+                uci set network.wan6.reqaddress='try'
+                uci set network.wan6.reqprefix='auto'
+                ;;
+        esac
+        reload_v6=1
     fi
 
     if [ -n "$IPV6_RA" ]; then
         [ "$IPV6_RA" = "1" ] && uci set dhcp.lan.ra='server' || uci set dhcp.lan.ra='disabled'
+        reload_v6=1
     fi
 
     if [ -n "$IPV6_DHCP6" ]; then
         [ "$IPV6_DHCP6" = "1" ] && uci set dhcp.lan.dhcpv6='server' || uci set dhcp.lan.dhcpv6='disabled'
+        reload_v6=1
     fi
 
     if [ -n "$IPV6_ULA" ] && [ "$IPV6_ULA" != "null" ]; then
         uci set network.globals.ula_prefix="$IPV6_ULA"
+        reload_v6=1
     fi
 
     if [ -n "$IPV6_PRIV" ]; then
@@ -328,6 +375,7 @@ if [ "$ACTION" = "set" ]; then
     uci commit dhcp
     [ $reload_fw -eq 1 ] && uci commit firewall && (/sbin/fw4 reload >/dev/null 2>&1) &
     (/etc/init.d/dnsmasq restart >/dev/null 2>&1) &
+    [ $reload_v6 -eq 1 ] && (/etc/init.d/network reload >/dev/null 2>&1; /etc/init.d/odhcpd restart >/dev/null 2>&1) &
 
     if [ -n "$LAN_IP" ] && [ "$LAN_IP" != "$OLD_LAN_IP" ]; then
         REBOOT_REQ="true"
@@ -359,7 +407,10 @@ if [ "$ACTION" = "set" ]; then
 fi
 
 # DEFAULT: GET NETWORK CONFIG
-LAN_IP=$(uci -q get network.lan.ipaddr | cut -d' ' -f1)
+LAN_PROTO=$(uci -q get network.lan.proto || echo 'static')
+[ -n "$LAN_PROTO" ] || LAN_PROTO="static"
+LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || true)
+[ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr | cut -d' ' -f1 | cut -d/ -f1)
 [ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
 NETMASK=$(uci -q get network.lan.netmask || echo '255.255.255.0')
 GATEWAY=$(uci -q get network.lan.gateway || echo '')
@@ -383,7 +434,8 @@ IPV6_PRIV=$(cat /proc/sys/net/ipv6/conf/all/use_tempaddr 2>/dev/null || echo '0'
 
 IPV6_LAN_ADDR=$(ip -6 -o addr show dev br-lan scope global 2>/dev/null | awk '{print $4}' | head -n 1)
 [ -z "$IPV6_LAN_ADDR" ] && IPV6_LAN_ADDR="fd00::1/60"
-IPV6_WAN_ADDR=$(ip -6 -o addr show dev usb0 scope global 2>/dev/null | awk '{print $4}' | head -n 1)
+IPV6_WAN_ADDR=$(ubus -t 2 call network.interface.wan6 status 2>/dev/null | jq -r '(."ipv6-address"[0] | if .address then (.address + "/" + ((.mask // 64)|tostring)) else empty end) // (."ipv6-prefix"[0] | if .address then (.address + "/" + ((.mask // 56)|tostring)) else empty end) // empty' 2>/dev/null || true)
+[ -z "$IPV6_WAN_ADDR" ] && IPV6_WAN_ADDR=$(ip -6 -o addr show scope global 2>/dev/null | awk '$2 != "br-lan" && $2 != "lo" {print $4; exit}')
 [ -z "$IPV6_WAN_ADDR" ] && IPV6_WAN_ADDR="--"
 
 # Hardware acceleration & firewall tuning
@@ -391,6 +443,11 @@ FLOW_OFF=$(uci -q get firewall.@defaults[0].flow_offloading || echo '0')
 FLOW_OFF_HW=$(uci -q get firewall.@defaults[0].flow_offloading_hw || echo '0')
 MSS_CLAMP=$(uci -q get firewall.@zone[1].mtu_fix || echo '1')
 DNS_REBIND=$(uci -q get dhcp.@dnsmasq[0].rebind_protection || echo '1')
+OP_ROLE=$(uci -q get maxnet_mesh.local.mode || echo 'router')
+NAT_MASK=$(uci -q get firewall.@zone[1].masq || echo '1')
+[ -z "$NAT_MASK" ] && NAT_MASK=0
+SQM_EN_VAL=$(uci -q get sqm.@queue[0].enabled || echo '0')
+[ -z "$SQM_EN_VAL" ] && SQM_EN_VAL=0
 
 # Extract static leases
 LEASES_JSON=$(uci -q show dhcp | grep '=host$' | cut -d'=' -f1 | while read -r sec; do
@@ -406,6 +463,8 @@ dev_sec=$(uci -q show network | grep "\.name='br-lan'" | cut -d'.' -f2 | cut -d'
 [ -z "$dev_sec" ] && dev_sec="@device[0]"
 br_ports=$(uci -q get "network.$dev_sec.ports")
 wan_dis=$(uci -q get network.wan.disabled || echo "0")
+VLAN_FILT=$(uci -q get "network.${dev_sec}.vlan_filtering" || cat /sys/class/net/br-lan/bridge/vlan_filtering 2>/dev/null || echo '0')
+[ -z "$VLAN_FILT" ] && VLAN_FILT=0
 
 WAN_AS_LAN=false
 if echo "$br_ports" | grep -qw "wan" || [ "$wan_dis" = "1" ]; then
@@ -419,7 +478,7 @@ WAN_MTU_VAL=$(uci -q get network.wan.mtu || echo "1500")
 USB_MTU_VAL=$(uci -q get network.wan_usb.mtu || uci -q get usb_wan.usb0.mtu || echo "1420")
 WAN_CUST_MAC=$(uci -q get network.wan.macaddr || echo "")
 WAN_HW_MAC=$(cat /sys/class/net/wan/address 2>/dev/null || cat /sys/class/net/eth1/address 2>/dev/null || echo "")
-WAN_STATUS=$(ubus call network.interface.wan status 2>/dev/null || echo "{}")
+WAN_STATUS=$(ubus -t 2 call network.interface.wan status 2>/dev/null || echo "{}")
 WAN_IP=$(echo "$WAN_STATUS" | jq -r '.["ipv4-address"][0].address // "--"' 2>/dev/null)
 [ -z "$WAN_IP" ] && WAN_IP="--"
 WAN_UP=$(echo "$WAN_STATUS" | jq -r '.up // false' 2>/dev/null)
@@ -460,6 +519,11 @@ cat << JSON
   "flow_offloading_hw": $FLOW_OFF_HW,
   "mss_clamping": $MSS_CLAMP,
   "dns_rebind": $DNS_REBIND,
+  "operation_mode": "$OP_ROLE",
+  "bridge_ports": "$br_ports",
+  "vlan_filtering": $VLAN_FILT,
+  "nat_enabled": $NAT_MASK,
+  "sqm_enabled": $SQM_EN_VAL,
   "wan_as_lan": $WAN_AS_LAN,
   "static_leases": $LEASES_JSON,
   "wan": {
@@ -478,7 +542,7 @@ cat << JSON
       "id": "lan",
       "name": "LAN Bridge",
       "device": "br-lan",
-      "proto": "static",
+      "proto": "$LAN_PROTO",
       "ip": "$LAN_IP",
       "netmask": "$NETMASK",
       "mac": "$HW_MAC",

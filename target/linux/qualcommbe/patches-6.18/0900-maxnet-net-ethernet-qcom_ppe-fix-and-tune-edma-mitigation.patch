@@ -1,0 +1,63 @@
+From: Mahendra Mali (Max) <max@maxnet.lan>
+Date: Tue, 02 Dec 2026 01:38:00 +0530
+Subject: [PATCH] net: ethernet: qualcomm: ppe: fix EDMA mitigation timer params and lower TX interrupt latency
+
+================================================================================
+MAXNET High-Performance Kernel Engine & Hardware Architecture Optimization
+Engineered & Developed by Mahendra Mali (Max) for MAXNET Router OS
+Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+================================================================================
+
+1. Fix upstream EDMA bug where edma_cfg_rx_desc_ring_configure() and
+   edma_cfg_txcmpl_ring_configure() validated edma_rx_mitigation_timer and
+   edma_tx_mitigation_timer but passed hardcoded *_DEF constants to hardware.
+2. Lower default EDMA TX mitigation timer from 250us to 25us to eliminate 0.25ms
+   TX completion interrupt stalls per hop under low-latency workloads.
+3. Raise default EDMA RX NAPI budget from 128 to 256 for multi-gigabit bursts.
+
+Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_cfg_rx.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_cfg_rx.c
+@@ -203,7 +203,7 @@
+ 	}
+ 
+ 	/* Configure the Mitigation timer */
+-	data = EDMA_MICROSEC_TO_TIMER_UNIT(EDMA_RX_MITIGATION_TIMER_DEF,
++	data = EDMA_MICROSEC_TO_TIMER_UNIT(edma_rx_mitigation_timer,
+ 					   ppe_dev->clk_rate / MHZ);
+ 	data = ((data & EDMA_RX_MOD_TIMER_INIT_MASK)
+ 			<< EDMA_RX_MOD_TIMER_INIT_SHIFT);
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_cfg_rx.h
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_cfg_rx.h
+@@ -6,7 +6,7 @@
+ #define __EDMA_CFG_RX__
+ 
+ /* Rx default NAPI budget */
+-#define EDMA_RX_NAPI_WORK_DEF		128
++#define EDMA_RX_NAPI_WORK_DEF		256
+ 
+ /* RX minimum NAPI budget */
+ #define EDMA_RX_NAPI_WORK_MIN		16
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_cfg_tx.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_cfg_tx.c
+@@ -188,7 +188,7 @@
+ 	}
+ 
+ 	/* Configure the Mitigation timer. */
+-	data = EDMA_MICROSEC_TO_TIMER_UNIT(EDMA_TX_MITIGATION_TIMER_DEF,
++	data = EDMA_MICROSEC_TO_TIMER_UNIT(edma_tx_mitigation_timer,
+ 					   ppe_dev->clk_rate / MHZ);
+ 	data = ((data & EDMA_TX_MOD_TIMER_INIT_MASK)
+ 		<< EDMA_TX_MOD_TIMER_INIT_SHIFT);
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_cfg_tx.h
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_cfg_tx.h
+@@ -10,7 +10,7 @@
+ #define EDMA_TX_NAPI_WORK_MAX	512
+ 
+ /* Tx mitigation timer's default value. */
+-#define EDMA_TX_MITIGATION_TIMER_DEF	250
++#define EDMA_TX_MITIGATION_TIMER_DEF	25
+ 
+ /* Tx mitigation timer's minimum value in microseconds */
+ #define EDMA_TX_MITIGATION_TIMER_MIN	0

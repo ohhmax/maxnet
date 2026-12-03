@@ -1,0 +1,634 @@
+#!/bin/sh
+# ==============================================================================
+# MAXNET Universal Router Role & Mesh Transition Engine
+# Supports ALL 6 Roles across Qualcomm IPQ95xx & MediaTek Filogic models:
+#   1) router    : Main Router (WAN, LAN, DHCP, NAT, Firewall, DNS, QoS, Mesh Controller)
+#   2) mesh_node : Mesh Node (Push Join, SSID Sync, 802.11r/k/v Roaming, Backhaul)
+#   3) ap        : Access Point (Standalone Non-Mesh LAN/Wi-Fi + ETH Backhaul)
+#   4) repeater  : Wi-Fi Repeater (WWAN Uplink + relayd L2 Extender)
+#   5) bridge    : Bridge (br-lan L2 Switch + WAN/LAN Port Map + 802.1Q VLAN)
+#   6) wisp      : WISP (Wi-Fi WAN + NAT + Firewall + Local DHCP + Local Wi-Fi)
+# ==============================================================================
+
+TARGET_MODE="${1:-router}"
+AP_IP_MODE="${2:-dhcp}"
+STATIC_IP="${3:-}"
+STATIC_MASK="${4:-255.255.255.0}"
+STATIC_GW="${5:-}"
+STATIC_DNS="${6:-}"
+EXTRA_ARG1="${7:-}"
+EXTRA_ARG2="${8:-}"
+
+CFG="maxnet_mesh"
+CFG_FILE="/etc/config/maxnet_mesh"
+
+ensure_cfg() {
+    if [ ! -f "$CFG_FILE" ]; then
+        cat << 'EOF_MESH' > "$CFG_FILE"
+
+config settings 'local'
+	option mode 'router'
+	option ap_ip_mode 'dhcp'
+	option auto_sync_wifi '1'
+	option roaming_enabled '1'
+EOF_MESH
+        chmod 600 "$CFG_FILE"
+    fi
+}
+
+gen_hex32() {
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -hex 32 2>/dev/null
+    else
+        head -c 32 /dev/urandom | hexdump -ve '1/1 "%02x"'
+    fi
+}
+
+compute_mobility_domain() {
+    local ctrl_id="$1"
+    [ -z "$ctrl_id" ] && ctrl_id=$(uci -q get "${CFG}.local.device_id" || cat /sys/class/net/br-lan/address 2>/dev/null || echo "maxnet")
+    printf 'maxnet-ft-domain-v1|%s' "$(printf '%s' "$ctrl_id" | tr 'A-Z' 'a-z')" | sha256sum 2>/dev/null | head -c 4
+}
+
+find_br_lan_device_sec() {
+    local s
+    s=$(uci -q show network | grep "\.name='br-lan'" | cut -d'.' -f2 | cut -d'=' -f1 | head -n1)
+    [ -z "$s" ] && s="@device[0]"
+    printf '%s' "$s"
+}
+
+get_all_physical_ports() {
+    # Discover DSA/PPE switch ports safely without picking up CPU conduit eth0
+    local ports="" p
+    if [ -r /etc/board.json ] && command -v jq >/dev/null 2>&1; then
+        ports=$(jq -r '[(.network.lan.ports // []), [(.network.wan.device // empty)]] | flatten | unique | .[]' /etc/board.json 2>/dev/null | tr '\n' ' ')
+    fi
+    if [ -z "$(printf '%s' "$ports" | tr -d ' ')" ]; then
+        for p in lan1 lan2 lan3 lan4 lan5 wan; do
+            [ -d "/sys/class/net/$p" ] && ports="$ports $p"
+        done
+    fi
+    [ -z "$(printf '%s' "$ports" | tr -d ' ')" ] && ports="lan1 lan2 lan3 lan4 wan"
+    printf '%s' "$ports" | xargs
+}
+
+get_default_lan_ports() {
+    local ports=""
+    if [ -r /etc/board.json ] && command -v jq >/dev/null 2>&1; then
+        ports=$(jq -r '(.network.lan.ports // []) | .[]' /etc/board.json 2>/dev/null | tr '\n' ' ')
+    fi
+    if [ -z "$(printf '%s' "$ports" | tr -d ' ')" ]; then
+        for p in lan1 lan2 lan3 lan4; do
+            [ -d "/sys/class/net/$p" ] && ports="$ports $p"
+        done
+    fi
+    [ -z "$(printf '%s' "$ports" | tr -d ' ')" ] && ports="lan1 lan2 lan3 lan4"
+    printf '%s' "$ports" | xargs
+}
+
+snapshot_router_backup_once() {
+    local cur_mode="$1"
+    if [ "$cur_mode" != "router" ] && [ "$cur_mode" != "wisp" ]; then
+        return 0
+    fi
+    local old_ips old_ip old_mask old_ign old_wan_proto old_wan_dis
+    old_ips=$(uci -q get network.lan.ipaddr || echo "10.0.0.1")
+    old_ip=$(printf '%s\n' "$old_ips" | tr ' ' '\n' | grep -v '^10\.0\.0\.254' | head -n1 | cut -d/ -f1)
+    [ -z "$old_ip" ] && old_ip="10.0.0.1"
+    old_mask=$(uci -q get network.lan.netmask || echo "255.255.255.0")
+    old_ign=$(uci -q get dhcp.lan.ignore || echo "0")
+    old_wan_proto=$(uci -q get network.wan.proto || echo "dhcp")
+    old_wan_dis=$(uci -q get network.wan.disabled || echo "0")
+
+    uci -q set "${CFG}.backup=backup"
+    uci -q set "${CFG}.backup.lan_ip=$old_ip"
+    uci -q set "${CFG}.backup.has_alias=0"
+    uci -q set "${CFG}.backup.netmask=$old_mask"
+    uci -q set "${CFG}.backup.dhcp_ignore=$old_ign"
+    uci -q set "${CFG}.backup.wan_proto=$old_wan_proto"
+    uci -q set "${CFG}.backup.wan_disabled=$old_wan_dis"
+}
+
+clear_bridge_vlans() {
+    local dev_sec
+    dev_sec=$(find_br_lan_device_sec)
+    uci -q delete "network.${dev_sec}.vlan_filtering"
+    for vsec in $(uci -q show network | sed -n 's/^network\.\([^=]*\)=bridge-vlan$/\1/p'); do
+        uci -q delete "network.${vsec}"
+    done
+    uci -q set "network.lan.device=br-lan"
+}
+
+apply_bridge_ports_list() {
+    local dev_sec="$1"
+    local req_ports="$2"
+    uci -q delete "network.${dev_sec}.ports"
+    for p in $req_ports; do
+        case "$p" in
+            wan|lan[0-9]|lan[0-9][0-9])
+                uci -q add_list "network.${dev_sec}.ports=$p"
+                ;;
+        esac
+    done
+}
+
+apply_upstream_ip_config() {
+    local ip_mode="${1:-dhcp}"
+    local s_ip="$2"
+    local s_mask="${3:-255.255.255.0}"
+    local s_gw="$4"
+    local s_dns="$5"
+    local role_name="${6:-ap}"
+
+    uci -q delete network.lan.ipaddr
+    uci -q delete network.lan.gateway
+    uci -q delete network.lan.dns
+    uci -q delete network.lan.hostname
+    uci -q delete network.lan.ip6assign
+    uci -q delete network.globals.ula_prefix
+    uci -q delete network.lan6
+    uci -q delete dhcp.wwan
+
+    if [ "$ip_mode" = "static" ] && [ -n "$s_ip" ]; then
+        uci -q set network.lan.proto='static'
+        uci -q set network.lan.ipaddr="$s_ip"
+        uci -q set network.lan.netmask="$s_mask"
+        [ -n "$s_gw" ] && uci -q set network.lan.gateway="$s_gw"
+        if [ -n "$s_dns" ]; then
+            for s in $s_dns; do uci -q add_list "network.lan.dns=$s"; done
+        elif [ -n "$s_gw" ]; then
+            uci -q add_list "network.lan.dns=$s_gw"
+            uci -q add_list "network.lan.dns=1.1.1.1"
+        fi
+        uci -q set "${CFG}.local=settings"
+        uci -q set "${CFG}.local.ap_ip_mode=static"
+        uci -q set "${CFG}.local.ap_static_ip=$s_ip"
+    else
+        local host_name
+        host_name=$(uci -q get system.@system[0].hostname || echo "MAXNET-NODE")
+        uci -q delete network.lan.netmask
+        uci -q set network.lan.proto='dhcp'
+        uci -q set network.lan.hostname="$host_name"
+        uci -q set "${CFG}.local=settings"
+        uci -q set "${CFG}.local.ap_ip_mode=dhcp"
+        uci -q delete "${CFG}.local.ap_static_ip"
+    fi
+
+    # Enable IPv6 client management (DHCPv6 + SLAAC RA) on bridge roles
+    uci -q set network.lan6=interface
+    uci -q set network.lan6.device='@lan'
+    uci -q set network.lan6.proto='dhcpv6'
+    uci -q set network.lan6.reqaddress='try'
+    uci -q set network.lan6.reqprefix='no'
+    sysctl -w net.ipv6.conf.br-lan.accept_ra=2 >/dev/null 2>&1 || true
+
+    uci -q set dhcp.lan.ignore='1'
+    uci -q set dhcp.lan.dhcpv4='disabled'
+    uci -q set dhcp.lan.ra='disabled'
+    uci -q set dhcp.lan.dhcpv6='disabled'
+    uci -q set dhcp.lan.ndp='disabled'
+    uci -q delete dhcp.lan.force
+    uci -q delete dhcp.lan.dhcp_option
+    uci -q set "${CFG}.local.mode=$role_name"
+}
+
+restore_lan_dhcp_server() {
+    local restore_ip restore_mask
+    restore_ip=$(uci -q get "${CFG}.backup.lan_ip" || echo "10.0.0.1")
+    [ -z "$restore_ip" ] && restore_ip="10.0.0.1"
+    restore_mask=$(uci -q get "${CFG}.backup.netmask" || echo "255.255.255.0")
+    [ -z "$restore_mask" ] && restore_mask="255.255.255.0"
+
+    uci -q delete network.lan6
+    uci -q delete network.wwan6
+    uci -q delete dhcp.wwan
+    uci -q delete network.lan.ipaddr
+    uci -q delete network.lan.gateway
+    uci -q delete network.lan.dns
+    uci -q delete network.lan.hostname
+    uci -q set network.lan.proto='static'
+    uci -q set network.lan.ipaddr="$restore_ip"
+    uci -q set network.lan.netmask="$restore_mask"
+    uci -q set network.globals.ula_prefix="$(uci -q get network.globals.ula_prefix || echo 'fd00::/48')"
+    uci -q set network.lan.ip6assign='60'
+    uci -q add_list network.lan.dns="1.1.1.1"
+    uci -q add_list network.lan.dns="8.8.8.8"
+
+    uci -q set dhcp.lan.ignore='0'
+    uci -q set dhcp.lan.dhcpv4='server'
+    uci -q set dhcp.lan.ra='server'
+    uci -q set dhcp.lan.dhcpv6='server'
+    uci -q set dhcp.lan.ndp='disabled'
+    uci -q set dhcp.lan.ra_slaac='1'
+    uci -q set dhcp.lan.ra_default='1'
+    uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
+    uci -q add_list dhcp.lan.ra_flags='managed-config'
+    uci -q add_list dhcp.lan.ra_flags='other-config'
+    uci -q delete dhcp.lan.dns 2>/dev/null || true
+    uci -q set dhcp.lan.force='1'
+    uci -q delete dhcp.lan.dhcp_option
+    uci -q add_list dhcp.lan.dhcp_option="3,$restore_ip"
+    uci -q add_list dhcp.lan.dhcp_option="6,$restore_ip,1.1.1.1,8.8.8.8"
+}
+
+hostapd_supports_opt() {
+    local opt="$1" bin=""
+    [ -e /usr/sbin/wpad ] && bin=/usr/sbin/wpad
+    [ -z "$bin" ] && [ -e /usr/sbin/hostapd ] && bin=/usr/sbin/hostapd
+    [ -n "$bin" ] && tr '\0' '\n' < "$bin" 2>/dev/null | grep -Fxq "$opt"
+}
+
+set_local_roaming_state() {
+    local enable="$1"
+    local mob_dom="$2"
+    local bss_ok=0
+    hostapd_supports_opt "bss_transition" && bss_ok=1
+    [ -z "$mob_dom" ] && mob_dom=$(compute_mobility_domain "$(uci -q get ${CFG}.local.paired_controller_id || uci -q get ${CFG}.local.device_id)")
+    for sec in default_radio0 default_radio1; do
+        uci -q get "wireless.${sec}" >/dev/null 2>&1 || continue
+        local enc
+        enc=$(uci -q get "wireless.${sec}.encryption" || echo "none")
+        if [ "$enable" = "1" ]; then
+            if [ "$enc" != "none" ] && [ -n "$enc" ]; then
+                uci -q set "wireless.${sec}.ieee80211r=1"
+                uci -q set "wireless.${sec}.ft_over_ds=1"
+                uci -q set "wireless.${sec}.ft_psk_generate_local=1"
+                uci -q set "wireless.${sec}.mobility_domain=$mob_dom"
+            else
+                uci -q set "wireless.${sec}.ieee80211r=0"
+            fi
+            uci -q set "wireless.${sec}.ieee80211k=1"
+            uci -q set "wireless.${sec}.rrm_neighbor_report=1"
+            uci -q set "wireless.${sec}.rrm_beacon_report=1"
+            if [ "$bss_ok" -eq 1 ]; then
+                uci -q set "wireless.${sec}.bss_transition=1"
+            else
+                uci -q delete "wireless.${sec}.bss_transition"
+            fi
+        else
+            uci -q set "wireless.${sec}.ieee80211r=0"
+        fi
+    done
+    uci -q commit wireless
+}
+
+clear_repeater_relay() {
+    uci -q delete network.repeater_bridge
+    if uci -q get wireless.wwan >/dev/null 2>&1; then
+        uci -q set wireless.wwan.disabled='1'
+        uci -q commit wireless
+    fi
+}
+
+ensure_wan_firewall_nat() {
+    local masq_val="$1"
+    local wan_z
+    wan_z=$(uci -q show firewall | sed -n "s/^firewall\.\(@zone\[[0-9]*\]\)\.name='wan'$/\1/p" | head -n1)
+    [ -z "$wan_z" ] && wan_z="@zone[1]"
+    if uci -q get "firewall.${wan_z}" >/dev/null 2>&1; then
+        uci -q set "firewall.${wan_z}.masq=$masq_val"
+        uci -q set "firewall.${wan_z}.masq6=$masq_val"
+        if [ "$masq_val" = "1" ]; then
+            uci -q set "firewall.${wan_z}.mtu_fix=1"
+        fi
+        uci -q commit firewall
+    fi
+}
+
+ensure_cfg
+CUR_MODE=$(uci -q get "${CFG}.local.mode" || echo "router")
+DEV_SEC=$(find_br_lan_device_sec)
+
+case "$TARGET_MODE" in
+    set_ap_ip|set_node_ip)
+        KEEP_MODE="$CUR_MODE"
+        case "$KEEP_MODE" in
+            mesh_node|ap|bridge|repeater) ;;
+            *) KEEP_MODE="mesh_node" ;;
+        esac
+        apply_upstream_ip_config "$AP_IP_MODE" "$STATIC_IP" "$STATIC_MASK" "$STATIC_GW" "$STATIC_DNS" "$KEEP_MODE"
+        uci -q commit "$CFG"
+        uci -q commit network
+        uci -q commit dhcp
+        chmod 600 "$CFG_FILE"
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+        /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+        /etc/init.d/network reload >/dev/null 2>&1 || true
+        /sbin/wifi reload >/dev/null 2>&1 || true
+        exit 0
+        ;;
+
+    set_roaming)
+        ROAM_FLAG="${AP_IP_MODE:-1}"
+        uci -q set "${CFG}.local=settings"
+        uci -q set "${CFG}.local.roaming_enabled=$ROAM_FLAG"
+        uci -q commit "$CFG"
+        chmod 600 "$CFG_FILE"
+        set_local_roaming_state "$ROAM_FLAG" ""
+        /sbin/wifi reload >/dev/null 2>&1 || true
+        exit 0
+        ;;
+
+    set_bridge_vlan)
+        # AP_IP_MODE=stp(0|1), STATIC_IP=ports, STATIC_MASK=vlan_en(0|1), STATIC_GW=vid, STATIC_DNS=tagged_ports, EXTRA_ARG1=untagged_ports
+        STP_VAL="${AP_IP_MODE:-0}"
+        BR_PORTS="${STATIC_IP:-$(get_all_physical_ports)}"
+        VLAN_EN="${STATIC_MASK:-0}"
+        VLAN_ID="${STATIC_GW:-1}"
+        TAGGED_PORTS="${STATIC_DNS:-}"
+        UNTAGGED_PORTS="${EXTRA_ARG1:-$BR_PORTS}"
+
+        clear_bridge_vlans
+        uci -q set "network.${DEV_SEC}.stp=$STP_VAL"
+        apply_bridge_ports_list "$DEV_SEC" "$BR_PORTS"
+        uci -q set "${CFG}.bridge=bridge_cfg"
+        uci -q set "${CFG}.bridge.stp=$STP_VAL"
+        uci -q set "${CFG}.bridge.ports=$BR_PORTS"
+        uci -q set "${CFG}.bridge.vlan_enabled=$VLAN_EN"
+        uci -q set "${CFG}.bridge.vlan_id=$VLAN_ID"
+        uci -q set "${CFG}.bridge.tagged_ports=$TAGGED_PORTS"
+        uci -q set "${CFG}.bridge.untagged_ports=$UNTAGGED_PORTS"
+
+        if [ "$VLAN_EN" = "1" ] && [ -n "$VLAN_ID" ]; then
+            uci -q set "network.${DEV_SEC}.vlan_filtering=1"
+            uci -q set "network.br_vlan_mgmt=bridge-vlan"
+            uci -q set "network.br_vlan_mgmt.device=br-lan"
+            uci -q set "network.br_vlan_mgmt.vlan=$VLAN_ID"
+            for p in $BR_PORTS; do
+                if printf ' %s ' "$TAGGED_PORTS" | grep -q " $p "; then
+                    uci -q add_list "network.br_vlan_mgmt.ports=${p}:t"
+                elif printf ' %s ' "$UNTAGGED_PORTS" | grep -q " $p "; then
+                    uci -q add_list "network.br_vlan_mgmt.ports=${p}:u*"
+                fi
+            done
+            uci -q set "network.lan.device=br-lan.${VLAN_ID}"
+        fi
+        uci -q commit "$CFG"
+        uci -q commit network
+        chmod 600 "$CFG_FILE"
+        /etc/init.d/network reload >/dev/null 2>&1 || true
+        /sbin/wifi reload >/dev/null 2>&1 || true
+        exit 0
+        ;;
+
+    mesh_node)
+        snapshot_router_backup_once "$CUR_MODE"
+        clear_bridge_vlans
+        clear_repeater_relay
+
+        SECRET=$(uci -q get "${CFG}.local.pairing_secret")
+        if [ -z "$SECRET" ] || [ "${#SECRET}" -lt 64 ]; then
+            SECRET=$(gen_hex32)
+            uci -q set "${CFG}.local=settings"
+            uci -q set "${CFG}.local.pairing_secret=$SECRET"
+        fi
+        ALL_PORTS=$(get_all_physical_ports)
+        apply_bridge_ports_list "$DEV_SEC" "$ALL_PORTS"
+        uci -q set network.wan.disabled='1'
+        uci -q set network.wan6.disabled='1'
+        ensure_wan_firewall_nat '0'
+
+        apply_upstream_ip_config "$AP_IP_MODE" "$STATIC_IP" "$STATIC_MASK" "$STATIC_GW" "$STATIC_DNS" "mesh_node"
+        uci -q set "${CFG}.local.auto_sync_wifi=1"
+        [ -z "$(uci -q get ${CFG}.local.roaming_enabled)" ] && uci -q set "${CFG}.local.roaming_enabled=1"
+        uci -q commit "$CFG"
+        uci -q commit network
+        uci -q commit dhcp
+        chmod 600 "$CFG_FILE"
+
+        set_local_roaming_state "$(uci -q get ${CFG}.local.roaming_enabled || echo 1)" ""
+        brctl addif br-lan wan 2>/dev/null || true
+        ip link set dev wan up 2>/dev/null || true
+        /sbin/ifdown wan >/dev/null 2>&1 || true
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+        /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+        /etc/init.d/network reload >/dev/null 2>&1 || true
+        ( sleep 1; ip -6 addr flush dev br-lan scope global deprecated 2>/dev/null || true ) &
+        /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        /sbin/wifi reload >/dev/null 2>&1 || true
+        ( sleep 3; curl -sS --max-time 4 "http://127.0.0.1:7682/mesh/local/join_now" >/dev/null 2>&1 || true ) &
+        ;;
+
+    ap)
+        snapshot_router_backup_once "$CUR_MODE"
+        clear_bridge_vlans
+        clear_repeater_relay
+
+        ALL_PORTS=$(get_all_physical_ports)
+        apply_bridge_ports_list "$DEV_SEC" "$ALL_PORTS"
+        uci -q set network.wan.disabled='1'
+        uci -q set network.wan6.disabled='1'
+        ensure_wan_firewall_nat '0'
+
+        # Standalone Access Point does NOT mesh-sync with any Main Router
+        uci -q delete "${CFG}.local.paired_controller_id"
+        uci -q delete "${CFG}.local.paired_controller_name"
+        uci -q delete "${CFG}.local.paired_controller_ip"
+        uci -q set "${CFG}.local.auto_sync_wifi=0"
+
+        apply_upstream_ip_config "$AP_IP_MODE" "$STATIC_IP" "$STATIC_MASK" "$STATIC_GW" "$STATIC_DNS" "ap"
+        uci -q commit "$CFG"
+        uci -q commit network
+        uci -q commit dhcp
+        chmod 600 "$CFG_FILE"
+
+        brctl addif br-lan wan 2>/dev/null || true
+        ip link set dev wan up 2>/dev/null || true
+        /sbin/ifdown wan >/dev/null 2>&1 || true
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+        /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+        /etc/init.d/network reload >/dev/null 2>&1 || true
+        ( sleep 1; ip -6 addr flush dev br-lan scope global deprecated 2>/dev/null || true ) &
+        /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        /sbin/wifi reload >/dev/null 2>&1 || true
+        ;;
+
+    bridge)
+        snapshot_router_backup_once "$CUR_MODE"
+        clear_bridge_vlans
+        clear_repeater_relay
+
+        ALL_PORTS=$(uci -q get "${CFG}.bridge.ports" || get_all_physical_ports)
+        STP_VAL=$(uci -q get "${CFG}.bridge.stp" || echo "0")
+        uci -q set "network.${DEV_SEC}.stp=$STP_VAL"
+        apply_bridge_ports_list "$DEV_SEC" "$ALL_PORTS"
+        uci -q set network.wan.disabled='1'
+        uci -q set network.wan6.disabled='1'
+        ensure_wan_firewall_nat '0'
+
+        uci -q delete "${CFG}.local.paired_controller_id"
+        uci -q delete "${CFG}.local.paired_controller_name"
+        uci -q delete "${CFG}.local.paired_controller_ip"
+
+        apply_upstream_ip_config "$AP_IP_MODE" "$STATIC_IP" "$STATIC_MASK" "$STATIC_GW" "$STATIC_DNS" "bridge"
+        uci -q commit "$CFG"
+        uci -q commit network
+        uci -q commit dhcp
+        chmod 600 "$CFG_FILE"
+
+        # Re-apply saved VLAN config if previously enabled
+        if [ "$(uci -q get ${CFG}.bridge.vlan_enabled)" = "1" ]; then
+            "$0" set_bridge_vlan "$STP_VAL" "$ALL_PORTS" "1" \
+                "$(uci -q get ${CFG}.bridge.vlan_id || echo 1)" \
+                "$(uci -q get ${CFG}.bridge.tagged_ports || echo wan)" \
+                "$(uci -q get ${CFG}.bridge.untagged_ports || echo lan1 lan2 lan3 lan4)"
+            exit 0
+        fi
+        brctl addif br-lan wan 2>/dev/null || true
+        ip link set dev wan up 2>/dev/null || true
+        /sbin/ifdown wan >/dev/null 2>&1 || true
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+        /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+        /etc/init.d/network reload >/dev/null 2>&1 || true
+        ( sleep 1; ip -6 addr flush dev br-lan scope global deprecated 2>/dev/null || true ) &
+        /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        /sbin/wifi reload >/dev/null 2>&1 || true
+        ;;
+
+    repeater)
+        snapshot_router_backup_once "$CUR_MODE"
+        clear_bridge_vlans
+
+        LAN_PORTS=$(get_default_lan_ports)
+        apply_bridge_ports_list "$DEV_SEC" "$LAN_PORTS"
+        uci -q set network.wan.disabled='1'
+        uci -q set network.wan6.disabled='1'
+        uci -q delete "${CFG}.local.paired_controller_id"
+        uci -q delete "${CFG}.local.paired_controller_name"
+        uci -q delete "${CFG}.local.paired_controller_ip"
+
+        if command -v relayd >/dev/null 2>&1; then
+            ensure_wan_firewall_nat '0'
+            apply_upstream_ip_config "${AP_IP_MODE:-static}" "${STATIC_IP:-10.0.0.254}" "${STATIC_MASK:-255.255.255.0}" "$STATIC_GW" "$STATIC_DNS" "repeater"
+            uci -q set network.repeater_bridge=interface
+            uci -q set network.repeater_bridge.proto='relay'
+            uci -q delete network.repeater_bridge.network
+            uci -q add_list network.repeater_bridge.network='lan'
+            uci -q add_list network.repeater_bridge.network='wwan'
+            # Relay upstream IPv6 RA/DHCPv6/NDP to LAN clients in Repeater mode
+            uci -q set network.wwan6=interface
+            uci -q set network.wwan6.device='@wwan'
+            uci -q set network.wwan6.proto='dhcpv6'
+            uci -q set dhcp.wwan=dhcp
+            uci -q set dhcp.wwan.interface='wwan'
+            uci -q set dhcp.wwan.master='1'
+            uci -q set dhcp.wwan.ra='relay'
+            uci -q set dhcp.wwan.dhcpv6='relay'
+            uci -q set dhcp.wwan.ndp='relay'
+            uci -q set dhcp.lan.ra='relay'
+            uci -q set dhcp.lan.dhcpv6='relay'
+            uci -q set dhcp.lan.ndp='relay'
+        else
+            # Graceful fallback when relayd is not yet installed: enable routed extender with WWAN
+            ensure_wan_firewall_nat '1'
+            restore_lan_dhcp_server
+            uci -q set "${CFG}.local=settings"
+            uci -q set "${CFG}.local.mode=repeater"
+        fi
+
+        if uci -q get wireless.wwan >/dev/null 2>&1; then
+            uci -q set wireless.wwan.disabled='0'
+            uci -q commit wireless
+        fi
+        uci -q commit "$CFG"
+        uci -q commit network
+        uci -q commit dhcp
+        chmod 600 "$CFG_FILE"
+
+        brctl delif br-lan wan 2>/dev/null || true
+        /sbin/ifdown wan >/dev/null 2>&1 || true
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+        /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+        /etc/init.d/network reload >/dev/null 2>&1 || true
+        /sbin/ifup wwan >/dev/null 2>&1 || true
+        /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        /sbin/wifi reload >/dev/null 2>&1 || true
+        ;;
+
+    wisp)
+        clear_bridge_vlans
+        uci -q delete network.repeater_bridge
+        restore_lan_dhcp_server
+
+        LAN_PORTS=$(get_default_lan_ports)
+        apply_bridge_ports_list "$DEV_SEC" "$LAN_PORTS"
+        uci -q set network.wan.disabled='1'
+        uci -q set network.wan6.disabled='1'
+        uci -q set network.wwan6=interface
+        uci -q set network.wwan6.device='@wwan'
+        uci -q set network.wwan6.proto='dhcpv6'
+        uci -q set network.wwan6.reqaddress='try'
+        uci -q set network.wwan6.reqprefix='auto'
+        ensure_wan_firewall_nat '1'
+
+        if uci -q get wireless.wwan >/dev/null 2>&1; then
+            uci -q set wireless.wwan.disabled='0'
+            uci -q commit wireless
+        fi
+
+        uci -q set "${CFG}.local=settings"
+        uci -q set "${CFG}.local.mode=wisp"
+        uci -q delete "${CFG}.local.paired_controller_id"
+        uci -q delete "${CFG}.local.paired_controller_name"
+        uci -q delete "${CFG}.local.paired_controller_ip"
+
+        uci -q commit "$CFG"
+        uci -q commit network
+        uci -q commit dhcp
+        chmod 600 "$CFG_FILE"
+
+        brctl delif br-lan wan 2>/dev/null || true
+        /sbin/ifdown wan >/dev/null 2>&1 || true
+        /etc/init.d/network reload >/dev/null 2>&1 || true
+        /sbin/ifup wwan >/dev/null 2>&1 || true
+        /sbin/ifup wwan6 >/dev/null 2>&1 || true
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+        /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+        /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        /sbin/wifi reload >/dev/null 2>&1 || true
+        ;;
+
+    router|*)
+        clear_bridge_vlans
+        uci -q delete network.repeater_bridge
+        restore_lan_dhcp_server
+
+        LAN_PORTS=$(get_default_lan_ports)
+        apply_bridge_ports_list "$DEV_SEC" "$LAN_PORTS"
+        RESTORE_WAN_PROTO=$(uci -q get "${CFG}.backup.wan_proto" || echo "dhcp")
+        [ -z "$RESTORE_WAN_PROTO" ] && RESTORE_WAN_PROTO="dhcp"
+        uci -q delete network.wan.disabled
+        uci -q delete network.wan6.disabled
+        uci -q set network.wan6.proto='dhcpv6'
+        uci -q set network.wan6.reqaddress='try'
+        uci -q set network.wan6.reqprefix='auto'
+        uci -q set network.wan.proto="$RESTORE_WAN_PROTO"
+        ensure_wan_firewall_nat '1'
+
+        uci -q set "${CFG}.local=settings"
+        uci -q set "${CFG}.local.mode=router"
+        uci -q set "${CFG}.local.auto_sync_wifi=1"
+        [ -z "$(uci -q get ${CFG}.local.roaming_enabled)" ] && uci -q set "${CFG}.local.roaming_enabled=1"
+        uci -q delete "${CFG}.local.paired_controller_id"
+        uci -q delete "${CFG}.local.paired_controller_name"
+        uci -q delete "${CFG}.local.paired_controller_ip"
+
+        uci -q commit "$CFG"
+        uci -q commit network
+        uci -q commit dhcp
+        chmod 600 "$CFG_FILE"
+
+        brctl delif br-lan wan 2>/dev/null || true
+        /etc/init.d/network reload >/dev/null 2>&1 || true
+        /sbin/ifup wan >/dev/null 2>&1 || true
+        /sbin/ifup wan6 >/dev/null 2>&1 || true
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+        /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+        /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        ;;
+esac
+
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+type sync_router_identity_hosts >/dev/null 2>&1 && ( sleep 2; sync_router_identity_hosts ) &
+
+exit 0

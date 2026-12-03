@@ -1,12 +1,29 @@
-# 5Gbps Multi-Core RPS/XPS & High-Performance Network Tuning (MAXNET Optimized)
-sysctl -w net.core.rps_sock_flow_entries=8192 >/dev/null 2>&1 || true
+# Multi-Gigabit Multi-Core RPS/XPS, GRO, Hardware Offload & IRQ Tuning (MAXNET Optimized)
+sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
+sysctl -w net.core.rps_sock_flow_entries=32768 >/dev/null 2>&1 || true
 sysctl -w net.core.netdev_max_backlog=8192 >/dev/null 2>&1 || true
+sysctl -w net.core.netdev_budget=600 >/dev/null 2>&1 || true
+sysctl -w net.core.netdev_budget_usecs=4000 >/dev/null 2>&1 || true
+sysctl -w net.core.gro_normal_batch=16 >/dev/null 2>&1 || true
+sysctl -w net.core.skb_defer_max=128 >/dev/null 2>&1 || true
+sysctl -w net.core.optmem_max=262144 >/dev/null 2>&1 || true
+sysctl -w net.core.rmem_default=262144 >/dev/null 2>&1 || true
+sysctl -w net.core.wmem_default=262144 >/dev/null 2>&1 || true
 sysctl -w net.core.rmem_max=4194304 >/dev/null 2>&1 || true
 sysctl -w net.core.wmem_max=4194304 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_rmem="4096 131072 4194304" >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_wmem="4096 16384 4194304" >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_wmem="4096 32768 4194304" >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_notsent_lowat=131072 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_fastopen=3 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_ecn=1 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_tw_reuse=1 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_fin_timeout=15 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_mtu_probing=1 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_slow_start_after_idle=0 >/dev/null 2>&1 || true
+sysctl -w net.netfilter.nf_flowtable_tcp_timeout=300 >/dev/null 2>&1 || true
+sysctl -w net.netfilter.nf_flowtable_udp_timeout=60 >/dev/null 2>&1 || true
+sysctl -w vm.compaction_proactiveness=50 >/dev/null 2>&1 || true
+sysctl -w vm.extfrag_threshold=200 >/dev/null 2>&1 || true
 
 # Apply LAN reliability & L4 multipath routing
 sysctl -p /etc/sysctl.d/99-lan-reliability.conf 2>/dev/null || true
@@ -16,11 +33,23 @@ sysctl -p /etc/sysctl.d/99-lan-reliability.conf 2>/dev/null || true
 for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
     [ -f "$g" ] && echo schedutil > "$g" 2>/dev/null
 done
-[ -w /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us ] && echo 500 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us 2>/dev/null || true
+[ -w /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us ] && echo 250 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us 2>/dev/null || true
 
-# Multi-Core RPS & XPS Steering across all 4 cores
+# On fixed-voltage (1.075V) Qualcomm IPQ95xx platforms, set a 1.2 GHz floor to eliminate 936 MHz PLL transition stalls
+if grep -qiE 'qcom,ipq9574|jio,jidu6911|jio,jidu6811' /proc/device-tree/compatible 2>/dev/null; then
+    if grep -qw "1200000" /sys/devices/system/cpu/cpufreq/policy0/scaling_available_frequencies 2>/dev/null; then
+        [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq ] && echo 1200000 > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
+    fi
+fi
+
+# Enforce PCIe Gen3 L0 performance state (disable L0s/L1 wakeup latency on QCN9074 / PCIe radios)
+[ -w /sys/module/pcie_aspm/parameters/policy ] && echo performance > /sys/module/pcie_aspm/parameters/policy 2>/dev/null || true
+
+# Multi-Core RPS, XPS, TX queue depth & UDP GRO forwarding across all netdevs
 for dev_q in /sys/class/net/*/queues; do
     [ -d "$dev_q" ] || continue
+    dev_name="${dev_q#/sys/class/net/}"
+    dev_name="${dev_name%/queues}"
     for q in "$dev_q"/rx-*; do
         [ -f "$q/rps_cpus" ] && echo f > "$q/rps_cpus" 2>/dev/null || true
         [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
@@ -35,31 +64,59 @@ for dev_q in /sys/class/net/*/queues; do
             idx=$((idx + 1))
         done
     fi
+    case "$dev_name" in
+        lo|br-*) ;;
+        eth*|wan*|lan*|usb*|phy*|wlan*)
+            ip link set dev "$dev_name" txqueuelen 2000 2>/dev/null || true
+            if command -v ethtool >/dev/null 2>&1; then
+                ethtool -K "$dev_name" rx-gro-list off rx-udp-gro-forwarding on 2>/dev/null || true
+                ethtool -K "$dev_name" gro on gso on 2>/dev/null || true
+            fi
+            ;;
+    esac
 done
 
-# Hardware IRQ Steering: Pin USB xHCI controller IRQ to CPU 3 (Mask 0x8)
-for irq in $(awk -F: '/xhci/{gsub(/ /,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
-    [ -w "/proc/irq/$irq/smp_affinity" ] && echo 8 > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
+# Disable Wi-Fi station power save on any active repeater uplink
+if command -v iw >/dev/null 2>&1; then
+    for sta_if in $(iw dev 2>/dev/null | awk '/Interface/{i=$2} /type managed/{print i}'); do
+        iw dev "$sta_if" set power_save off 2>/dev/null || true
+    done
+fi
+
+# MediaTek MT7915/MT7986 hardware driver accelerations (implicit TXBF, threaded NAPI, VoW airtime fairness)
+for mtk_dir in /sys/kernel/debug/ieee80211/phy*/mt76; do
+    [ -d "$mtk_dir" ] || continue
+    [ -w "$mtk_dir/implicit_txbf" ] && echo 1 > "$mtk_dir/implicit_txbf" 2>/dev/null || true
+    [ -w "$mtk_dir/napi_threaded" ] && echo 1 > "$mtk_dir/napi_threaded" 2>/dev/null || true
+    [ -w "$mtk_dir/vow_atf" ] && echo 1 > "$mtk_dir/vow_atf" 2>/dev/null || true
 done
 
-# Spread qcom_ppe Ethernet RX queue IRQs across CPUs 0..3 (rxdesc_20..23 -> 1,2,4,8)
-eth_rx_idx=0
-for irq in $(awk -F: '/rxdesc_/{gsub(/ /,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
-    mask=$((1 << (eth_rx_idx % 4)))
-    hex_mask=$(printf '%x' "$mask")
-    [ -w "/proc/irq/$irq/smp_affinity" ] && echo "$hex_mask" > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
-    eth_rx_idx=$((eth_rx_idx + 1))
-done
-
-# MAXNET Multicore Wi-Fi IRQ Steering: Distribute txcmpl and ath11k rings across CPU 1, 2, 3
-for irq in $(awk -F: '/txcmpl/ {print $1}' /proc/interrupts 2>/dev/null); do
-    irq=$(echo "$irq" | tr -d ' ')
-    if [ -f "/proc/irq/$irq/smp_affinity" ]; then
-        cpu=$(( (irq % 3) + 1 ))
-        mask=$(printf '%x' $((1 << cpu)))
+# Hardware IRQ Steering: Distribute interrupts round-robin across target CPU bitmasks
+pin_irqs_by_pattern() {
+    local pattern="$1" masks="$2" idx=0 count=0 mask=""
+    for _m in $masks; do count=$((count + 1)); done
+    [ "$count" -gt 0 ] || return 0
+    for irq in $(awk -F: -v pat="$pattern" '$0 ~ pat {gsub(/ /,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
+        [ -w "/proc/irq/$irq/smp_affinity" ] || continue
+        mask=$(echo "$masks" | awk -v i="$(( (idx % count) + 1 ))" '{print $i}')
         echo "$mask" > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
-    fi
-done
+        idx=$((idx + 1))
+    done
+}
+
+# Pin USB xHCI controller IRQ to CPU 3 (Mask 0x8)
+pin_irqs_by_pattern 'xhci' "8"
+
+# Qualcomm IPQ9574 / QCN9074: Spread EDMA Ethernet rings (Level) & PCI DP_EXT_IRQ rings across cores
+# Keep AHB GIC Edge WMI/REO interrupts (ce*, reo2host*, ppdu-end*) on CPU0 to avoid missed edge IRQs
+pin_irqs_by_pattern 'rxdesc_' "1 2 4 8"
+pin_irqs_by_pattern 'txcmpl_' "2 4 8"
+pin_irqs_by_pattern 'DP_EXT_IRQ' "2 4 8"
+
+# MediaTek Filogic MT7986: Isolate 15100000.ethernet queues (CPU1/CPU2) from mt7915e Wi-Fi (CPU3) & WED
+pin_irqs_by_pattern '15100000\.ethernet' "2 4"
+pin_irqs_by_pattern 'mt7915e' "8 4"
+pin_irqs_by_pattern 'mtk_eth|wed|mtk_wed|wo_fwdl|wo_irq' "8 2 4"
 
 # Protect essential control-plane and administrative services (uhttpd, dropbear, netifd, hostapd)
 (

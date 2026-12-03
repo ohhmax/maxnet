@@ -1,0 +1,40 @@
+#!/bin/sh
+# MAXNET Runtime RPS/Flow Steering, UDP GRO & Wi-Fi Low-Latency Tuning for Hotplugged Netdevs
+[ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || exit 0
+[ -n "$INTERFACE" ] || exit 0
+
+qdir="/sys/class/net/${INTERFACE}/queues"
+[ -d "$qdir" ] || exit 0
+
+# Spread RX software flow steering across all 4 CPU cores with 4096 flow buckets
+for q in "$qdir"/rx-*; do
+    [ -f "$q/rps_cpus" ] && echo f > "$q/rps_cpus" 2>/dev/null || true
+    [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
+done
+
+case "$INTERFACE" in
+    lo|br-*) ;;
+    eth*|wan*|lan*|usb*|phy*|wlan*)
+        ip link set dev "$INTERFACE" txqueuelen 2000 2>/dev/null || true
+        if command -v ethtool >/dev/null 2>&1; then
+            ethtool -K "$INTERFACE" rx-gro-list off rx-udp-gro-forwarding on 2>/dev/null || true
+            ethtool -K "$INTERFACE" gro on gso on 2>/dev/null || true
+        fi
+        ;;
+esac
+
+case "$INTERFACE" in
+    phy*-sta*|wlan*-sta*)
+        iw dev "$INTERFACE" set power_save off 2>/dev/null || true
+        ;;
+esac
+
+# Re-assert MediaTek implicit TXBF & threaded NAPI when Wi-Fi interfaces attach
+for mtk_dir in /sys/kernel/debug/ieee80211/phy*/mt76; do
+    [ -d "$mtk_dir" ] || continue
+    [ -w "$mtk_dir/implicit_txbf" ] && echo 1 > "$mtk_dir/implicit_txbf" 2>/dev/null || true
+    [ -w "$mtk_dir/napi_threaded" ] && echo 1 > "$mtk_dir/napi_threaded" 2>/dev/null || true
+    [ -w "$mtk_dir/vow_atf" ] && echo 1 > "$mtk_dir/vow_atf" 2>/dev/null || true
+done
+
+exit 0

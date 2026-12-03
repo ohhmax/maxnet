@@ -871,3 +871,32 @@
 		status = "okay";
 	};
 };
+
+&watchdog {
+	status = "okay";
+	timeout-sec = <30>;
+};
+
+&rng {
+	status = "okay";
+};
+
+&cpu0_alert {
+	temperature = <90000>;
+	hysteresis = <5000>;
+};
+
+&cpu1_alert {
+	temperature = <90000>;
+	hysteresis = <5000>;
+};
+
+&cpu2_alert {
+	temperature = <90000>;
+	hysteresis = <5000>;
+};
+
+&cpu3_alert {
+	temperature = <90000>;
+	hysteresis = <5000>;
+};

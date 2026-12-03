@@ -113,7 +113,7 @@ get_gateway() {
 
 while true; do
     NOW=$(date +%s)
-    UBUS_DUMP=$(ubus call network.interface dump 2>/dev/null)
+    UBUS_DUMP=$(ubus -t 2 call network.interface dump 2>/dev/null)
     PREV_TIME=0
     [ -f "$PREV_STATS" ] && PREV_TIME=$(awk '/__TIME__/ {print $2}' "$PREV_STATS")
     TIME_DELTA=$((NOW - PREV_TIME))
@@ -176,7 +176,10 @@ while true; do
                     *) tbl_id=106 ;;
                 esac
                 ip route replace default via "$gw" dev "$iface" table $tbl_id 2>/dev/null || ip route replace default dev "$iface" table $tbl_id 2>/dev/null
-                ip rule add from "$ip_addr" table $tbl_id priority $tbl_id 2>/dev/null || true
+                if ! ip rule show 2>/dev/null | grep -qE "from ${ip_addr} .*lookup ${tbl_id}$|from ${ip_addr} lookup ${tbl_id} "; then
+                    ip rule del from "$ip_addr" table $tbl_id priority $tbl_id 2>/dev/null || true
+                    ip rule add from "$ip_addr" table $tbl_id priority $tbl_id 2>/dev/null || true
+                fi
                 if ping -c 1 -W 1 -I "$ip_addr" 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 1 -I "$ip_addr" 8.8.8.8 >/dev/null 2>&1; then
                     health="1"
                 fi

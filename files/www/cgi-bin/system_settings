@@ -34,11 +34,10 @@ if [ "$REQUEST_METHOD" != POST ]; then
     exit 0
 fi
 
-[ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null && [ "${CONTENT_LENGTH:-0}" -le 4096 ] 2>/dev/null || {
+BODY=$(read_post_body 4096 2>/dev/null) || {
     json_error 'Missing or oversized JSON request body'
     exit 0
 }
-BODY=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
 printf '%s' "$BODY" | jq -e 'type == "object"' >/dev/null 2>&1 || {
     json_error 'Invalid JSON request body'
     exit 0

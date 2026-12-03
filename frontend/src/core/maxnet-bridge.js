@@ -131,6 +131,7 @@ import {
   fetchAdbLiveTelemetry,
   fetchWifiConfig,
   fetchWifiClients,
+  setWifiApFilter,
   wifiClientAction,
   renderWifiClients,
   loadSystemSettings,
@@ -154,8 +155,53 @@ import {
   closeRepeaterConnectModal,
   setRepeaterProto,
   toggleRepeaterAdvanced,
+  openRepeaterHiddenNetworkModal,
+  updateRepeaterManualSecurity,
   submitRepeaterConnect,
   disconnectRepeaterWifi,
+  refreshOperationModeBadge,
+  loadOperationModePage,
+  loadMeshNetworkPage,
+  setApListSearch,
+  setApListFilter,
+  loadMoreApListNodes,
+  renderOpModeApLists,
+  drawMeshNodeIcon,
+  selectRouterRole,
+  applyRoleRestrictions,
+  renderRoleConfigPanel,
+  toggleRoleRoaming,
+  triggerMeshJoinNow,
+  updateBridgeVlanSetting,
+  toggleBridgeStp,
+  toggleBridgeVlanFiltering,
+  getRoleDisplayLabel,
+  getDisabledPagesForRole,
+  refreshOpModeDiscovery,
+  openOpModeSwitchModal,
+  closeOpModeSwitchModal,
+  openOpModeRepeaterAction,
+  setModalApIpType,
+  setOpModeApIpType,
+  submitOpModeSwitch,
+  setLocalApIpType,
+  applyLocalApIpSettings,
+  toggleMainAutoSyncWifi,
+  resyncMeshAps,
+  openApRemoteConfigModal,
+  closeApRemoteConfigModal,
+  toggleApRemoteWifiOverride,
+  toggleRemCustomWifi,
+  saveRemoteApWifiPatch,
+  saveRemoteApSystemPatch,
+  setModalRemNodeIpType,
+  copyMainWifiToRemoteModal,
+  saveRemoteApWifi,
+  saveRemoteApSystem,
+  syncMainWifiToSingleAp,
+  rebootRemoteAp,
+  switchRemoteApToRouterMode,
+  removeOfflineAp,
   fetchHwGesturesConfig,
   toggleHwLedAuto,
   openDhcpHistoryModal,
@@ -350,6 +396,7 @@ if (typeof window !== 'undefined') {
   window.powerCycleUsbHub = powerCycleUsbHub;
   window.fetchWifiConfig = fetchWifiConfig;
   window.fetchWifiClients = fetchWifiClients;
+  window.setWifiApFilter = setWifiApFilter;
   window.wifiClientAction = wifiClientAction;
   window.renderWifiClients = renderWifiClients;
   window.loadSystemSettings = loadSystemSettings;
@@ -373,8 +420,53 @@ if (typeof window !== 'undefined') {
   window.closeRepeaterConnectModal = closeRepeaterConnectModal;
   window.setRepeaterProto = setRepeaterProto;
   window.toggleRepeaterAdvanced = toggleRepeaterAdvanced;
+  window.openRepeaterHiddenNetworkModal = openRepeaterHiddenNetworkModal;
+  window.updateRepeaterManualSecurity = updateRepeaterManualSecurity;
   window.submitRepeaterConnect = submitRepeaterConnect;
   window.disconnectRepeaterWifi = disconnectWifiWan;
+  window.refreshOperationModeBadge = refreshOperationModeBadge;
+  window.loadOperationModePage = loadOperationModePage;
+  window.loadMeshNetworkPage = loadMeshNetworkPage;
+  window.setApListSearch = setApListSearch;
+  window.setApListFilter = setApListFilter;
+  window.loadMoreApListNodes = loadMoreApListNodes;
+  window.renderOpModeApLists = renderOpModeApLists;
+  window.drawMeshNodeIcon = drawMeshNodeIcon;
+  window.selectRouterRole = selectRouterRole;
+  window.applyRoleRestrictions = applyRoleRestrictions;
+  window.renderRoleConfigPanel = renderRoleConfigPanel;
+  window.toggleRoleRoaming = toggleRoleRoaming;
+  window.triggerMeshJoinNow = triggerMeshJoinNow;
+  window.updateBridgeVlanSetting = updateBridgeVlanSetting;
+  window.toggleBridgeStp = toggleBridgeStp;
+  window.toggleBridgeVlanFiltering = toggleBridgeVlanFiltering;
+  window.getRoleDisplayLabel = getRoleDisplayLabel;
+  window.getDisabledPagesForRole = getDisabledPagesForRole;
+  window.refreshOpModeDiscovery = refreshOpModeDiscovery;
+  window.openOpModeSwitchModal = openOpModeSwitchModal;
+  window.closeOpModeSwitchModal = closeOpModeSwitchModal;
+  window.openOpModeRepeaterAction = openOpModeRepeaterAction;
+  window.setModalApIpType = setModalApIpType;
+  window.setOpModeApIpType = setOpModeApIpType;
+  window.submitOpModeSwitch = submitOpModeSwitch;
+  window.setLocalApIpType = setLocalApIpType;
+  window.applyLocalApIpSettings = applyLocalApIpSettings;
+  window.toggleMainAutoSyncWifi = toggleMainAutoSyncWifi;
+  window.resyncMeshAps = resyncMeshAps;
+  window.openApRemoteConfigModal = openApRemoteConfigModal;
+  window.closeApRemoteConfigModal = closeApRemoteConfigModal;
+  window.toggleApRemoteWifiOverride = toggleApRemoteWifiOverride;
+  window.toggleRemCustomWifi = toggleRemCustomWifi;
+  window.saveRemoteApWifiPatch = saveRemoteApWifiPatch;
+  window.saveRemoteApSystemPatch = saveRemoteApSystemPatch;
+  window.setModalRemNodeIpType = setModalRemNodeIpType;
+  window.copyMainWifiToRemoteModal = copyMainWifiToRemoteModal;
+  window.saveRemoteApWifi = saveRemoteApWifi;
+  window.saveRemoteApSystem = saveRemoteApSystem;
+  window.syncMainWifiToSingleAp = syncMainWifiToSingleAp;
+  window.rebootRemoteAp = rebootRemoteAp;
+  window.switchRemoteApToRouterMode = switchRemoteApToRouterMode;
+  window.removeOfflineAp = removeOfflineAp;
   window.fetchHwGesturesConfig = fetchHwGesturesConfig;
   window.toggleHwLedAuto = toggleHwLedAuto;
   window.openDhcpHistoryModal = openDhcpHistoryModal;
@@ -403,8 +495,53 @@ if (typeof window !== 'undefined') {
     scanRepeaterWifi,
     openRepeaterConnectModal,
     closeRepeaterConnectModal,
+    openRepeaterHiddenNetworkModal,
+    updateRepeaterManualSecurity,
     submitRepeaterConnect,
     disconnectRepeaterWifi,
+    refreshOperationModeBadge,
+    loadOperationModePage,
+    loadMeshNetworkPage,
+    setApListSearch,
+    setApListFilter,
+    loadMoreApListNodes,
+    renderOpModeApLists,
+    drawMeshNodeIcon,
+    selectRouterRole,
+    applyRoleRestrictions,
+    renderRoleConfigPanel,
+    toggleRoleRoaming,
+    triggerMeshJoinNow,
+    updateBridgeVlanSetting,
+    toggleBridgeStp,
+    toggleBridgeVlanFiltering,
+    getRoleDisplayLabel,
+    getDisabledPagesForRole,
+    refreshOpModeDiscovery,
+    openOpModeSwitchModal,
+    closeOpModeSwitchModal,
+    openOpModeRepeaterAction,
+    setModalApIpType,
+    setOpModeApIpType,
+    submitOpModeSwitch,
+    setLocalApIpType,
+    applyLocalApIpSettings,
+    toggleMainAutoSyncWifi,
+    resyncMeshAps,
+    openApRemoteConfigModal,
+    closeApRemoteConfigModal,
+    toggleApRemoteWifiOverride,
+    toggleRemCustomWifi,
+    saveRemoteApWifiPatch,
+    saveRemoteApSystemPatch,
+    setModalRemNodeIpType,
+    copyMainWifiToRemoteModal,
+    saveRemoteApWifi,
+    saveRemoteApSystem,
+    syncMainWifiToSingleAp,
+    rebootRemoteAp,
+    switchRemoteApToRouterMode,
+    removeOfflineAp,
     fetchHwGesturesConfig,
     toggleHwLedAuto,
     openDhcpHistoryModal,
@@ -415,6 +552,7 @@ if (typeof window !== 'undefined') {
     loadNotificationsPage,
     fetchWifiConfig,
     fetchWifiClients,
+    setWifiApFilter,
     wifiClientAction,
     renderWifiClients,
     loadSystemSettings,
@@ -691,6 +829,7 @@ export {
   powerCycleUsbHub,
   fetchWifiConfig,
   fetchWifiClients,
+  setWifiApFilter,
   wifiClientAction,
   renderWifiClients,
   loadSystemSettings,
@@ -714,8 +853,53 @@ export {
   closeRepeaterConnectModal,
   setRepeaterProto,
   toggleRepeaterAdvanced,
+  openRepeaterHiddenNetworkModal,
+  updateRepeaterManualSecurity,
   submitRepeaterConnect,
   disconnectRepeaterWifi,
+  refreshOperationModeBadge,
+  loadOperationModePage,
+  loadMeshNetworkPage,
+  setApListSearch,
+  setApListFilter,
+  loadMoreApListNodes,
+  renderOpModeApLists,
+  drawMeshNodeIcon,
+  selectRouterRole,
+  applyRoleRestrictions,
+  renderRoleConfigPanel,
+  toggleRoleRoaming,
+  triggerMeshJoinNow,
+  updateBridgeVlanSetting,
+  toggleBridgeStp,
+  toggleBridgeVlanFiltering,
+  getRoleDisplayLabel,
+  getDisabledPagesForRole,
+  refreshOpModeDiscovery,
+  openOpModeSwitchModal,
+  closeOpModeSwitchModal,
+  openOpModeRepeaterAction,
+  setModalApIpType,
+  setOpModeApIpType,
+  submitOpModeSwitch,
+  setLocalApIpType,
+  applyLocalApIpSettings,
+  toggleMainAutoSyncWifi,
+  resyncMeshAps,
+  openApRemoteConfigModal,
+  closeApRemoteConfigModal,
+  toggleApRemoteWifiOverride,
+  toggleRemCustomWifi,
+  saveRemoteApWifiPatch,
+  saveRemoteApSystemPatch,
+  setModalRemNodeIpType,
+  copyMainWifiToRemoteModal,
+  saveRemoteApWifi,
+  saveRemoteApSystem,
+  syncMainWifiToSingleAp,
+  rebootRemoteAp,
+  switchRemoteApToRouterMode,
+  removeOfflineAp,
   fetchHwGesturesConfig,
   toggleHwLedAuto,
   openDhcpHistoryModal,

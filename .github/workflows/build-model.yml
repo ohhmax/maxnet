@@ -153,8 +153,8 @@ jobs:
             sed -i 's/CONFIG_ARM64_GCS=y/# CONFIG_ARM64_GCS is not set/g' openwrt/target/linux/qualcommbe/config-6.18 2>/dev/null || true
             sed -i 's/CONFIG_ARM64_SVE=y/# CONFIG_ARM64_SVE is not set/g' openwrt/target/linux/qualcommbe/config-6.18 2>/dev/null || true
           elif [ "${{ matrix.target }}" = "mediatek" ]; then
-            mkdir -p openwrt/target/linux/mediatek/dts/
-            cp -r custom/target/linux/mediatek/dts/* openwrt/target/linux/mediatek/dts/
+            mkdir -p openwrt/target/linux/mediatek/dts/ openwrt/target/linux/mediatek/patches-6.18/
+            cp -r custom/target/linux/mediatek/* openwrt/target/linux/mediatek/
           fi
 
       - name: Register Device Profiles

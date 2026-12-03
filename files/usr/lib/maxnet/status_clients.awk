@@ -1,0 +1,421 @@
+# Generates /cgi-bin/status clients JSON array using conntrack_common.awk helpers.
+
+function get_vendor(m,   p, c2) {
+  if (m in mesh_peer_name) return "MAXNET";
+  if (m in vendor) return vendor[m];
+  p = substr(m, 1, 8);
+  if (p == "00:11:32") return "Synology Incorporated";
+  if (p == "b0:b2:1c") return "Espressif Inc.";
+  if (p == "f8:59:71") return "Intel Corporate";
+  c2 = tolower(substr(m, 2, 1));
+  if (c2 == "2" || c2 == "6" || c2 == "a" || c2 == "e") return "Private / Randomized MAC";
+  return "Standard Network Device";
+}
+
+BEGIN {
+  if (lan_ip == "") lan_ip = "10.0.0.1";
+  if (router_mac == "") router_mac = "00:00:00:00:00:00";
+  if (router_host == "") router_host = "MAXNET GATEWAY (Host)";
+
+  init_bridge_ports(br_port_map, port_labels, port_wifi);
+  load_self_ips(self_ips, lan_ip);
+
+  while ((getline line < "/tmp/dhcp.leases") > 0) {
+    split(line, p, " ");
+    m = tolower(p[2]);
+    nip = norm_ip(p[3]);
+    if (m != "" && m != "00:00:00:00:00:00") {
+      lease_ip[m] = p[3];
+      if (nip != "" && !(nip in self_ips)) ip_to_mac[nip] = m;
+      all_macs[m] = 1;
+      mac_ip[m] = p[3];
+      mac_prio[m] = 20;
+      if (p[4] != "" && p[4] != "*") name[m] = p[4];
+    }
+  }
+  close("/tmp/dhcp.leases");
+
+  while ((getline line < "/etc/hosts") > 0) {
+    if (line ~ /^[0-9]/) {
+      split(line, hp, " ");
+      if (hp[2] != "" && !(hp[1] in self_ips)) ip_name[hp[1]] = hp[2];
+    }
+  }
+  close("/etc/hosts");
+
+  while ((getline line < "/tmp/hosts/mesh.hosts") > 0) {
+    if (line ~ /^[0-9]/) {
+      split(line, hp, " ");
+      if (hp[2] != "" && !(hp[1] in self_ips)) ip_name[hp[1]] = (hp[3] != "" ? hp[3] : hp[2]);
+    }
+  }
+  close("/tmp/hosts/mesh.hosts");
+
+  while ((getline lline < "/tmp/lan_names.tsv") > 0) {
+    nl = split(lline, lp, "\t");
+    lm = tolower(lp[1]);
+    lip = lp[2];
+    lname = lp[3];
+    lmdns = (nl >= 4) ? lp[4] : "";
+    lnb = (nl >= 5) ? lp[5] : "";
+    if (lip != "" && !(lip in self_ips)) {
+      if (lname != "" && !(lip in ip_name)) ip_name[lip] = lname;
+      if (lmdns != "") ip_mdns[lip] = lmdns;
+      if (lnb != "") netbios_name[lip] = lnb;
+    }
+    if (lm != "" && lname != "" && !(lm in hist_name)) hist_name[lm] = lname;
+  }
+  close("/tmp/lan_names.tsv");
+
+  while ((getline bline < "/etc/blocked_clients.json") > 0) {
+    if (bline ~ /"ip":/ || bline ~ /"mac":/) {
+      nb = split(bline, bp, "\"");
+      for (bi = 1; bi <= nb; bi++) {
+        if (bp[bi] == "ip" && bp[bi+2] != "") is_blk[bp[bi+2]] = 1;
+        if (bp[bi] == "mac" && bp[bi+2] != "") is_blk[tolower(bp[bi+2])] = 1;
+      }
+    }
+  }
+  close("/etc/blocked_clients.json");
+
+  while ((getline nbline < "/tmp/netbios_cache.json") > 0) {
+    if (nbline ~ /": "/) {
+      split(nbline, nbp, "\"");
+      if (nbp[2] != "" && nbp[4] != "") netbios_name[nbp[2]] = nbp[4];
+    }
+  }
+  close("/tmp/netbios_cache.json");
+
+  # Optional remote Mesh Node hostnames, wireless stations & downstream wired ports gathered by status CGI
+  while ((getline rline < "/tmp/maxnet_status_mesh_peers.tsv") > 0) {
+    n_rp = split(rline, rp, "\t");
+    rm = tolower(rp[1]);
+    if (rm != "" && rm != router_mac) {
+      if (rp[2] != "") mesh_peer_ip[rm] = rp[2];
+      if (rp[3] != "") mesh_peer_name[rm] = rp[3];
+      mesh_peer_online[rm] = (rp[4] == "1") ? 1 : 0;
+      if (rp[5] != "") mesh_peer_mode[rm] = rp[5];
+    }
+  }
+  close("/tmp/maxnet_status_mesh_peers.tsv");
+
+  while ((getline rcline < "/tmp/maxnet_status_mesh_stas.tsv") > 0) {
+    n_rs = split(rcline, rs, "\t");
+    rcm = tolower(rs[1]);
+    gsub(/[^0-9a-f:]/, "", rcm);
+    if (rcm != "") {
+      remote_wifi_sta[rcm] = 1;
+      if (rs[2] != "") remote_ap_id[rcm] = tolower(rs[2]);
+      if (rs[3] != "") remote_ap_name[rcm] = rs[3];
+      if (rs[4] != "") remote_ap_ip[rcm] = rs[4];
+      if (rs[5] != "") remote_ap_mode[rcm] = rs[5];
+      if (rs[6] != "" && !(rcm in wifi_band)) wifi_band[rcm] = rs[6];
+      if (rs[7] != "" && !(rcm in wifi_sig)) wifi_sig[rcm] = rs[7] " dBm";
+      if (rs[8] != "" && !(rcm in wifi_rate)) wifi_rate[rcm] = rs[8];
+      is_wifi_dev[rcm] = 1;
+      all_macs[rcm] = 1;
+    }
+  }
+  close("/tmp/maxnet_status_mesh_stas.tsv");
+
+  while ((getline rwline < "/tmp/maxnet_status_mesh_wired.tsv") > 0) {
+    n_rw = split(rwline, rw, "\t");
+    rwm = tolower(rw[1]);
+    gsub(/[^0-9a-f:]/, "", rwm);
+    if (rwm != "" && !(rwm in remote_wifi_sta) && !(rwm in mesh_peer_name)) {
+      remote_wired_sta[rwm] = 1;
+      if (rw[2] != "") remote_wired_ap_id[rwm] = tolower(rw[2]);
+      if (rw[3] != "") remote_wired_ap_name[rwm] = rw[3];
+      if (rw[4] != "") remote_wired_ap_ip[rwm] = rw[4];
+      if (rw[5] != "") remote_wired_ap_mode[rwm] = rw[5];
+      remote_wired_port[rwm] = (rw[6] != "") ? rw[6] : "LAN";
+      all_macs[rwm] = 1;
+    }
+  }
+  close("/tmp/maxnet_status_mesh_wired.tsv");
+
+  # Pre-load saved history names before printing live clients
+  hist_file = "/tmp/device_history_30d.json";
+  if ((getline test_h < hist_file) <= 0) {
+    close(hist_file);
+    hist_file = "/etc/device_history_30d.json";
+    if ((getline test_h < hist_file) <= 0) {
+      close(hist_file);
+      hist_file = "/etc/device_history_15d.json";
+    }
+  }
+  close(hist_file);
+  while ((getline hline < hist_file) > 0) {
+    if (hline ~ /"mac":/ && hline ~ /"ip":/) {
+      hmac = ""; hip = ""; hname = "";
+      nh = split(hline, hp, "\"");
+      for (k = 1; k <= nh; k++) {
+        if (hp[k] == "mac") hmac = tolower(hp[k+2]);
+        if (hp[k] == "ip") hip = hp[k+2];
+        if (hp[k] == "name") hname = hp[k+2];
+      }
+      if (hmac != "") {
+        hist_ip[hmac] = hip;
+        if (hname != "" && hname != "Device" && hname != "Network Client") hist_name[hmac] = hname;
+      }
+    }
+  }
+  close(hist_file);
+
+  while ((getline wline < "/tmp/wifi_stations.tsv") > 0) {
+    split(wline, wp, " ");
+    w_mac = tolower(wp[1]);
+    if (w_mac != "") {
+      wifi_sta[w_mac] = wp[2];
+      wifi_sig[w_mac] = wp[3] " " wp[4];
+      wifi_rate[w_mac] = wp[5] " " wp[6];
+      port[w_mac] = "WiFi";
+      is_wifi_dev[w_mac] = 1;
+      is_on_bridge[w_mac] = 1;
+      is_reach[w_mac] = 1;
+      all_macs[w_mac] = 1;
+    }
+  }
+  close("/tmp/wifi_stations.tsv");
+
+  while (("/usr/sbin/brctl showmacs br-lan 2>/dev/null" | getline line) > 0) {
+    split(line, p, " ");
+    if (p[3] == "no") {
+      m = tolower(p[2]);
+      pno = p[1];
+      if (!(m in is_wifi_dev)) {
+        if (pno in port_labels) {
+          port[m] = port_labels[pno];
+          if (port_wifi[pno] == 1) is_wifi_dev[m] = 1;
+        } else if (pno == "1" || pno == "2" || pno == "3" || pno == "4") {
+          port[m] = "LAN " pno;
+        } else {
+          port[m] = "WiFi";
+          is_wifi_dev[m] = 1;
+        }
+      }
+      is_on_bridge[m] = 1;
+    }
+  }
+  close("/usr/sbin/brctl showmacs br-lan 2>/dev/null");
+
+  tsv_f = "/tmp/traffic_totals.tsv";
+  if ((getline < tsv_f) < 0) tsv_f = "/etc/traffic_totals.tsv";
+  close(tsv_f);
+  while ((getline line < tsv_f) > 0) {
+    if (line ~ /^#/ || length(line) < 5) continue;
+    split(line, p, " ");
+    m = tolower(p[1]);
+    rx[m] = p[3] + 0;
+    tx[m] = p[4] + 0;
+    if (p[5] != "" && p[5] != "Device" && !(m in name)) hist_name[m] = p[5];
+  }
+  close(tsv_f);
+
+  while (("/sbin/ip -6 neigh show dev br-lan 2>/dev/null" | getline line) > 0) {
+    if (line ~ /lladdr/ && line !~ /FAILED/ && line !~ /INCOMPLETE/) {
+      n6 = split(line, p6, " ");
+      ip6_raw = p6[1];
+      ip6_norm = norm_ip(ip6_raw);
+      for (k = 1; k < n6; k++) {
+        if (p6[k] == "lladdr") {
+          m = tolower(p6[k+1]);
+          if (m != "" && m != "00:00:00:00:00:00") {
+            if (!(m in ipv6) || ip6_raw ~ /^(fd|2)/) ipv6[m] = ip6_raw;
+            if (!is_ignored_ip(ip6_norm) && !(ip6_norm in self_ips)) {
+              ip_to_mac[ip6_norm] = m;
+              all_macs[m] = 1;
+            }
+            if (line ~ /REACHABLE|DELAY|PERMANENT/) is_reach[m] = 1;
+          }
+          break;
+        }
+      }
+    }
+  }
+  close("/sbin/ip -6 neigh show dev br-lan 2>/dev/null");
+
+  while (("/sbin/ip -4 neigh show dev br-lan 2>/dev/null" | getline nline) > 0) {
+    n4 = split(nline, np, " ");
+    nip = np[1];
+    if (nline ~ /FAILED/ || nline ~ /INCOMPLETE/) {
+      failed_ip[nip] = 1;
+      continue;
+    }
+    for (i = 1; i < n4; i++) {
+      if (np[i] == "lladdr") {
+        nmac = tolower(np[i+1]);
+        n4_norm = norm_ip(nip);
+        if (nmac != "" && nmac != "00:00:00:00:00:00" && nip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !(n4_norm in self_ips)) {
+          all_macs[nmac] = 1;
+          ip_to_mac[n4_norm] = nmac;
+          prio = 5;
+          if (nline ~ /REACHABLE/ || nline ~ /DELAY/ || nline ~ /PERMANENT/) {
+            is_reach[nmac] = 1;
+            prio = (nmac in lease_ip && nip == lease_ip[nmac]) ? 100 : 50;
+          } else if (nline ~ /STALE/) {
+            prio = (nmac in lease_ip && nip == lease_ip[nmac]) ? 35 : 25;
+          } else if (nmac in lease_ip && nip == lease_ip[nmac]) {
+            prio = 30;
+          }
+          if (!(nmac in mac_prio) || prio >= mac_prio[nmac]) {
+            mac_ip[nmac] = nip;
+            mac_prio[nmac] = prio;
+          }
+        }
+        break;
+      }
+    }
+  }
+  close("/sbin/ip -4 neigh show dev br-lan 2>/dev/null");
+
+  while ((getline line < "/proc/net/arp") > 0) {
+    if (line ~ /^IP/) continue;
+    split(line, p, " ");
+    if (p[6] == "br-lan" && p[3] == "0x2" && p[4] != "00:00:00:00:00:00") {
+      m = tolower(p[4]);
+      c_ip = p[1];
+      c_norm = norm_ip(c_ip);
+      if (c_ip ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !(c_norm in self_ips)) {
+        all_macs[m] = 1;
+        if (!(c_norm in ip_to_mac)) ip_to_mac[c_norm] = m;
+        prio = (m in lease_ip && c_ip == lease_ip[m]) ? 40 : 10;
+        if (!(m in mac_prio) || prio >= mac_prio[m]) {
+          mac_ip[m] = c_ip;
+          mac_prio[m] = prio;
+        }
+      }
+    }
+  }
+  close("/proc/net/arp");
+
+  # Dual-stack IPv4 + IPv6 live conntrack fallback (used when trafficd hasn't tallied yet)
+  while ((getline line < "/proc/net/nf_conntrack") > 0) {
+    if (!parse_conntrack_flow(line, ip_to_mac, self_ips, fflow)) continue;
+    cmac = fflow["mac"];
+    con_tx[cmac] += fflow["tx"];
+    con_rx[cmac] += fflow["rx"];
+  }
+  close("/proc/net/nf_conntrack");
+
+  self_name = (op_mode == "router") ? "MAXNET GATEWAY (Host)" : (router_host " (Node)");
+  self_ip6 = (router_ip6 != "") ? router_ip6 : ((op_mode == "router") ? "fd00::1" : "");
+  printf "[{\"ip\":\"%s\",\"ipv6\":\"%s\",\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"LOCAL (Router)\",\"vendor\":\"MAXNET\",\"dns_name\":\"%s.lan\",\"domain\":\"lan\",\"mdns\":\"%s.local\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"0.00\",\"tx_mb\":\"0.00\",\"total_mb\":\"0.00\",\"rx_bytes\":0,\"tx_bytes\":0,\"total_bytes\":0,\"is_self\":true,\"connected\":true,\"blocked\":false}",
+    esc_json(lan_ip), esc_json(self_ip6), esc_json(router_mac), esc_json(self_name), esc_json(tolower(router_host)), esc_json(tolower(router_host)), esc_json(toupper(router_host)), esc_json(toupper(router_host));
+
+  for (mac in all_macs) {
+    if (mac == router_mac) continue;
+    ip = (mac in mac_ip) ? mac_ip[mac] : "";
+    if (ip == "" && (mac in lease_ip)) ip = lease_ip[mac];
+    if (ip == "" && (mac in mesh_peer_ip)) ip = mesh_peer_ip[mac];
+    if (ip == "" && (mac in ipv6) && !(ipv6[mac] ~ /^fe80:/)) ip = ipv6[mac];
+    if (ip == "" || ip == lan_ip) continue;
+
+    h = (mac in name) ? name[mac] : ((mac in mesh_peer_name) ? mesh_peer_name[mac] : ((ip in ip_name) ? ip_name[ip] : ((mac in hist_name) ? hist_name[mac] : "Device")));
+    pt = (mac in port) ? port[mac] : "WiFi";
+    c_ap_id = ""; c_ap_name = ""; c_ap_ip = ""; c_ap_mode = "";
+    c_mesh_wifi = 0; c_mesh_wired = 0;
+    if (mac in remote_wifi_sta) {
+      c_mesh_wifi = 1;
+      c_ap_id = remote_ap_id[mac];
+      c_ap_name = remote_ap_name[mac];
+      c_ap_ip = remote_ap_ip[mac];
+      c_ap_mode = remote_ap_mode[mac];
+      pt = (c_ap_name != "") ? ("Mesh WiFi (" c_ap_name ")") : "Mesh WiFi";
+      is_wifi_dev[mac] = 1;
+    } else if (mac in remote_wired_sta) {
+      c_mesh_wired = 1;
+      c_ap_id = remote_wired_ap_id[mac];
+      c_ap_name = remote_wired_ap_name[mac];
+      c_ap_ip = remote_wired_ap_ip[mac];
+      c_ap_mode = remote_wired_ap_mode[mac];
+      pt = (c_ap_name != "") ? (c_ap_name " (" remote_wired_port[mac] ")") : remote_wired_port[mac];
+      delete is_wifi_dev[mac];
+    } else if (pt == "LAN Switch" || !(mac in port)) {
+      pt = "WiFi";
+      is_wifi_dev[mac] = 1;
+    }
+    c_is_wifi = ((mac in is_wifi_dev) || (pt == "WiFi") || (c_mesh_wifi == 1)) ? 1 : 0;
+    c_conn_type = c_is_wifi ? "WiFi" : "Ethernet";
+
+    if (mac in mesh_peer_online) {
+      is_live = mesh_peer_online[mac] ? 1 : 0;
+    } else if (c_is_wifi) {
+      is_live = ((mac in wifi_sta) || (mac in remote_wifi_sta) || (mac in is_reach)) ? 1 : 0;
+    } else {
+      is_live = ((mac in is_on_bridge) || (mac in is_reach) || (mac in remote_wired_sta)) ? 1 : 0;
+      if ((ip in failed_ip) && !(mac in is_on_bridge) && !(mac in remote_wired_sta)) is_live = 0;
+    }
+    conn_str = is_live ? "true" : "false";
+
+    c_ip6 = (mac in ipv6) ? ipv6[mac] : "";
+    c_rx = (mac in rx) ? rx[mac] : 0;
+    c_tx = (mac in tx) ? tx[mac] : 0;
+    if (c_rx == 0 && c_tx == 0 && ((mac in con_rx) || (mac in con_tx))) {
+      c_rx = con_rx[mac] + 0;
+      c_tx = con_tx[mac] + 0;
+    }
+    c_tot = c_rx + c_tx;
+    rx_mb = sprintf("%.2f", c_rx / 1048576);
+    tx_mb = sprintf("%.2f", c_tx / 1048576);
+    tot_mb = sprintf("%.2f", c_tot / 1048576);
+    blk = ((mac in is_blk) || (ip in is_blk)) ? "true" : "false";
+
+    v_nm = get_vendor(mac);
+    d_nm = (h != "" && h != "Device") ? tolower(h) ".lan" : "";
+    m_nm = (ip in ip_mdns && ip_mdns[ip] != "") ? ip_mdns[ip] : ((h != "" && h != "Device") ? tolower(h) ".local" : "");
+    ll_nm = (h != "" && h != "Device") ? toupper(h) : "";
+    nb_nm = (ip in netbios_name && netbios_name[ip] != "") ? netbios_name[ip] : ll_nm;
+
+    printf ",{\"ip\":\"%s\",\"ipv6\":\"%s\",\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"%s\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"%s\",\"tx_mb\":\"%s\",\"total_mb\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"total_bytes\":%.0f,\"connected\":%s,\"blocked\":%s,\"conn_type\":\"%s\",\"is_wifi\":%s,\"ap_id\":\"%s\",\"ap_name\":\"%s\",\"ap_ip\":\"%s\",\"ap_mode\":\"%s\",\"mesh_wifi\":%s,\"mesh_wired\":%s}",
+      esc_json(ip), esc_json(c_ip6), esc_json(mac), esc_json(h), esc_json(pt), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm), rx_mb, tx_mb, tot_mb, c_rx, c_tx, c_tot, conn_str, blk, c_conn_type, (c_is_wifi ? "true" : "false"), esc_json(c_ap_id), esc_json(c_ap_name), esc_json(c_ap_ip), esc_json(c_ap_mode), (c_mesh_wifi ? "true" : "false"), (c_mesh_wired ? "true" : "false");
+  }
+
+  for (hmac in hist_ip) {
+    hip = hist_ip[hmac];
+    hname = (hmac in hist_name) ? hist_name[hmac] : "Device";
+    if (hmac != "" && !(hmac in all_macs) && hip != "" && hip != lan_ip && hmac != router_mac) {
+      all_macs[hmac] = 1;
+      blk = ((hmac in is_blk) || (hip in is_blk)) ? "true" : "false";
+      pt = (hmac in port) ? port[hmac] : "LAN";
+      h_rx = (hmac in rx) ? rx[hmac] : 0;
+      h_tx = (hmac in tx) ? tx[hmac] : 0;
+      h_tot = h_rx + h_tx;
+      rx_mb = sprintf("%.2f", h_rx / 1048576);
+      tx_mb = sprintf("%.2f", h_tx / 1048576);
+      tot_mb = sprintf("%.2f", h_tot / 1048576);
+      v_nm = get_vendor(hmac);
+      d_nm = (hname != "" && hname != "Device") ? tolower(hname) ".lan" : "";
+      m_nm = (hip in ip_mdns && ip_mdns[hip] != "") ? ip_mdns[hip] : ((hname != "" && hname != "Device") ? tolower(hname) ".local" : "");
+      ll_nm = (hname != "" && hname != "Device") ? toupper(hname) : "";
+      nb_nm = (hip in netbios_name && netbios_name[hip] != "") ? netbios_name[hip] : ll_nm;
+      printf ",{\"ip\":\"%s\",\"ipv6\":\"\",\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"%s\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"%s\",\"tx_mb\":\"%s\",\"total_mb\":\"%s\",\"rx_bytes\":%.0f,\"tx_bytes\":%.0f,\"total_bytes\":%.0f,\"connected\":false,\"blocked\":%s,\"status\":\"disconnected\"}",
+        esc_json(hip), esc_json(hmac), esc_json(hname), esc_json(pt), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm), rx_mb, tx_mb, tot_mb, h_rx, h_tx, h_tot, blk;
+    }
+  }
+
+  while ((getline bline < "/etc/blocked_clients.json") > 0) {
+    if (bline ~ /"ip":/ || bline ~ /"mac":/) {
+      bip = ""; bmac = ""; bname = "Blocked Device";
+      nb = split(bline, bp, "\"");
+      for (k = 1; k <= nb; k++) {
+        if (bp[k] == "ip") bip = bp[k+2];
+        if (bp[k] == "mac") bmac = tolower(bp[k+2]);
+        if (bp[k] == "name") bname = bp[k+2];
+      }
+      if (bmac != "" && !(bmac in all_macs) && bmac != router_mac) {
+        all_macs[bmac] = 1;
+        v_nm = get_vendor(bmac);
+        d_nm = (bname != "" && bname != "Device" && bname != "Blocked Device") ? tolower(bname) ".lan" : "";
+        m_nm = (bip in ip_mdns && ip_mdns[bip] != "") ? ip_mdns[bip] : ((bname != "" && bname != "Device" && bname != "Blocked Device") ? tolower(bname) ".local" : "");
+        ll_nm = (bname != "" && bname != "Device" && bname != "Blocked Device") ? toupper(bname) : "";
+        nb_nm = (bip in netbios_name && netbios_name[bip] != "") ? netbios_name[bip] : ll_nm;
+        printf ",{\"ip\":\"%s\",\"ipv6\":\"\",\"mac\":\"%s\",\"name\":\"%s\",\"port\":\"LAN\",\"vendor\":\"%s\",\"dns_name\":\"%s\",\"domain\":\"lan\",\"mdns\":\"%s\",\"netbios\":\"%s\",\"llmnr\":\"%s\",\"rx_mb\":\"0.00\",\"tx_mb\":\"0.00\",\"total_mb\":\"0.00\",\"rx_bytes\":0,\"tx_bytes\":0,\"total_bytes\":0,\"connected\":false,\"blocked\":true,\"status\":\"blocked\"}",
+          esc_json(bip), esc_json(bmac), esc_json(bname), esc_json(v_nm), esc_json(d_nm), esc_json(m_nm), esc_json(nb_nm), esc_json(ll_nm);
+      }
+    }
+  }
+  close("/etc/blocked_clients.json");
+
+  printf "]";
+}

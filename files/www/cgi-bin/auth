@@ -248,7 +248,7 @@ if [ "$ACTION" = "login_encrypted" ]; then
     rm -f "$NONCE_DIR/$NONCE"
 
     ensure_auth_keys
-    DECRYPTED_JSON=$(printf "%s" "$ENC_PAYLOAD" | base64 -d 2>/dev/null | openssl pkeyutl -decrypt -inkey "$PRIV_KEY" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 2>/dev/null)
+    DECRYPTED_JSON=$(printf "%s" "$ENC_PAYLOAD" | openssl base64 -d -A 2>/dev/null | openssl pkeyutl -decrypt -inkey "$PRIV_KEY" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 2>/dev/null)
 
     if [ -z "$DECRYPTED_JSON" ]; then
         send_json_str '{"status": "error", "message": "Cryptographic payload decryption failed"}'

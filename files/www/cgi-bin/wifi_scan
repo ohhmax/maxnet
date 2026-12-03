@@ -42,8 +42,43 @@ esac
 
 SCAN_JSON='[]'
 if [ "$ACTION" = scan ]; then
-    SCAN_RAW=$(for wdev in $(iw dev 2>/dev/null | awk '/Interface/{print $2}'); do iwinfo "$wdev" scan 2>/dev/null; done)
-    SCAN_JSON=$(printf '%s\n' "$SCAN_RAW" | awk '
+    RADIO0_BAND=$(uci -q get wireless.radio0.band || echo "2g")
+    RADIO1_BAND=$(uci -q get wireless.radio1.band || echo "5g")
+    R2G_DEV="radio0"
+    R5G_DEV="radio1"
+    if [ "$RADIO0_BAND" = "5g" ]; then
+        R5G_DEV="radio0"
+        R2G_DEV="radio1"
+    fi
+
+    # Scan at most one active UP interface per physical wiphy to prevent redundant radio stalls
+    SCAN_DEVS=""
+    SEEN_PHYS=" "
+    for phy_dir in /sys/class/ieee80211/phy*; do
+        [ -d "$phy_dir" ] || continue
+        phy=$(basename "$phy_dir")
+        case "$SEEN_PHYS" in *" $phy "*) continue ;; esac
+        chosen=""
+        for dev in $(iw dev 2>/dev/null | awk -v target="$phy" '
+            /^phy#/ { cur="phy" substr($0,5) }
+            /^[ \t]*Interface / { if (cur == target) print $2 }
+        '); do
+            if ip link show "$dev" 2>/dev/null | grep -q "UP"; then
+                if iw dev "$dev" info 2>/dev/null | grep -q "type managed"; then
+                    chosen="$dev"
+                    break
+                fi
+                [ -z "$chosen" ] && chosen="$dev"
+            fi
+        done
+        if [ -n "$chosen" ]; then
+            SCAN_DEVS="$SCAN_DEVS $chosen"
+            SEEN_PHYS="$SEEN_PHYS$phy "
+        fi
+    done
+
+    SCAN_RAW=$(for wdev in $SCAN_DEVS; do iwinfo "$wdev" scan 2>/dev/null; done)
+    SCAN_JSON=$(printf '%s\n' "$SCAN_RAW" | awk -v r2g="$R2G_DEV" -v r5g="$R5G_DEV" '
     function quote_json(value, result, i, character) {
         result = "\""
         for (i = 1; i <= length(value); i++) {
@@ -57,10 +92,31 @@ if [ "$ACTION" = scan ]; then
         }
         return result "\""
     }
+    function resolve_htmode() {
+        if (band == "5GHz") {
+            if (he_present) {
+                if (he_width == 160 || vht_width == 160) return "HE160"
+                if (he_width == 80 || vht_width == 80) return "HE80"
+                if (ht_width == 40) return "HE40"
+                return "HE20"
+            }
+            if (vht_present) {
+                if (vht_width == 160) return "VHT160"
+                if (vht_width == 80) return "VHT80"
+                if (ht_width == 40) return "VHT40"
+                return "VHT20"
+            }
+            return (ht_width == 40) ? "HT40" : "HT20"
+        } else {
+            if (he_present) return (ht_width == 40) ? "HE40" : "HE20"
+            return (ht_width == 40) ? "HT40" : "HT20"
+        }
+    }
     function emit_network() {
         if (bssid == "" || ssid == "") return
+        htmode = resolve_htmode()
         if (!first) printf ","
-        printf "{\"bssid\":%s,\"ssid\":%s,\"freq\":%d,\"channel\":%s,\"signal_dbm\":%s,\"encryption\":%s,\"band\":%s,\"device\":%s}", quote_json(bssid), quote_json(ssid), frequency, quote_json(channel), quote_json(signal), quote_json(encryption), quote_json(band), quote_json(device)
+        printf "{\"bssid\":%s,\"ssid\":%s,\"freq\":%d,\"channel\":%s,\"signal_dbm\":%s,\"encryption\":%s,\"band\":%s,\"device\":%s,\"htmode\":%s,\"width\":%d}", quote_json(bssid), quote_json(ssid), frequency, quote_json(channel), quote_json(signal), quote_json(encryption), quote_json(band), quote_json(device), quote_json(htmode), max_width
         first = 0
     }
     BEGIN { printf "["; first = 1 }
@@ -68,6 +124,7 @@ if [ "$ACTION" = scan ]; then
         emit_network()
         bssid = tolower($5)
         ssid = ""; frequency = 0; channel = ""; signal = "-70"; encryption = "Open"; band = ""; device = ""
+        in_sec = ""; ht_width = 20; vht_width = 0; he_width = 0; vht_present = 0; he_present = 0; max_width = 20
     }
     /^[ \t]*ESSID:/ {
         sub(/^[ \t]*ESSID: *\"?/, "")
@@ -84,32 +141,73 @@ if [ "$ACTION" = scan ]; then
         for (i = 1; i <= NF; i++) {
             if ($i == "Channel:") { channel = $(i + 1); break }
         }
-        if (frequency > 4000) { band = "5GHz"; device = "radio1" }
-        else { band = "2.4GHz"; device = "radio0" }
+        if (frequency > 4000) { band = "5GHz"; device = r5g }
+        else { band = "2.4GHz"; device = r2g }
     }
-    /^[ \t]*Signal:/ { signal = $2 }
+    /^[ \t]*Signal:/ {
+        sig_raw = $2
+        gsub(/[^0-9-]/, "", sig_raw)
+        signal = (sig_raw ~ /^-?[0-9]+$/) ? sig_raw : "-70"
+    }
     /^[ \t]*Encryption:/ {
         sub(/^[ \t]*Encryption: */, "")
-        encryption = ($0 ~ /none/i) ? "Open" : $0
+        encryption = (tolower($0) ~ /none/) ? "Open" : $0
+    }
+    /^[ \t]*HT Operation:/ { in_sec = "ht" }
+    /^[ \t]*VHT Operation:/ { in_sec = "vht"; vht_present = 1 }
+    /^[ \t]*HE Operation:/ { in_sec = "he"; he_present = 1 }
+    /^[ \t]*EHT Operation:/ { in_sec = "eht"; he_present = 1 }
+    /^[ \t]*Channel Width:/ {
+        if ($0 ~ /160/) {
+            if (in_sec == "he") he_width = 160
+            else vht_width = 160
+            if (max_width < 160) max_width = 160
+        } else if ($0 ~ /80/) {
+            if (in_sec == "he") he_width = 80
+            else vht_width = 80
+            if (max_width < 80) max_width = 80
+        } else if ($0 ~ /40 MHz or higher/ || ($0 ~ /40 MHz/ && $0 !~ /20 or 40/)) {
+            if (in_sec == "ht") ht_width = 40
+            if (max_width < 40) max_width = 40
+        }
     }
     END { emit_network(); printf "]" }
     ')
-    [ -n "$SCAN_JSON" ] || SCAN_JSON='[]'
+    if [ -z "$SCAN_JSON" ] || ! printf '%s' "$SCAN_JSON" | jq -e 'type == "array"' >/dev/null 2>&1; then
+        SCAN_JSON='[]'
+    fi
 fi
+
+[ "$REPEATER_ENABLED" = "1" ] || REPEATER_ENABLED=0
 
 WWAN_SSID=$(uci -q get wireless.wwan.ssid)
 WWAN_DEV=$(uci -q get wireless.wwan.device)
 WWAN_PROTO=$(uci -q get network.wwan.proto)
+WWAN_BSSID=$(uci -q get wireless.wwan.bssid)
 WWAN_STATUS=disconnected
 WWAN_IP=
+WWAN_HT=$(uci -q get wireless."${WWAN_DEV:-radio1}".htmode 2>/dev/null)
+WWAN_CH=$(uci -q get wireless."${WWAN_DEV:-radio1}".channel 2>/dev/null)
+WWAN_RATE=""
+LAN_CUR_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
+SUBNET_SHIFTED=0
+NEW_LAN_IP=""
+if [ -f /tmp/maxnet_repeater_subnet_shifted ]; then
+    SUBNET_SHIFTED=1
+    NEW_LAN_IP=$(cat /tmp/maxnet_repeater_subnet_shifted 2>/dev/null)
+fi
 
 if [ -n "$WWAN_SSID" ]; then
-    WWAN_UBUS=$(ubus call network.interface.wwan status 2>/dev/null)
+    WWAN_UBUS=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
     WWAN_UP=$(printf '%s' "$WWAN_UBUS" | jq -r '.up // false' 2>/dev/null)
     WWAN_IP=$(printf '%s' "$WWAN_UBUS" | jq -r '."ipv4-address"[0].address // empty' 2>/dev/null)
+    WWAN_IF=$(printf '%s' "$WWAN_UBUS" | jq -r '.l3_device // .device // empty' 2>/dev/null)
     if [ -z "$WWAN_IP" ]; then
         WWAN_IP=$(ip -4 a show dev phy0-sta0 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}')
         [ -n "$WWAN_IP" ] || WWAN_IP=$(ip -4 a show dev phy1-sta0 2>/dev/null | awk '/inet / {print $2}' | awk -F/ '{print $1}')
+    fi
+    if [ -n "$WWAN_IF" ] && command -v iwinfo >/dev/null 2>&1; then
+        WWAN_RATE=$(iwinfo "$WWAN_IF" info 2>/dev/null | awk '/Bit Rate:/ {print $3, $4}')
     fi
     if [ "$WWAN_UP" = true ] || [ -n "$WWAN_IP" ]; then
         WWAN_STATUS=connected
@@ -124,6 +222,13 @@ jq -cn \
     --arg ip "$WWAN_IP" \
     --arg device "$WWAN_DEV" \
     --arg proto "${WWAN_PROTO:-dhcp}" \
+    --arg bssid "$WWAN_BSSID" \
+    --arg htmode "$WWAN_HT" \
+    --arg channel "$WWAN_CH" \
+    --arg bitrate "$WWAN_RATE" \
+    --arg lan_ip "$LAN_CUR_IP" \
+    --arg new_lan_ip "$NEW_LAN_IP" \
+    --argjson subnet_shifted "$SUBNET_SHIFTED" \
     --argjson repeater_enabled "$REPEATER_ENABLED" \
     --argjson networks "$SCAN_JSON" \
-    '{status:"ok",repeater_enabled:($repeater_enabled == 1),client_wan:{status:$status,ssid:$ssid,ip:$ip,device:$device,proto:$proto},networks:$networks}'
+    '{status:"ok",repeater_enabled:($repeater_enabled == 1),client_wan:{status:$status,ssid:$ssid,ip:$ip,device:$device,proto:$proto,bssid:$bssid,htmode:$htmode,channel:$channel,bitrate:$bitrate},lan_ip:$lan_ip,subnet_shifted:($subnet_shifted == 1),new_lan_ip:$new_lan_ip,networks:$networks}'

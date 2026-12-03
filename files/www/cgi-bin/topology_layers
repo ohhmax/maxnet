@@ -1,46 +1,42 @@
 #!/bin/sh
-# Require administrator authentication
-. /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
-require_auth
-
 echo "Content-Type: application/json"
+echo "Access-Control-Allow-Origin: *"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
-echo "Pragma: no-cache"
-echo "Expires: 0"
-echo "Access-Control-Allow-Methods: GET, POST, OPTIONS"
-echo "Access-Control-Allow-Headers: Content-Type"
 echo ""
 
 CONF_FILE="/etc/topology_layers.json"
+RAM_FILE="/tmp/topology_tree.json"
 
-# Clean Default configuration with ZERO mock devices
 init_default() {
-  LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
-  [ -z "$LAN_IP" ] && LAN_IP=$(uci get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || echo "10.0.0.1")
-  LAN_MAC=$(cat /sys/class/net/br-lan/address 2>/dev/null || cat /sys/class/net/eth0/address 2>/dev/null || echo "00:00:00:00:00:00")
-  HOST_NAME=$(cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
-  cat << EOF
+  local op_mode
+  op_mode=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+  case "$op_mode" in
+    router|mesh_node|ap|repeater|bridge|wisp) ;;
+    mesh) op_mode="mesh_node" ;;
+    *) op_mode="router" ;;
+  esac
+  local root_type="router"
+  [ "$op_mode" = "mesh_node" ] && root_type="mesh_node"
+  [ "$op_mode" = "ap" ] || [ "$op_mode" = "bridge" ] && root_type="ap"
+  cat <<JSON
 {
   "status": "ok",
   "version": 2,
   "tree": {
     "id": "root",
-    "type": "router",
-    "name": "${HOST_NAME}",
-    "ip": "${LAN_IP}",
-    "mac": "${LAN_MAC}",
+    "type": "${root_type}",
+    "operation_mode": "${op_mode}",
+    "discovery_mode": "live",
+    "name": "$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname || echo 'MAXNET Router')",
+    "ip": "$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1 || echo '10.0.0.1')",
+    "mac": "$(cat /sys/class/net/br-lan/address 2>/dev/null | tr '[:upper:]' '[:lower:]' || echo '00:00:00:00:00:00')",
     "uplinkPort": null,
-    "active_uplink": { "device": "", "interface": "", "mode": "disconnected", "speed_mbps": 0, "connected": false, "gateway": "" },
-    "repeater_uplink": { "connected": false, "ssid": "" },
     "numPorts": 4,
-    "wan_mode": "disconnected",
+    "wan_mode": "standard",
     "wan_speed": "unknown",
-    "usb_config": {
-      "mode": "hub",
-      "num_ports": 0,
-      "speed_std": "usb3",
-      "ports": []
-    },
+    "usb_config": { "mode": "direct", "num_ports": 1, "speed_std": "usb3", "ports": [
+      { "id": "usb-1", "label": "USB 1", "role": "empty", "name": "", "speed": "usb3" }
+    ] },
     "ports": [
       { "id": "root-lan1", "label": "LAN 1", "role": "empty", "child": null },
       { "id": "root-lan2", "label": "LAN 2", "role": "empty", "child": null },
@@ -48,89 +44,101 @@ init_default() {
       { "id": "root-lan4", "label": "LAN 4", "role": "empty", "child": null }
     ],
     "wireless_clients": []
-  },
-  "ports": {
-    "lan1": { "portIndex": 1, "mode": "empty", "device": null },
-    "lan2": { "portIndex": 2, "mode": "empty", "device": null },
-    "lan3": { "portIndex": 3, "mode": "empty", "device": null },
-    "lan4": { "portIndex": 4, "mode": "empty", "device": null }
   }
 }
-EOF
+JSON
 }
 
+refresh_ram_tree() {
+  local extra_flag="$1"
+  if [ -x /usr/bin/topology_auto_detect.sh ]; then
+    /usr/bin/topology_auto_detect.sh --ram-only $extra_flag >/dev/null 2>&1 || true
+  fi
+}
+
+# Handle POST JSON body (user config save from UI Settings)
 if [ "$REQUEST_METHOD" = "POST" ]; then
-  [ -z "$POST_DATA" ] && POST_DATA=$(cat)
-  if [ -n "$POST_DATA" ]; then
-    printf '%s\n' "$POST_DATA" | jq . > "$CONF_FILE" 2>/dev/null
-    if [ $? -eq 0 ]; then
-      sync
-      echo '{"status":"ok","message":"Topology layer configuration saved successfully"}'
-      exit 0
+  if [ -n "$CONTENT_LENGTH" ] && [ "$CONTENT_LENGTH" -gt 0 ] 2>/dev/null; then
+    POST_DATA=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
+    if printf '%s' "$POST_DATA" | jq -e '.tree' >/dev/null 2>&1; then
+      printf '%s\n' "$POST_DATA" | jq . > "${CONF_FILE}.tmp" 2>/dev/null
+      if [ $? -eq 0 ] && [ -s "${CONF_FILE}.tmp" ]; then
+        mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        sync
+        DISC_MODE=$(jq -r '.tree.discovery_mode // .discovery_mode // "live"' "$CONF_FILE" 2>/dev/null)
+        if [ "$DISC_MODE" = "manual" ]; then
+          cp -f "$CONF_FILE" "${RAM_FILE}.tmp" && mv -f "${RAM_FILE}.tmp" "$RAM_FILE"
+        else
+          refresh_ram_tree ""
+        fi
+        echo '{"status":"ok","message":"Topology layer configuration saved successfully"}'
+        exit 0
+      fi
+      rm -f "${CONF_FILE}.tmp"
     fi
   fi
 fi
 
-# Check query params for action=save, reset, or auto_scan
 QS="$QUERY_STRING"
 case "$QS" in
   *action=reset*)
-    init_default > "$CONF_FILE"
+    init_default > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
     sync
-    ;;
-  *action=auto_scan*|*action=auto*)
-    if [ -x /usr/bin/topology_auto_detect.sh ]; then
-      AUTO_TREE=$(/usr/bin/topology_auto_detect.sh 2>/dev/null)
-      if [ -n "$AUTO_TREE" ] && echo "$AUTO_TREE" | jq -e '.tree' >/dev/null 2>&1; then
-        echo "$AUTO_TREE" > "$CONF_FILE"
-        sync
-        echo "$AUTO_TREE"
-        exit 0
-      fi
+    refresh_ram_tree ""
+    if [ -s "$RAM_FILE" ] && jq -e '.tree' "$RAM_FILE" >/dev/null 2>&1; then
+      cat "$RAM_FILE"
+    else
+      cat "$CONF_FILE"
     fi
-    init_default > "$CONF_FILE"
-    sync
-    cat "$CONF_FILE"
+    exit 0
+    ;;
+  *action=auto_scan*|*action=auto*|*refresh=1*)
+    refresh_ram_tree "--probe"
+    if [ -s "$RAM_FILE" ] && jq -e '.tree' "$RAM_FILE" >/dev/null 2>&1; then
+      cat "$RAM_FILE"
+      exit 0
+    fi
+    init_default
     exit 0
     ;;
   *action=save*)
     DATA=$(echo "$QS" | sed -n 's/.*data=\([^&]*\).*/\1/p')
     if [ -n "$DATA" ]; then
       DECODED=$(printf '%b' "${DATA//%/\\x}")
-      echo "$DECODED" | jq . > "$CONF_FILE" 2>/dev/null
-      if [ $? -eq 0 ]; then
-        sync
-        echo '{"status":"ok","message":"Topology layer configuration saved successfully"}'
-        exit 0
+      if printf '%s' "$DECODED" | jq -e '.tree' >/dev/null 2>&1; then
+        printf '%s\n' "$DECODED" | jq . > "${CONF_FILE}.tmp" 2>/dev/null
+        if [ $? -eq 0 ] && [ -s "${CONF_FILE}.tmp" ]; then
+          mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+          sync
+          refresh_ram_tree ""
+          echo '{"status":"ok","message":"Topology layer configuration saved successfully"}'
+          exit 0
+        fi
+        rm -f "${CONF_FILE}.tmp"
       fi
     fi
     ;;
 esac
 
-if [ -f "$CONF_FILE" ] && [ -s "$CONF_FILE" ]; then
-  SAVED=$(cat "$CONF_FILE")
-else
-  SAVED=$(init_default)
-  printf '%s\n' "$SAVED" > "$CONF_FILE"
-  sync
+# Fast pre-built serving: serve manual config OR pre-built RAM /tmp/topology_tree.json in <5ms
+if [ -s "$CONF_FILE" ]; then
+  DISC_MODE=$(jq -r '.tree.discovery_mode // .discovery_mode // "live"' "$CONF_FILE" 2>/dev/null)
+  if [ "$DISC_MODE" = "manual" ]; then
+    cat "$CONF_FILE"
+    exit 0
+  fi
 fi
-STATUS_JSON=$(HTTP_COOKIE="${HTTP_COOKIE:-}" HTTP_AUTHORIZATION="${HTTP_AUTHORIZATION:-}" HTTP_X_SESSION_TOKEN="${HTTP_X_SESSION_TOKEN:-}" HTTP_ACCEPT_ENCODING= QUERY_STRING="action=status&token=${CURRENT_AUTH_TOKEN:-}" /www/cgi-bin/status 2>/dev/null | sed '1,/^$/d')
-DYNAMIC_TREE=
-if [ -n "$STATUS_JSON" ]; then
-  DYNAMIC_TREE=$(printf '%s' "$SAVED" | jq --argjson status "$STATUS_JSON" '
-    .tree.active_uplink = ($status.network.uplink // {device:"",interface:"",mode:"disconnected",speed_mbps:0,connected:false,gateway:""})
-    | .tree.wan_speed = (if (($status.network.uplink.speed_mbps // 0) | tonumber) > 0 then ($status.network.uplink.speed_mbps | tostring) else "unknown" end)
-    | .tree.uplinkPort = (if ($status.network.uplink.connected // false) then $status.network.uplink.device else null end)
-    | .tree.repeater_uplink = (if $status.network.uplink.mode == "repeater" then ($status.repeater // {connected:false,ssid:""}) else {connected:false,ssid:""} end)
-  ' 2>/dev/null)
+
+if [ -s "$RAM_FILE" ] && jq -e '.tree' "$RAM_FILE" >/dev/null 2>&1; then
+  cat "$RAM_FILE"
+  exit 0
 fi
-if [ -n "$DYNAMIC_TREE" ]; then
-  printf '%s\n' "$DYNAMIC_TREE"
+
+refresh_ram_tree ""
+if [ -s "$RAM_FILE" ] && jq -e '.tree' "$RAM_FILE" >/dev/null 2>&1; then
+  cat "$RAM_FILE"
+elif [ -s "$CONF_FILE" ]; then
+  cat "$CONF_FILE"
 else
-  printf '%s' "$SAVED" | jq '
-    .tree.active_uplink = {device:"",interface:"",mode:"disconnected",speed_mbps:0,connected:false,gateway:""}
-    | .tree.wan_speed = "unknown"
-    | .tree.uplinkPort = null
-    | .tree.repeater_uplink = {connected:false,ssid:""}
-  ' 2>/dev/null || init_default
+  init_default
 fi

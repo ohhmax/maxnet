@@ -19,52 +19,97 @@ fi
 uci set system.@system[0].zonename="Asia/Kolkata"
 uci set system.@system[0].timezone="IST-5:30"
 uci set system.@system[0].zram_size_mb="256"
-uci set system.@system[0].zram_comp_algo="lzo-rle"
+if grep -qw "zstd" /sys/block/zram0/comp_algorithm 2>/dev/null || grep -q "CONFIG_ZSTD_COMPRESS=y" /boot/config-* 2>/dev/null; then
+	uci set system.@system[0].zram_comp_algo="zstd"
+else
+	uci set system.@system[0].zram_comp_algo="lzo-rle"
+fi
 uci commit system
 
-# Configure LAN IP to 10.0.0.1 and secondary alias 10.0.0.254 (preserve user IP if customized)
+# Configure LAN IP to 10.0.0.1 (/24 default; user can widen subnet/DHCP pool anytime in Settings)
 cur_lan=$(uci -q get network.lan.ipaddr)
+cur_proto=$(uci -q get network.lan.proto || echo "static")
 if [ -z "$cur_lan" ] || [ "$cur_lan" = "192.168.1.1" ]; then
 	uci set network.lan.ipaddr="10.0.0.1"
-	uci add_list network.lan.ipaddr="10.0.0.254/24" 2>/dev/null || true
+	uci set network.lan.netmask="255.255.255.0"
+elif [ "$cur_proto" = "dhcp" ]; then
+	# DHCP roles (Mesh Node / AP / Bridge) must not carry stale static LAN IP lists
+	uci -q delete network.lan.ipaddr 2>/dev/null || true
+else
+	# Strip legacy secondary 10.0.0.254 alias so Main Router never impersonates a second host on LAN
+	non_alias_ip=$(printf '%s\n' $cur_lan | grep -vE '^10\.0\.0\.254(/24)?$' | head -n 1)
+	if [ -n "$non_alias_ip" ] && printf ' %s ' "$cur_lan" | grep -qE ' 10\.0\.0\.254(/24)? '; then
+		uci -q del_list network.lan.ipaddr="10.0.0.254/24" 2>/dev/null || true
+		uci -q del_list network.lan.ipaddr="10.0.0.254" 2>/dev/null || true
+		ip addr del "10.0.0.254/24" dev br-lan 2>/dev/null || true
+	fi
 fi
 uci set network.@globals[0].packet_steering="2"
-uci set network.@globals[0].steering_flows="4096"
+uci set network.@globals[0].steering_flows="16384"
+if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "router" ]; then
+	uci set network.@globals[0].ula_prefix="$(uci -q get network.@globals[0].ula_prefix || echo 'fd00::/48')"
+	uci set network.lan.ip6assign="60"
+else
+	uci -q delete network.lan.ip6assign 2>/dev/null || true
+	uci -q delete network.@globals[0].ula_prefix 2>/dev/null || true
+fi
 uci commit network
 
-# Ensure board-native wireless config exists before applying MAXNET SSID defaults (works across Qualcomm & MediaTek)
-if [ ! -s /etc/config/wireless ]; then
-	wifi config 2>/dev/null || true
+if [ -z "$(uci -q get dhcp.lan.start)" ]; then
+	uci -q set dhcp.lan.start="100"
 fi
+if [ -z "$(uci -q get dhcp.lan.limit)" ]; then
+	uci -q set dhcp.lan.limit="150"
+fi
+uci -q set dhcp.@dnsmasq[0].dhcpleasemax="2500"
+uci -q set dhcp.@dnsmasq[0].cachesize="4096"
+if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "router" ]; then
+	uci -q set dhcp.lan.ra="server"
+	uci -q set dhcp.lan.dhcpv6="server"
+	uci -q set dhcp.lan.ra_slaac="1"
+	uci -q delete dhcp.lan.dns 2>/dev/null || true
+	uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
+	uci -q add_list dhcp.lan.ra_flags="managed-config"
+	uci -q add_list dhcp.lan.ra_flags="other-config"
+fi
+uci commit dhcp
 
-# Set Default High-Performance Wi-Fi SSIDs & Balanced Tx-Power ONLY if unconfigured or default OpenWrt
+# Apply board-native Wi-Fi defaults for all currently detected radios
 IS_MTK_FILOGIC=0
 grep -qiE 'mediatek|filogic' /proc/device-tree/compatible /tmp/sysinfo/board_name 2>/dev/null && IS_MTK_FILOGIC=1
-for radio in $(uci -q show wireless | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
-	band=$(uci -q get "wireless.${radio}.band")
-	iface="default_${radio}"
-	cur_ssid=$(uci -q get "wireless.${iface}.ssid")
-	cur_cc=$(uci -q get "wireless.${radio}.country")
-	if [ "$IS_MTK_FILOGIC" -eq 1 ] && { [ -z "$cur_cc" ] || [ "$cur_cc" = "00" ]; }; then
-		# World domain '00' marks UNII-3 as no-IR and blocks HE160 on MT7986; US unlocks UNII-1/3 + DFS-FCC
-		uci set "wireless.${radio}.country=US" 2>/dev/null || true
+if [ -f /usr/lib/maxnet/wifi_defaults.sh ]; then
+	. /usr/lib/maxnet/wifi_defaults.sh
+	apply_maxnet_wifi_defaults || true
+fi
+
+# Restrict Dropbear SSH & ttyd Web Terminal strictly to LAN interface
+if uci -q get ttyd.@ttyd[0] >/dev/null 2>&1; then
+	uci set ttyd.@ttyd[0].interface="@lan"
+	uci commit ttyd 2>/dev/null || true
+fi
+
+# Ensure kmodloader /etc/modules.conf preserves hardware offload parameters across sysupgrades
+touch /etc/modules.conf 2>/dev/null || true
+if [ "$IS_MTK_FILOGIC" -eq 1 ]; then
+	grep -qE '^options[[:space:]]+mt7915e[[:space:]]+.*wed_enable=Y' /etc/modules.conf 2>/dev/null || \
+		echo "options mt7915e wed_enable=Y" >> /etc/modules.conf
+	if [ -f /etc/modules.d/mt7915e ]; then
+		echo "mt7915e wed_enable=Y" > /etc/modules.d/mt7915e
 	fi
-	if [ -z "$cur_ssid" ] || [ "$cur_ssid" = "OpenWrt" ]; then
-		if [ "$band" = "5g" ]; then
-			uci set "wireless.${iface}.ssid=MAXNET-5G" 2>/dev/null || true
-		else
-			uci set "wireless.${iface}.ssid=MAXNET" 2>/dev/null || true
-		fi
-		uci set "wireless.${iface}.encryption=none" 2>/dev/null || true
-		uci delete "wireless.${iface}.key" 2>/dev/null || true
-		uci set "wireless.${iface}.disabled=0" 2>/dev/null || true
-		uci delete "wireless.${radio}.disabled" 2>/dev/null || true
+else
+	grep -qE '^options[[:space:]]+ath11k[[:space:]]+.*frame_mode=2' /etc/modules.conf 2>/dev/null || \
+		echo "options ath11k frame_mode=2" >> /etc/modules.conf
+fi
+
+# Enable fast Software Flow Offloading globally and Hardware PPE/WED Flow Offloading on MediaTek Filogic
+sqm_enabled=$(uci -q get sqm.@queue[0].enabled || echo "0")
+if [ "$sqm_enabled" != "1" ] && uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
+	uci set firewall.@defaults[0].flow_offloading="1"
+	if [ "$IS_MTK_FILOGIC" -eq 1 ]; then
+		uci set firewall.@defaults[0].flow_offloading_hw="1"
 	fi
-	if [ -z "$(uci -q get "wireless.${radio}.txpower")" ]; then
-		[ "$band" = "5g" ] && uci set "wireless.${radio}.txpower=23" 2>/dev/null || uci set "wireless.${radio}.txpower=20" 2>/dev/null || true
-	fi
-done
-uci commit wireless 2>/dev/null || true
+	uci commit firewall 2>/dev/null || true
+fi
 
 # Fix dnsmasq startup sequence (START=60 after S20network)
 rm -f /etc/rc.d/S19dnsmasq 2>/dev/null || true
@@ -204,8 +249,8 @@ fi
 # Enable uhttpd web monitor on port 80
 [ -x /etc/init.d/uhttpd ] && /etc/init.d/uhttpd enable && /etc/init.d/uhttpd restart
 
-# Ensure executable bits on MAXNET daemons, hotplug hooks, and CGI handlers
-chmod +x /etc/init.d/maxnet* /etc/hotplug.d/net/* /etc/hotplug.d/dhcp/* /etc/hotplug.d/iface/* 2>/dev/null || true
+# Ensure executable bits on MAXNET daemons, hotplug hooks, helpers, and CGI handlers
+chmod +x /etc/init.d/maxnet* /etc/hotplug.d/net/* /etc/hotplug.d/dhcp/* /etc/hotplug.d/iface/* /usr/lib/maxnet/* 2>/dev/null || true
 
 # Enable MAXNET Core Background Daemons & Services (On-demand SMB/Storage, Zero Idle Bloat)
 for s in trafficd maxnet_devices maxnet_storage multilinkd maxnet_alert_monitor maxnet_health_watchdog maxnet_wsd phone_telemetry ttyd; do
@@ -227,7 +272,41 @@ if [ -s /etc/tailscale/tailscaled.state ]; then
 else
 	[ -x /etc/init.d/tailscale ] && /etc/init.d/tailscale disable 2>/dev/null || true
 fi
+# Migrate legacy paired AP nodes to dedicated mesh_node role while preserving standalone dumb APs
+if [ -f /etc/config/maxnet_mesh ]; then
+	_cur_m=$(uci -q get maxnet_mesh.local.mode)
+	_cur_ctrl=$(uci -q get maxnet_mesh.local.paired_controller_id)
+	if [ "$_cur_m" = "ap" ] && [ -n "$_cur_ctrl" ]; then
+		uci -q set maxnet_mesh.local.mode='mesh_node'
+	fi
+	[ -z "$(uci -q get maxnet_mesh.local.roaming_enabled)" ] && uci -q set maxnet_mesh.local.roaming_enabled='1'
+	for _psec in $(uci -q show maxnet_mesh | sed -n 's/^maxnet_mesh\.\(peer_[^=]*\)=peer$/\1/p'); do
+		_pmode=$(uci -q get "maxnet_mesh.${_psec}.mode")
+		if [ -z "$_pmode" ] || [ "$_pmode" = "ap" ]; then
+			uci -q set "maxnet_mesh.${_psec}.mode=mesh_node"
+		fi
+	done
+	uci -q set maxnet_mesh.backup.has_alias='0' 2>/dev/null || true
+	uci -q commit maxnet_mesh
+	chmod 600 /etc/config/maxnet_mesh 2>/dev/null || true
+fi
+
+# Purge legacy USB virtual alias IPs (10.0.0.201-209) from br-lan and /tmp/hosts/devices.hosts
+_p_ip=$(ip -4 a show dev br-lan scope global primary 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)
+for _sec_ip in $(ip -4 a show dev br-lan scope global secondary 2>/dev/null | awk '/inet / {print $2}'); do
+	_base_sec="${_sec_ip%%/*}"
+	[ -n "$_p_ip" ] && [ "$_base_sec" = "$_p_ip" ] && continue
+	case "$_base_sec" in
+		10.0.0.254|*.20[1-9]) ip addr del "$_sec_ip" dev br-lan 2>/dev/null || true ;;
+	esac
+done
+[ -f /tmp/hosts/devices.hosts ] && grep -qE 'usb[0-9]|10\.0\.0\.20[1-9]' /tmp/hosts/devices.hosts 2>/dev/null && : > /tmp/hosts/devices.hosts
+
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+type sync_router_identity_hosts >/dev/null 2>&1 && sync_router_identity_hosts
+
 [ -x /etc/init.d/dbus ] && /etc/init.d/dbus disable 2>/dev/null || true
-[ -x /etc/init.d/avahi-daemon ] && /etc/init.d/avahi-daemon disable 2>/dev/null || true
+[ -x /etc/init.d/avahi-daemon ] && /etc/init.d/avahi-daemon enable 2>/dev/null && /etc/init.d/avahi-daemon restart 2>/dev/null || true
+[ -x /etc/init.d/maxnet-tune ] && /etc/init.d/maxnet-tune enable 2>/dev/null && /etc/init.d/maxnet-tune start 2>/dev/null || true
 
 exit 0

@@ -20,10 +20,15 @@ KVER=$(uname -r 2>/dev/null)
 lsmod | grep -q fuse || insmod "/lib/modules/${KVER}/fuse.ko" 2>/dev/null || modprobe fuse 2>/dev/null || true
 
 update_samba_shares() {
+    local nb_host
+    nb_host=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
+    nb_host=$(printf '%s' "$nb_host" | tr 'a-z' 'A-Z' | tr -cd 'A-Z0-9-' | cut -c1-15)
+    [ -n "$nb_host" ] || nb_host="MAXNET"
+
     # Generate base smb.conf
-    cat << 'EOF' > "$SMB_CONF.tmp"
+    cat << EOF > "$SMB_CONF.tmp"
 [global]
-	netbios name = MAXNET-GATEWAY
+	netbios name = $nb_host
 	server string = MAXNET High-Speed Multi-Drive Storage
 	workgroup = WORKGROUP
 	security = user

@@ -2,22 +2,23 @@
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 require_auth
 
 echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo ""
 
-[ "$REQUEST_METHOD" = "POST" ] && [ -n "$CONTENT_LENGTH" ] && read -r POST_DATA 2>/dev/null
+[ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 65536 2>/dev/null || true)
 
 ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 
 PREFS_FILE="/etc/tailscale_prefs.json"
-LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
-[ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
+LAN_IP=$(get_runtime_lan_ip 2>/dev/null)
 [ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
-LAN_CIDR="${LAN_IP%.*}.0/24"
+LAN_CIDR=$(get_runtime_lan_cidr 2>/dev/null)
+[ -z "$LAN_CIDR" ] && LAN_CIDR="${LAN_IP%.*}.0/24"
 
 ensure_tailscale_daemon() {
     if [ -S /var/run/tailscale/tailscaled.sock ]; then

@@ -19,11 +19,35 @@ CMD_ARG=$(echo "$QUERY_STRING" | sed -n 's/^.*cmd=\([^&]*\).*$/\1/p')
 [ -z "$CMD_ARG" ] && CMD_ARG=$(echo "$POST_DATA" | sed -n 's/.*"cmd"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
 
 export HOME=/root
-ADB_ATTACHED=$(adb devices 2>/dev/null | awk '$2=="device"{print $1}')
-ADB_UNAUTH=$(adb devices 2>/dev/null | awk '$2=="unauthorized"{print $1}')
-ADB_OFFLINE=$(adb devices 2>/dev/null | awk '$2=="offline"{print $1}')
-TETHER_SERIAL=$(cat /sys/class/net/usb0/device/../serial 2>/dev/null)
-TETHER_IP=$(ip -4 addr show dev usb0 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1)
+export ADB_VENDOR_KEYS=/root/.android
+ADB_RAW=$(timeout 2 adb devices 2>/dev/null)
+ADB_ATTACHED=$(printf '%s\n' "$ADB_RAW" | awk '$2=="device"{print $1}')
+ADB_UNAUTH=$(printf '%s\n' "$ADB_RAW" | awk '$2=="unauthorized"{print $1}')
+ADB_OFFLINE=$(printf '%s\n' "$ADB_RAW" | awk '$2=="offline"{print $1}')
+
+find_usb_net_for_serial() {
+    local ser="$1" u bpath
+    [ -z "$ser" ] && return
+    for u in /sys/class/net/usb* /sys/class/net/ncm* /sys/class/net/rndis* /sys/class/net/wwan*; do
+        [ -d "$u" ] || continue
+        if [ "$(cat "$u/device/../serial" 2>/dev/null)" = "$ser" ] || \
+           [ "$(cat "$u/device/serial" 2>/dev/null)" = "$ser" ]; then
+            basename "$u"
+            return 0
+        fi
+    done
+}
+
+lookup_daemon_field() {
+    local ser="$1" fld="$2"
+    [ -s /tmp/usb_devices.json ] || return
+    jq -r --arg s "$ser" --arg f "$fld" '.[] | select(.serial == $s) | .[$f] // empty' /tmp/usb_devices.json 2>/dev/null | head -n 1
+}
+
+TETHER_IF=$(find_usb_net_for_serial "$(cat /sys/class/net/usb0/device/../serial 2>/dev/null)")
+[ -z "$TETHER_IF" ] && [ -d /sys/class/net/usb0 ] && TETHER_IF="usb0"
+TETHER_SERIAL=$(cat "/sys/class/net/${TETHER_IF:-usb0}/device/../serial" 2>/dev/null)
+TETHER_IP=$(ip -4 addr show dev "${TETHER_IF:-usb0}" 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
 
 # ==================== ACTION: ADB KEY MANAGEMENT (IMPORT / EXPORT) ====================
 if [ "$ACTION" = "export_keys" ]; then
@@ -258,8 +282,16 @@ fi
 
 # ==================== ACTION: DEVICES (LIST ALL CONNECTED DEVICES) ====================
 if [ "$ACTION" = "devices" ]; then
+    if [ -s /tmp/usb_devices.json ]; then
+        DEVS_LIVE=$(cat /tmp/usb_devices.json 2>/dev/null)
+        if [ -n "$DEVS_LIVE" ]; then
+            echo "{\"status\": \"ok\", \"devices\": ${DEVS_LIVE}}"
+            exit 0
+        fi
+    fi
     DEVS_LIST=""
     COUNT=0
+    SLOT_FALLBACK=0
     for d in /sys/bus/usb/devices/*; do
         [ -f "$d/speed" ] || continue
         bname=$(basename "$d")
@@ -267,6 +299,7 @@ if [ "$ACTION" = "devices" ]; then
         cls=$(cat "$d/bDeviceClass" 2>/dev/null)
         [ "$cls" = "09" ] && continue
 
+        SLOT_FALLBACK=$((SLOT_FALLBACK + 1))
         ser=$(cat "$d/serial" 2>/dev/null || echo "")
         prod=$(cat "$d/product" 2>/dev/null || echo "USB Device")
         mfg=$(cat "$d/manufacturer" 2>/dev/null || echo "")
@@ -293,8 +326,10 @@ if [ "$ACTION" = "devices" ]; then
             fi
         fi
 
+        nif=$(find_usb_net_for_serial "$ser")
         is_wan=false
-        [ -n "$ser" ] && [ "$ser" = "$TETHER_SERIAL" ] && is_wan=true
+        [ -n "$nif" ] && is_wan=true
+        virt_ip="10.200.0.${SLOT_FALLBACK}"
 
         clean_prod=$(echo "$prod" | sed 's/_Android//g; s/_/ /g')
         [ -z "$clean_prod" ] || [ "$clean_prod" = "USB Device" ] && clean_prod="${mfg:-USB} Device"
@@ -302,12 +337,12 @@ if [ "$ACTION" = "devices" ]; then
 
         batt_pct=""
         if [ "$adb_ok" = "true" ]; then
-            batt_pct=$(adb -s "$ser" shell 'dumpsys battery 2>/dev/null | awk "/level:/ {print \$2; exit}"' 2>/dev/null | tr -cd '0-9')
+            batt_pct=$(timeout 2 adb -s "$ser" shell 'dumpsys battery 2>/dev/null | awk "/level:/ {print \$2; exit}"' 2>/dev/null | tr -cd '0-9')
         fi
         [ -z "$batt_pct" ] && batt_json="null" || batt_json="$batt_pct"
 
-        item=$(printf '{"serial":"%s","model":"%s","raw_model":"%s","manufacturer":"%s","speed_mbps":%d,"port":%d,"adb_enabled":%s,"adb_status":"%s","is_wan":%s,"battery_pct":%s}' \
-            "$ser" "$friendly_model" "$prod" "$mfg" "$spd" "$port" "$adb_ok" "$adb_st" "$is_wan" "$batt_json")
+        item=$(printf '{"serial":"%s","model":"%s","raw_model":"%s","manufacturer":"%s","speed_mbps":%d,"port":%d,"slot":%d,"virtual_ip":"%s","adb_connect":"%s:5555","net_interface":"%s","adb_enabled":%s,"adb_status":"%s","is_wan":%s,"battery_pct":%s}' \
+            "$ser" "$friendly_model" "$prod" "$mfg" "$spd" "$port" "$SLOT_FALLBACK" "$virt_ip" "$virt_ip" "$nif" "$adb_ok" "$adb_st" "$is_wan" "$batt_json")
         [ $COUNT -gt 0 ] && DEVS_LIST="$DEVS_LIST,"
         DEVS_LIST="$DEVS_LIST$item"
         COUNT=$((COUNT + 1))
@@ -617,8 +652,17 @@ if [ "$TARGET_HAS_ADB" != "true" ]; then
         [ "$SPD" -ge 5000 ] && STD="USB 3.0"
         [ "$SPD" -le 12 ] && STD="USB 1.1"
 
-        IS_WAN=false
-        [ "$TARGET_SERIAL" = "$TETHER_SERIAL" ] && IS_WAN=true
+        DEV_IF=$(find_usb_net_for_serial "$TARGET_SERIAL")
+        DEV_VIP=$(lookup_daemon_field "$TARGET_SERIAL" "virtual_ip")
+        DEV_SLOT=$(lookup_daemon_field "$TARGET_SERIAL" "slot")
+        [ -z "$DEV_SLOT" ] && DEV_SLOT="${PORT}"
+        [ -z "$DEV_VIP" ] && DEV_VIP="10.200.0.${DEV_SLOT}"
+        DEV_PEER_IP=""
+        if [ -n "$DEV_IF" ]; then
+            IS_WAN=true
+            DEV_PEER_IP=$(lookup_daemon_field "$TARGET_SERIAL" "dhcp_ip")
+            [ -z "$DEV_PEER_IP" ] && DEV_PEER_IP=$(ip -4 addr show dev "$DEV_IF" 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
+        fi
 
         msg="ADB Debugging is not enabled on this device"
         [ "$TARGET_ADB_STATUS" = "unauthorized" ] && msg="Device is unauthorized. Tap 'Allow USB debugging' on your phone, or Import your trusted ADB Keys."
@@ -654,9 +698,12 @@ if [ "$TARGET_HAS_ADB" != "true" ]; then
     "speed_mbps": ${SPD},
     "standard": "${STD}",
     "port": ${PORT},
+    "slot": ${DEV_SLOT},
+    "virtual_ip": "${DEV_VIP}",
+    "adb_connect": "${DEV_VIP}:5555",
     "is_wan": ${IS_WAN},
-    "interface": "$([ "$IS_WAN" = "true" ] && echo "usb0" || echo "")",
-    "ip": "$([ "$IS_WAN" = "true" ] && echo "$TETHER_IP" || echo "")"
+    "interface": "${DEV_IF}",
+    "ip": "${DEV_PEER_IP}"
   },
   "battery": null,
   "thermals": null,
@@ -873,7 +920,17 @@ if [ -n "$SYSFS_DEV" ]; then
     [ "$SPD" -ge 5000 ] && STD="USB 3.0"
     [ "$SPD" -le 12 ] && STD="USB 1.1"
 fi
-[ "$TARGET_SERIAL" = "$TETHER_SERIAL" ] && IS_WAN=true
+DEV_IF=$(find_usb_net_for_serial "$TARGET_SERIAL")
+DEV_VIP=$(lookup_daemon_field "$TARGET_SERIAL" "virtual_ip")
+DEV_SLOT=$(lookup_daemon_field "$TARGET_SERIAL" "slot")
+[ -z "$DEV_SLOT" ] && DEV_SLOT="${PORT}"
+[ -z "$DEV_VIP" ] && DEV_VIP="10.200.0.${DEV_SLOT}"
+DEV_PEER_IP=""
+if [ -n "$DEV_IF" ]; then
+    IS_WAN=true
+    DEV_PEER_IP=$(lookup_daemon_field "$TARGET_SERIAL" "dhcp_ip")
+    [ -z "$DEV_PEER_IP" ] && DEV_PEER_IP=$(ip -4 addr show dev "$DEV_IF" 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
+fi
 
 cat << JSON
 {
@@ -906,9 +963,12 @@ cat << JSON
     "speed_mbps": ${SPD},
     "standard": "${STD}",
     "port": ${PORT},
+    "slot": ${DEV_SLOT},
+    "virtual_ip": "${DEV_VIP}",
+    "adb_connect": "${DEV_VIP}:5555",
     "is_wan": ${IS_WAN},
-    "interface": "$([ "$IS_WAN" = "true" ] && echo "usb0" || echo "")",
-    "ip": "$([ "$IS_WAN" = "true" ] && echo "$TETHER_IP" || echo "")"
+    "interface": "${DEV_IF}",
+    "ip": "${DEV_PEER_IP}"
   },
   "battery": {
     "level": ${LEVEL:-0},

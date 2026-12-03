@@ -615,6 +615,11 @@ func main() {
 
 	// HTTP handlers
 	http.HandleFunc("/ws", handleWebSocket)
+	registerMeshHandlers()
+	registerLANNameHandlers()
+	go startMeshDiscoveryServer()
+	go startMeshAutoDiscoveryLoop()
+	go startUSBADBProxy()
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")

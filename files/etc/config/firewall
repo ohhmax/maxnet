@@ -4,7 +4,7 @@ config defaults
 	option input 'REJECT'
 	option output 'ACCEPT'
 	option forward 'REJECT'
-	option flow_offloading '0'
+	option flow_offloading '1'
 	option flow_offloading_hw '0'
 
 config zone
@@ -19,6 +19,7 @@ config zone
 	list network 'wan'
 	list network 'wan6'
 	list network 'wwan'
+	list network 'wwan6'
 	list network 'wan_usb'
 	list network 'wan_usb1'
 	list network 'wan_usb2'

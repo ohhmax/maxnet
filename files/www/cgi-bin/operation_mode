@@ -1,0 +1,465 @@
+#!/bin/sh
+# Require administrator authentication
+. /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+require_auth
+
+printf '%s\r\n' 'Content-Type: application/json' 'Cache-Control: no-cache, no-store, must-revalidate' ''
+
+[ "${REQUEST_METHOD:-GET}" = OPTIONS ] && exit 0
+
+. /www/cgi-bin/lib/ip_validate.sh 2>/dev/null || . "$(dirname "$0")/lib/ip_validate.sh" 2>/dev/null || exit 1
+
+BODY="${POST_DATA:-}"
+if [ -z "$BODY" ] && [ "$REQUEST_METHOD" = "POST" ] && [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null; then
+    [ "$CONTENT_LENGTH" -le 32768 ] 2>/dev/null || { echo '{"status":"error","message":"Request payload too large"}'; exit 0; }
+    BODY=$(head -c "$CONTENT_LENGTH" 2>/dev/null)
+fi
+
+ACTION=$(printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n 's/^action=//p' | head -n1)
+if [ -z "$ACTION" ] && [ -n "$BODY" ]; then
+    ACTION=$(printf '%s' "$BODY" | jq -r '.action // empty' 2>/dev/null)
+fi
+[ -z "$ACTION" ] && ACTION="get"
+
+CFG="maxnet_mesh"
+CFG_FILE="/etc/config/maxnet_mesh"
+WSD_URL="http://127.0.0.1:7682"
+
+ensure_cfg() {
+    if [ ! -f "$CFG_FILE" ]; then
+        cat << 'EOF_MESH' > "$CFG_FILE"
+
+config settings 'local'
+	option mode 'router'
+	option ap_ip_mode 'dhcp'
+	option auto_sync_wifi '1'
+	option roaming_enabled '1'
+EOF_MESH
+        chmod 600 "$CFG_FILE"
+    fi
+}
+
+normalize_mode() {
+    case "$1" in
+        router|mesh_node|ap|repeater|bridge|wisp) printf '%s' "$1" ;;
+        mesh) printf 'mesh_node' ;;
+        access_point) printf 'ap' ;;
+        *) printf 'router' ;;
+    esac
+}
+
+json_err() {
+    jq -cn --arg msg "$1" '{status:"error",message:$msg}'
+    exit 0
+}
+
+read_switch_ports_json() {
+    local avail="wan lan1 lan2 lan3 lan4"
+    if [ -r /etc/board.json ]; then
+        local bports
+        bports=$(jq -r '[(.network.lan.ports // []), [(.network.wan.device // empty)]] | flatten | unique | .[]' /etc/board.json 2>/dev/null | tr '\n' ' ')
+        [ -n "$(printf '%s' "$bports" | tr -d ' ')" ] && avail="$bports"
+    fi
+    for p in $avail; do
+        local carrier=0 speed=0 in_br=false
+        [ -f "/sys/class/net/${p}/carrier" ] && carrier=$(cat "/sys/class/net/${p}/carrier" 2>/dev/null || echo 0)
+        [ -f "/sys/class/net/${p}/speed" ] && speed=$(cat "/sys/class/net/${p}/speed" 2>/dev/null || echo 0)
+        case "$speed" in ''|*[!0-9]*) speed=0 ;; esac
+        [ -d "/sys/class/net/${p}/brport" ] && in_br=true
+        jq -cn --arg port "$p" --argjson up "$([ "$carrier" = "1" ] && echo true || echo false)" --argjson speed_mbps "$speed" --argjson bridged "$in_br" \
+            '{port:$port, up:$up, speed_mbps:$speed_mbps, bridged:$bridged}'
+    done | jq -s '.' 2>/dev/null || printf '[]'
+}
+
+read_wwan_live_json() {
+    local ssid bssid disabled enc active="false" signal=-70 tx_mbps=0 band="Auto" chan="--" ip="" proto iface=""
+    ssid=$(uci -q get wireless.wwan.ssid || echo "")
+    bssid=$(uci -q get wireless.wwan.bssid || echo "")
+    disabled=$(uci -q get wireless.wwan.disabled || echo "0")
+    enc=$(uci -q get wireless.wwan.encryption || echo "psk2")
+    proto=$(uci -q get network.wwan.proto || echo "dhcp")
+    if [ -n "$ssid" ] && [ "$disabled" != "1" ]; then
+        iface=$(iw dev 2>/dev/null | awk '/Interface /{cur=$2} /type managed/{print cur; exit}')
+        if [ -n "$iface" ]; then
+            local link_txt
+            link_txt=$(iw dev "$iface" link 2>/dev/null || true)
+            if printf '%s' "$link_txt" | grep -q 'Connected to '; then
+                active="true"
+                signal=$(printf '%s\n' "$link_txt" | awk '/signal:/{print int($2); exit}')
+                tx_mbps=$(printf '%s\n' "$link_txt" | awk '/tx bitrate:/{print int($3+0.5); exit}')
+            fi
+            local freq
+            freq=$(iw dev "$iface" info 2>/dev/null | awk '/channel/{for(i=1;i<=NF;i++) if($i=="MHz"){gsub(/[^0-9]/,"",$(i-1)); print $(i-1); exit}}')
+            chan=$(iw dev "$iface" info 2>/dev/null | awk '/channel/{print $2; exit}')
+            [ "${freq:-0}" -ge 4900 ] 2>/dev/null && band="5 GHz" || band="2.4 GHz"
+        fi
+        ip=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null || true)
+    fi
+    jq -cn \
+        --arg ssid "$ssid" \
+        --arg bssid "$bssid" \
+        --arg enc "$enc" \
+        --arg proto "$proto" \
+        --arg ip "$ip" \
+        --arg iface "$iface" \
+        --arg band "$band" \
+        --arg chan "${chan:---}" \
+        --argjson active "$active" \
+        --argjson signal_dbm "${signal:--70}" \
+        --argjson tx_mbps "${tx_mbps:-0}" \
+        '{active:$active, ssid:$ssid, bssid:$bssid, encryption:$enc, proto:$proto, ip:$ip, iface:$iface, band:$band, channel:$chan, signal_dbm:$signal_dbm, tx_mbps:$tx_mbps}'
+}
+
+ensure_cfg
+
+case "$ACTION" in
+    mesh_list)
+        RESP=$(curl -sS --max-time 2 "${WSD_URL}/mesh/local/mesh_list" 2>/dev/null || echo "")
+        if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e '.devices' >/dev/null 2>&1; then
+            printf '%s\n' "$RESP"
+        else
+            jq -cn '{status:"ok",cached:false,devices:[]}'
+        fi
+        ;;
+
+    get|status)
+        RAW_MODE=$(uci -q get "${CFG}.local.mode" || echo "router")
+        MODE=$(normalize_mode "$RAW_MODE")
+        AP_IP_MODE=$(uci -q get network.lan.proto || echo "")
+        [ "$AP_IP_MODE" != "dhcp" ] && [ "$AP_IP_MODE" != "static" ] && AP_IP_MODE=$(uci -q get "${CFG}.local.ap_ip_mode" || echo "dhcp")
+        [ "$AP_IP_MODE" = "static" ] || AP_IP_MODE="dhcp"
+        LAN_MASK=$(uci -q get network.lan.netmask || echo "255.255.255.0")
+        LAN_GW=$(uci -q get network.lan.gateway || echo "")
+        LAN_DNS=$(uci -q get network.lan.dns || echo "")
+        AUTO_SYNC=$(uci -q get "${CFG}.local.auto_sync_wifi" || echo "1")
+        ROAMING_EN=$(uci -q get "${CFG}.local.roaming_enabled" || echo "1")
+        [ "$AUTO_SYNC" = "0" ] && AUTO_SYNC_BOOL=false || AUTO_SYNC_BOOL=true
+        [ "$ROAMING_EN" = "0" ] && ROAMING_BOOL=false || ROAMING_BOOL=true
+
+        CTRL_ID=$(uci -q get "${CFG}.local.paired_controller_id" || echo "")
+        CTRL_NAME=$(uci -q get "${CFG}.local.paired_controller_name" || echo "")
+        CTRL_IP=$(uci -q get "${CFG}.local.paired_controller_ip" || echo "")
+
+        HELLO=$(curl -sS --max-time 2 "${WSD_URL}/mesh/hello" 2>/dev/null || echo "{}")
+        DEV_ID=$(printf '%s' "$HELLO" | jq -r '.device_id // empty' 2>/dev/null)
+        HOST=$(printf '%s' "$HELLO" | jq -r '.hostname // empty' 2>/dev/null)
+        LAN_IP=$(printf '%s' "$HELLO" | jq -r '.ip // empty' 2>/dev/null)
+        MODEL=$(printf '%s' "$HELLO" | jq -r '.model // empty' 2>/dev/null)
+        BACKHAUL_JSON=$(printf '%s' "$HELLO" | jq -c '.backhaul // {type:"none"}' 2>/dev/null)
+        [ -n "$BACKHAUL_JSON" ] || BACKHAUL_JSON='{"type":"none"}'
+
+        WAN_AS_LAN=false
+        [ -d /sys/class/net/wan/brport ] && WAN_AS_LAN=true
+        WWAN_JSON=$(read_wwan_live_json)
+        WWAN_SSID=$(printf '%s' "$WWAN_JSON" | jq -r '.ssid // empty' 2>/dev/null)
+        REP_ACTIVE=$(printf '%s' "$WWAN_JSON" | jq -r '.active // false' 2>/dev/null)
+
+        BR_DEV_SEC=$(uci -q show network | grep "\.name='br-lan'" | cut -d'.' -f2 | cut -d'=' -f1 | head -n1)
+        [ -z "$BR_DEV_SEC" ] && BR_DEV_SEC="@device[0]"
+        BR_PORTS=$(uci -q get "${CFG}.bridge.ports" || uci -q get "network.${BR_DEV_SEC}.ports" || echo "lan1 lan2 lan3 lan4 wan")
+        BR_STP=$(uci -q get "network.${BR_DEV_SEC}.stp" || uci -q get "${CFG}.bridge.stp" || echo "0")
+        VLAN_EN=$(uci -q get "network.${BR_DEV_SEC}.vlan_filtering" || uci -q get "${CFG}.bridge.vlan_enabled" || echo "0")
+        VLAN_ID=$(uci -q get "${CFG}.bridge.vlan_id" || echo "1")
+        TAGGED_PORTS=$(uci -q get "${CFG}.bridge.tagged_ports" || echo "")
+        UNTAGGED_PORTS=$(uci -q get "${CFG}.bridge.untagged_ports" || echo "$BR_PORTS")
+        PORTS_JSON=$(read_switch_ports_json)
+
+        DHCP_SRV=true
+        [ "$(uci -q get dhcp.lan.ignore || echo 0)" = "1" ] && DHCP_SRV=false
+        NAT_EN=false
+        WAN_Z=$(uci -q show firewall | sed -n "s/^firewall\.\(@zone\[[0-9]*\]\)\.name='wan'$/\1/p" | head -n1)
+        [ -n "$WAN_Z" ] && [ "$(uci -q get firewall.${WAN_Z}.masq || echo 0)" = "1" ] && NAT_EN=true
+        SQM_EN=false
+        [ "$(uci -q get sqm.@queue[0].enabled || echo 0)" = "1" ] && SQM_EN=true
+        RELAYD_OK=false
+        command -v relayd >/dev/null 2>&1 && RELAYD_OK=true
+
+        MESH_LIST_JSON='{"devices":[]}'
+        if [ "$MODE" = "router" ]; then
+            RAW_MESH=$(curl -sS --max-time 2 "${WSD_URL}/mesh/local/mesh_list" 2>/dev/null || echo "")
+            [ -n "$RAW_MESH" ] && printf '%s' "$RAW_MESH" | jq -e '.devices' >/dev/null 2>&1 && MESH_LIST_JSON="$RAW_MESH"
+        fi
+        MOB_DOMAIN=$(printf '%s' "$MESH_LIST_JSON" | jq -r '.mobility_domain // empty' 2>/dev/null)
+        if [ -z "$MOB_DOMAIN" ]; then
+            DID_FOR_MD="${CTRL_ID:-$DEV_ID}"
+            MOB_DOMAIN=$(printf 'maxnet-ft-domain-v1|%s' "$(printf '%s' "$DID_FOR_MD" | tr 'A-Z' 'a-z')" | sha256sum 2>/dev/null | head -c 4)
+        fi
+
+        jq -cn \
+            --arg mode "$MODE" \
+            --arg ap_ip_mode "$AP_IP_MODE" \
+            --arg netmask "$LAN_MASK" \
+            --arg gateway "$LAN_GW" \
+            --arg dns "$LAN_DNS" \
+            --arg device_id "$DEV_ID" \
+            --arg hostname "$HOST" \
+            --arg model "$MODEL" \
+            --arg lan_ip "$LAN_IP" \
+            --arg ctrl_id "$CTRL_ID" \
+            --arg ctrl_name "$CTRL_NAME" \
+            --arg ctrl_ip "$CTRL_IP" \
+            --arg mob_domain "$MOB_DOMAIN" \
+            --arg wwan_ssid "$WWAN_SSID" \
+            --arg br_ports "$BR_PORTS" \
+            --arg br_stp "$BR_STP" \
+            --arg vlan_id "$VLAN_ID" \
+            --arg tagged_ports "$TAGGED_PORTS" \
+            --arg untagged_ports "$UNTAGGED_PORTS" \
+            --argjson vlan_enabled "$([ "$VLAN_EN" = "1" ] && echo true || echo false)" \
+            --argjson auto_sync_wifi "$AUTO_SYNC_BOOL" \
+            --argjson roaming_enabled "$ROAMING_BOOL" \
+            --argjson wan_as_lan "$WAN_AS_LAN" \
+            --argjson dhcp_server "$DHCP_SRV" \
+            --argjson nat_enabled "$NAT_EN" \
+            --argjson sqm_enabled "$SQM_EN" \
+            --argjson relayd_available "$RELAYD_OK" \
+            --argjson repeater_active "$REP_ACTIVE" \
+            --argjson backhaul "$BACKHAUL_JSON" \
+            --argjson switch_ports "$PORTS_JSON" \
+            --argjson wwan "$WWAN_JSON" \
+            --argjson discover "$MESH_LIST_JSON" \
+            '{
+              status:"ok",
+              mode:$mode,
+              ap_ip_mode:$ap_ip_mode,
+              netmask:$netmask,
+              gateway:$gateway,
+              dns:$dns,
+              device_id:$device_id,
+              hostname:$hostname,
+              model:$model,
+              lan_ip:$lan_ip,
+              auto_sync_wifi:$auto_sync_wifi,
+              roaming_enabled:$roaming_enabled,
+              mobility_domain:$mob_domain,
+              paired_controller:{id:$ctrl_id,name:$ctrl_name,ip:$ctrl_ip},
+              wan_as_lan:$wan_as_lan,
+              dhcp_server:$dhcp_server,
+              nat_enabled:$nat_enabled,
+              sqm_enabled:$sqm_enabled,
+              relayd_available:$relayd_available,
+              repeater_active:$repeater_active,
+              repeater_ssid:$wwan_ssid,
+              wwan:$wwan,
+              backhaul:$backhaul,
+              bridge:{
+                interface:"br-lan",
+                stp:($br_stp == "1"),
+                ports:$br_ports,
+                vlan_enabled:$vlan_enabled,
+                vlan_id:$vlan_id,
+                tagged_ports:$tagged_ports,
+                untagged_ports:$untagged_ports,
+                switch_ports:$switch_ports
+              },
+              devices:($discover.devices // [])
+            }'
+        ;;
+
+    set_ap_ip|set_node_ip)
+        IP_MODE=$(printf '%s' "$BODY" | jq -r '.ap_ip_mode // "dhcp"' 2>/dev/null)
+        S_IP=$(printf '%s' "$BODY" | jq -r '.lan_ip // empty' 2>/dev/null | tr -d ' ')
+        S_MASK=$(printf '%s' "$BODY" | jq -r '.netmask // "255.255.255.0"' 2>/dev/null | tr -d ' ')
+        S_GW=$(printf '%s' "$BODY" | jq -r '.gateway // empty' 2>/dev/null | tr -d ' ')
+        S_DNS=$(printf '%s' "$BODY" | jq -r '.dns // empty' 2>/dev/null)
+
+        [ "$IP_MODE" = "dhcp" ] || [ "$IP_MODE" = "static" ] || json_err "IP mode must be dhcp or static"
+        if [ "$IP_MODE" = "static" ]; then
+            [ -n "$S_MASK" ] || S_MASK="255.255.255.0"
+            REL_ERR=$(validate_ipv4_network_relation "$S_IP" "$S_MASK" "$S_GW") || json_err "$REL_ERR"
+            if [ -n "$(printf '%s' "$S_DNS" | tr -d ' ,\t\r\n')" ]; then
+                S_DNS=$(normalize_dns_list "$S_DNS" 1) || json_err "Enter valid DNS IPv4/IPv6 address(es)"
+            else
+                S_DNS=""
+            fi
+        fi
+
+        HOST_NAME=$(uci -q get system.@system[0].hostname || echo "maxnet")
+        jq -cn \
+            --arg ip_mode "$IP_MODE" \
+            --arg target_ip "$S_IP" \
+            --arg host_lower "$(printf '%s' "$HOST_NAME" | tr 'A-Z' 'a-z')" \
+            '{
+              status:"ok",
+              ap_ip_mode:$ip_mode,
+              redirect_ip:$target_ip,
+              redirect_host:($host_lower + ".local"),
+              message:(if $ip_mode == "dhcp" then "Updating to automatic DHCP IP from Main Router..." else ("Applying Static IP " + $target_ip + "...") end)
+            }'
+
+        (
+            sleep 1
+            /usr/lib/maxnet/operation_mode.sh set_ap_ip "$IP_MODE" "$S_IP" "$S_MASK" "$S_GW" "$S_DNS"
+        ) </dev/null >/dev/null 2>&1 &
+        ;;
+
+    set_mode|set_role)
+        NEW_MODE=$(printf '%s' "$BODY" | jq -r '.mode // .role // empty' 2>/dev/null)
+        case "$NEW_MODE" in
+            router|mesh_node|ap|repeater|bridge|wisp) ;;
+            *) json_err "Role must be router, mesh_node, ap, repeater, bridge, or wisp" ;;
+        esac
+        IP_MODE=$(printf '%s' "$BODY" | jq -r '.ap_ip_mode // "dhcp"' 2>/dev/null)
+        S_IP=$(printf '%s' "$BODY" | jq -r '.lan_ip // empty' 2>/dev/null | tr -d ' ')
+        S_MASK=$(printf '%s' "$BODY" | jq -r '.netmask // "255.255.255.0"' 2>/dev/null | tr -d ' ')
+        S_GW=$(printf '%s' "$BODY" | jq -r '.gateway // empty' 2>/dev/null | tr -d ' ')
+        S_DNS=$(printf '%s' "$BODY" | jq -r '.dns // empty' 2>/dev/null)
+
+        if [ "$NEW_MODE" = "mesh_node" ] || [ "$NEW_MODE" = "ap" ] || [ "$NEW_MODE" = "bridge" ]; then
+            [ "$IP_MODE" = "dhcp" ] || [ "$IP_MODE" = "static" ] || IP_MODE="dhcp"
+            if [ "$IP_MODE" = "static" ] && [ -n "$S_IP" ]; then
+                [ -n "$S_MASK" ] || S_MASK="255.255.255.0"
+                REL_ERR=$(validate_ipv4_network_relation "$S_IP" "$S_MASK" "$S_GW") || json_err "$REL_ERR"
+                if [ -n "$(printf '%s' "$S_DNS" | tr -d ' ,\t\r\n')" ]; then
+                    S_DNS=$(normalize_dns_list "$S_DNS" 1) || json_err "Enter valid DNS IPv4/IPv6 address(es)"
+                else
+                    S_DNS=""
+                fi
+            fi
+        fi
+
+        HOST_NAME=$(uci -q get system.@system[0].hostname || echo "maxnet")
+        TARGET_IP="$S_IP"
+        if [ "$NEW_MODE" = "router" ] || [ "$NEW_MODE" = "wisp" ]; then
+            TARGET_IP=$(uci -q get "${CFG}.backup.lan_ip" || echo "10.0.0.1")
+            [ -z "$TARGET_IP" ] && TARGET_IP="10.0.0.1"
+        fi
+
+        jq -cn \
+            --arg mode "$NEW_MODE" \
+            --arg ip_mode "$IP_MODE" \
+            --arg target_ip "$TARGET_IP" \
+            --arg host_lower "$(printf '%s' "$HOST_NAME" | tr 'A-Z' 'a-z')" \
+            '{
+              status:"ok",
+              mode:$mode,
+              ap_ip_mode:$ip_mode,
+              redirect_ip:$target_ip,
+              redirect_host:($host_lower + ".local"),
+              message:(
+                if $mode == "mesh_node" then "Switching to Mesh Node Role & requesting Main Router join..."
+                elif $mode == "ap" then "Switching to Standalone Access Point Role..."
+                elif $mode == "repeater" then "Switching to Wi-Fi Repeater Role..."
+                elif $mode == "bridge" then "Switching to Layer-2 Bridge Role..."
+                elif $mode == "wisp" then "Switching to WISP Wireless Router Role..."
+                else "Switching to Main Router Role..."
+                end
+              )
+            }'
+
+        (
+            sleep 1
+            /usr/lib/maxnet/operation_mode.sh "$NEW_MODE" "$IP_MODE" "$S_IP" "$S_MASK" "$S_GW" "$S_DNS"
+        ) </dev/null >/dev/null 2>&1 &
+        ;;
+
+    set_roaming)
+        ROAM_EN=$(printf '%s' "$BODY" | jq -r 'if .roaming_enabled == false then "0" else "1" end' 2>/dev/null)
+        ROAM_BOOL=$([ "$ROAM_EN" = "1" ] && echo true || echo false)
+        RESP=$(curl -sS --max-time 6 -X POST -H 'Content-Type: application/json' -d "{\"roaming_enabled\":$ROAM_BOOL}" "${WSD_URL}/mesh/local/set_config" 2>/dev/null)
+        if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e '.status == "ok"' >/dev/null 2>&1; then
+            jq -cn --argjson r "$ROAM_BOOL" '{status:"ok",roaming_enabled:$r,message:(if $r then "802.11r/k/v Fast Roaming enabled across Mesh" else "Fast Roaming disabled" end)}'
+        else
+            /usr/lib/maxnet/operation_mode.sh set_roaming "$ROAM_EN"
+            jq -cn --argjson r "$ROAM_BOOL" '{status:"ok",roaming_enabled:$r,message:"Roaming updated locally"}'
+        fi
+        ;;
+
+    set_bridge_vlan)
+        STP_V=$(printf '%s' "$BODY" | jq -r 'if .stp == true or .stp == "1" then "1" else "0" end' 2>/dev/null)
+        PORTS_V=$(printf '%s' "$BODY" | jq -r '.ports // "lan1 lan2 lan3 lan4 wan"' 2>/dev/null | tr ',' ' ')
+        VLAN_EN=$(printf '%s' "$BODY" | jq -r 'if .vlan_enabled == true or .vlan_enabled == "1" then "1" else "0" end' 2>/dev/null)
+        VLAN_ID=$(printf '%s' "$BODY" | jq -r '.vlan_id // "1"' 2>/dev/null | tr -d ' ')
+        TAGGED_V=$(printf '%s' "$BODY" | jq -r '.tagged_ports // ""' 2>/dev/null | tr ',' ' ')
+        UNTAGGED_V=$(printf '%s' "$BODY" | jq -r '.untagged_ports // ""' 2>/dev/null | tr ',' ' ')
+
+        CLEAN_PORTS=""
+        for p in $PORTS_V; do
+            case "$p" in
+                wan|lan[0-9]|lan[0-9][0-9]) CLEAN_PORTS="$CLEAN_PORTS $p" ;;
+                *) json_err "Invalid switch port: $p" ;;
+            esac
+        done
+        CLEAN_PORTS=$(printf '%s' "$CLEAN_PORTS" | xargs)
+        [ -n "$CLEAN_PORTS" ] || json_err "Select at least one bridge port"
+
+        if [ "$VLAN_EN" = "1" ]; then
+            printf '%s' "$VLAN_ID" | grep -Eq '^[0-9]+$' || json_err "VLAN ID must be between 1 and 4094"
+            [ "$VLAN_ID" -ge 1 ] && [ "$VLAN_ID" -le 4094 ] || json_err "VLAN ID must be between 1 and 4094"
+        else
+            VLAN_ID="${VLAN_ID:-1}"
+        fi
+
+        /usr/lib/maxnet/operation_mode.sh set_bridge_vlan "$STP_V" "$CLEAN_PORTS" "$VLAN_EN" "$VLAN_ID" "$TAGGED_V" "$UNTAGGED_V"
+        jq -cn --arg ports "$CLEAN_PORTS" --arg vid "$VLAN_ID" --argjson ve "$([ "$VLAN_EN" = "1" ] && echo true || echo false)" \
+            '{status:"ok",ports:$ports,vlan_enabled:$ve,vlan_id:$vid,message:"Bridge interface & VLAN configuration applied"}'
+        ;;
+
+    join_now)
+        RESP=$(curl -sS --max-time 6 -X POST "${WSD_URL}/mesh/local/join_now" 2>/dev/null || echo "")
+        if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            printf '%s\n' "$RESP"
+        else
+            json_err "Mesh daemon unreachable"
+        fi
+        ;;
+
+    discover)
+        RESP=$(curl -sS --max-time 6 "${WSD_URL}/mesh/local/discover" 2>/dev/null)
+        [ -n "$RESP" ] && printf '%s\n' "$RESP" || json_err "Discovery daemon unreachable"
+        ;;
+
+    resync)
+        RESP=$(curl -sS --max-time 12 "${WSD_URL}/mesh/local/resync" 2>/dev/null)
+        if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            printf '%s\n' "$RESP"
+        else
+            json_err "Mesh sync daemon unreachable"
+        fi
+        ;;
+
+    set_auto_sync)
+        [ -n "$BODY" ] && printf '%s' "$BODY" | jq -e 'type == "object"' >/dev/null 2>&1 || json_err "Invalid request payload"
+        RESP=$(curl -sS --max-time 6 -X POST -H 'Content-Type: application/json' -d "$BODY" "${WSD_URL}/mesh/local/set_config" 2>/dev/null)
+        if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            printf '%s\n' "$RESP"
+        else
+            json_err "Unable to save Mesh preference"
+        fi
+        ;;
+
+    ap_rpc|unpair|ap_status|ap_set_wifi|ap_set_system|ap_set_ap_ip|ap_reboot)
+        [ -n "$BODY" ] && printf '%s' "$BODY" | jq -e 'type == "object"' >/dev/null 2>&1 || json_err "Invalid RPC request body"
+        RPC_ACT="${ACTION#ap_}"
+        [ "$ACTION" = "ap_rpc" ] && RPC_ACT=$(printf '%s' "$BODY" | jq -r '.rpc_action // empty' 2>/dev/null)
+        AP_ID=$(printf '%s' "$BODY" | jq -r '.ap_id // empty' 2>/dev/null)
+        PARAMS=$(printf '%s' "$BODY" | jq -c 'if (.params | type) == "object" then .params else {} end' 2>/dev/null)
+        printf '%s' "$PARAMS" | jq -e 'type == "object"' >/dev/null 2>&1 || PARAMS='{}'
+        [ -n "$AP_ID" ] && [ -n "$RPC_ACT" ] || json_err "Missing node id or action"
+        RPC_BODY=$(jq -cn --arg ap_id "$AP_ID" --arg action "$RPC_ACT" --argjson params "$PARAMS" '{ap_id:$ap_id,action:$action,params:$params}' 2>/dev/null)
+        [ -n "$RPC_BODY" ] || json_err "Failed to build RPC payload"
+        RESP=$(curl -sS --max-time 12 -X POST -H 'Content-Type: application/json' -d "$RPC_BODY" "${WSD_URL}/mesh/local/rpc" 2>/dev/null)
+        if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            printf '%s\n' "$RESP"
+        elif curl -sS --max-time 1 "${WSD_URL}/health" >/dev/null 2>&1; then
+            json_err "Mesh node communication timeout"
+        else
+            json_err "Mesh telemetry daemon unavailable"
+        fi
+        ;;
+
+    ap_sync_all|ap_sync_wifi)
+        RESP=$(curl -sS --max-time 12 -X POST "${WSD_URL}/mesh/local/sync_all" 2>/dev/null)
+        if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e '.status == "ok"' >/dev/null 2>&1; then
+            CNT=$(printf '%s' "$RESP" | jq -r '.synced_count // 0' 2>/dev/null)
+            case "$CNT" in ''|*[!0-9]*) CNT=0 ;; esac
+            jq -cn --argjson cnt "$CNT" '{status:"ok",synced_count:$cnt,message:("Synced Wi-Fi & Roaming to " + ($cnt|tostring) + " Mesh Node(s)")}'
+        else
+            json_err "Unable to sync Main Router Wi-Fi to Mesh Nodes"
+        fi
+        ;;
+
+    *)
+        json_err "Unknown operation_mode action"
+        ;;
+esac

@@ -108,6 +108,11 @@ while true; do
     LED_AUTO=true
     [ -f "$CONF_FILE" ] && LED_AUTO=$(jq -r '.led_auto // true' "$CONF_FILE" 2>/dev/null)
 
+    if [ -d "/tmp/opmode_gesture.lock" ]; then
+        sleep 2
+        continue
+    fi
+
     if [ "$LED_AUTO" = "false" ]; then
         apply_manual_leds
     else
@@ -115,11 +120,19 @@ while true; do
             FAIL_COUNT=0
             led_state_online
         else
-            FAIL_COUNT=$((FAIL_COUNT + 1))
-            if [ "$FAIL_COUNT" -ge "$MAX_FAIL" ]; then
-                led_state_error
-            else
+            OP_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+            LAN_GW=$(ip route show default 2>/dev/null | awk '{print $3; exit}')
+            if { [ "$OP_MODE" = "mesh_node" ] || [ "$OP_MODE" = "ap" ] || [ "$OP_MODE" = "bridge" ] || [ "$OP_MODE" = "repeater" ]; } && [ -n "$LAN_GW" ] && ping -c 1 -W 1 -q "$LAN_GW" >/dev/null 2>&1; then
+                # Bridged / Mesh node connected to Main Router LAN, awaiting upstream internet
+                FAIL_COUNT=0
                 led_state_waiting
+            else
+                FAIL_COUNT=$((FAIL_COUNT + 1))
+                if [ "$FAIL_COUNT" -ge "$MAX_FAIL" ]; then
+                    led_state_error
+                else
+                    led_state_waiting
+                fi
             fi
         fi
     fi
