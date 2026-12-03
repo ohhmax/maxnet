@@ -67,7 +67,7 @@
     <text y="64" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="21" font-weight="700" fill="#a1a1aa" letter-spacing="6">HIGH-PERFORMANCE NEXT-GEN ROUTER FIRMWARE</text>
 
     <!-- Target Hardware Specs -->
-    <text y="106" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14.5" font-weight="600" fill="#71717a" letter-spacing="3.5">JIO AIRFIBER IDU • QUALCOMM IPQ9574 • MEDIATEK FILOGIC • WI-FI 7 • ADBMAX</text>
+    <text y="106" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14.5" font-weight="600" fill="#71717a" letter-spacing="3.5">JIO AIRFIBER IDU • QUALCOMM IPQ95xx • MEDIATEK FILOGIC • WI-FI 6 AX6000 • ADBMAX</text>
 
     <!-- Architect / Author Credit -->
     <g transform="translate(0, 160)">

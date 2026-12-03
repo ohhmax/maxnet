@@ -813,7 +813,7 @@ function renderFlashingGuide(modelId) {
           ${renderCmdBox("strings /dev/mtd6 | grep -i pass")}
 
           <div class="notice-3d" style="margin-top: 12px;">
-            <strong>Telpa U-Boot Notice:</strong> Do NOT flash via stock U-Boot's built-in failsafe webpage (<code>httpd</code>) — Telpa's MediaTek U-Boot crashes with <code>Synchronous Abort</code> on HTTP requests. Always use serial <code>tftpboot</code> RAM boot below.
+            <strong>Telpa U-Boot Notice:</strong> Do NOT flash via stock U-Boot's built-in failsafe webpage (<code>httpd</code>); Telpa's MediaTek U-Boot crashes with <code>Synchronous Abort</code> on HTTP requests. Always use serial <code>tftpboot</code> RAM boot below.
           </div>
           <div class="step-indicator-bar" aria-hidden="true"></div>
         </div>
@@ -853,7 +853,7 @@ function renderFlashingGuide(modelId) {
 
         ${renderSystemAccessStep(`
           <div class="notice-3d" style="margin-top: 10px;">
-            <strong>Wi-Fi &amp; Ports Ready:</strong> 2.4 GHz (<code>HE20</code>) and 5 GHz (<code>HE80</code> default for instant UNII-1/UNII-3 compatibility; <code>HE160</code> selectable on DFS-FCC) start automatically. All 4 Gigabit LAN ports + WAN port operate over a <code>2.5Gbps/Full</code> SoC switch link.${isJidu6101 ? " Note: <code>JIDU6101</code> uses swapped chassis LAN labels — check LAN 1 / LAN 4 if Ethernet link does not appear on Port 1." : ""}
+            <strong>Wi-Fi &amp; Ports Ready:</strong> 2.4 GHz (<code>HE20</code>) and 5 GHz (<code>HE80</code> default for instant UNII-1/UNII-3 compatibility; <code>HE160</code> selectable on DFS-FCC) start automatically. All 4 Gigabit LAN ports + WAN port operate over a <code>2.5Gbps/Full</code> SoC switch link.${isJidu6101 ? " Note: <code>JIDU6101</code> uses swapped chassis LAN labels; check LAN 1 / LAN 4 if Ethernet link does not appear on Port 1." : ""}
           </div>
         `)}
 
