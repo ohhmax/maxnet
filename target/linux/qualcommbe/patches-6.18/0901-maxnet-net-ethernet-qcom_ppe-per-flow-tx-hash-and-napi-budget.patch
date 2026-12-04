@@ -1,6 +1,6 @@
 From: Mahendra Mali (Max) <max@maxnet.lan>
 Date: Fri, 04 Dec 2026 02:30:00 +0530
-Subject: [PATCH] net: ethernet: qualcomm: ppe: fix per-flow TX queue selection, TX completion wake index, and NAPI weight wiring
+Subject: [PATCH] net: ethernet: qualcomm: ppe: fix per-flow TX queue selection and NAPI weight wiring
 
 ================================================================================
 MAXNET High-Performance Kernel Engine & Hardware Architecture Optimization
@@ -15,12 +15,11 @@ Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
    netdev_pick_tx() for local full-sockets (with ooo_okay + XPS) and a 5-tuple
    flow hash (skb_get_hash) for forwarded/bridged frames pins each flow to one
    TX ring cleanly for full ~943 Mbps wire rate with zero cross-ring reordering.
-2. edma_tx_complete() woke netdev queue smp_processor_id() instead of the queue
-   index corresponding to txcmpl_ring->id, stalling/misfiring queue wakes when
-   TX completion IRQs are balanced across CPUs.
-3. edma_cfg_rx_napi_add() and edma_cfg_tx_napi_add() ignored edma_rx_napi_budget
+2. edma_cfg_rx_napi_add() and edma_cfg_tx_napi_add() ignored edma_rx_napi_budget
    and edma_tx_napi_budget module parameters by passing hw_info->napi_budget_*
    (hardcoded 32 RX packets on IPQ9574). Pass validated module budgets directly.
+
+(Note: upstream OpenWrt patch 0370 already fixes edma_tx_complete() queue wake.)
 
 Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
 ---
@@ -80,25 +79,3 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
  }
  
  static int edma_port_open(struct net_device *netdev)
---- a/drivers/net/ethernet/qualcomm/ppe/edma_tx.c	2026-12-04 02:39:30.389928916 +0530
-+++ b/drivers/net/ethernet/qualcomm/ppe/edma_tx.c	2026-12-04 02:39:30.479892550 +0530
-@@ -214,12 +214,16 @@ u32 edma_tx_complete(u32 work_to_do, str
- 	 * if queue is stopped and interface is up, wake up this queue.
- 	 */
- 	if (unlikely(!edma_ctx->tx_requeue_stop)) {
-+		u32 ring_start = edma_ctx->hw_info->txcmpl->ring_start;
-+		u32 num_queues = max_t(u32, txcmpl_ring->napi.dev->real_num_tx_queues, 1);
-+		u32 q_idx = (txcmpl_ring->id - ring_start) % num_queues;
-+
- 		cpu_id = smp_processor_id();
--		nq = netdev_get_tx_queue(txcmpl_ring->napi.dev, cpu_id);
-+		nq = netdev_get_tx_queue(txcmpl_ring->napi.dev, q_idx);
- 		if (unlikely(netif_tx_queue_stopped(nq)) &&
- 		    netif_carrier_ok(txcmpl_ring->napi.dev)) {
--			dev_dbg(dev, "Waking queue number %d, for interface %s\n",
--				cpu_id, txcmpl_ring->napi.dev->name);
-+			dev_dbg(dev, "Waking queue number %u on cpu %u for interface %s\n",
-+				q_idx, cpu_id, txcmpl_ring->napi.dev->name);
- 			__netif_tx_lock(nq, cpu_id);
- 			netif_tx_wake_queue(nq);
- 			__netif_tx_unlock(nq);
