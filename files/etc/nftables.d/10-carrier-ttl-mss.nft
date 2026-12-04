@@ -4,11 +4,11 @@
 chain mangle_carrier_ttl {
 	type filter hook postrouting priority mangle - 5; policy accept;
 	oifname "usb*" ip ttl set 65 comment "!fw4: Normalise IPv4 TTL for Phone NAT decrement"
-	oifname "usb*" ip6 hoplimit set 65 comment "!fw4: Normalise IPv6 Hop Limit for Phone NAT decrement"
+	oifname "usb*" icmpv6 type != { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, nd-redirect } ip6 hoplimit set 65 comment "!fw4: Normalise IPv6 Hop Limit (preserve NDP hoplimit 255)"
 }
 
 chain mangle_cellular_mss {
-	type filter hook forward priority mangle - 5; policy accept;
-	oifname "usb*" tcp flags syn / syn,rst tcp option maxseg size set 1380 comment "!fw4: Clamp Egress IPv4 MSS to 1380 for 1420 MTU"
-	iifname "usb*" tcp flags syn / syn,rst tcp option maxseg size set 1380 comment "!fw4: Clamp Ingress IPv4 MSS to 1380 for 1420 MTU"
+	type filter hook postrouting priority mangle + 5; policy accept;
+	oifname "usb*" tcp flags & (syn | rst) == syn tcp option maxseg size set 1340 comment "!fw4: Clamp Egress MSS to 1340 for 1400 464XLAT/IPv6 MTU"
+	iifname "usb*" tcp flags & (syn | rst) == syn tcp option maxseg size set 1340 comment "!fw4: Clamp Ingress MSS to 1340 for 1400 464XLAT/IPv6 MTU"
 }

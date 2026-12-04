@@ -64,13 +64,21 @@ fi
 uci -q set dhcp.@dnsmasq[0].dhcpleasemax="2500"
 uci -q set dhcp.@dnsmasq[0].cachesize="4096"
 if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "router" ]; then
-	uci -q set dhcp.lan.ra="server"
-	uci -q set dhcp.lan.dhcpv6="server"
+	uci -q set dhcp.lan.ra="hybrid"
+	uci -q set dhcp.lan.dhcpv6="hybrid"
+	uci -q set dhcp.lan.ndp="hybrid"
 	uci -q set dhcp.lan.ra_slaac="1"
 	uci -q delete dhcp.lan.dns 2>/dev/null || true
 	uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
 	uci -q add_list dhcp.lan.ra_flags="managed-config"
 	uci -q add_list dhcp.lan.ra_flags="other-config"
+	uci -q set dhcp.wan_usb6=dhcp
+	uci -q set dhcp.wan_usb6.interface="wan_usb6"
+	uci -q set dhcp.wan_usb6.master="1"
+	uci -q set dhcp.wan_usb6.ra="relay"
+	uci -q set dhcp.wan_usb6.dhcpv6="relay"
+	uci -q set dhcp.wan_usb6.ndp="relay"
+	uci -q set dhcp.wan_usb6.ignore="1"
 fi
 uci commit dhcp
 
@@ -182,25 +190,50 @@ fi
 uci set dropbear.@dropbear[0].Interface="lan"
 uci commit dropbear
 
-# Add USB Tethering interface (wan_usb) for mobile internet
+# Add USB Tethering interfaces (wan_usb / wan_usb6) for dual-stack 5G mobile internet
 if ! uci get network.wan_usb >/dev/null 2>&1; then
 	uci set network.wan_usb=interface
 	uci set network.wan_usb.proto="dhcp"
 	uci set network.wan_usb.device="usb0"
-	uci set network.wan_usb.mtu="1420"
-	uci commit network
+	uci set network.wan_usb.mtu="1400"
+	uci set network.wan_usb.metric="100"
+	uci set network.wan_usb.defaultroute="0"
 else
-	uci set network.wan_usb.mtu="1420"
-	uci commit network
+	uci set network.wan_usb.mtu="1400"
+fi
+if ! uci get network.wan_usb6 >/dev/null 2>&1; then
+	uci set network.wan_usb6=interface
+	uci set network.wan_usb6.device="@wan_usb"
+	uci set network.wan_usb6.proto="dhcpv6"
+	uci set network.wan_usb6.reqaddress="try"
+	uci set network.wan_usb6.reqprefix="auto"
+	uci set network.wan_usb6.metric="100"
+fi
+uci commit network
+
+if uci get usb_wan.usb0 >/dev/null 2>&1; then
+	uci set usb_wan.usb0.mtu="1400"
+	[ -n "$(uci -q get usb_wan.usb1)" ] && uci set usb_wan.usb1.mtu="1400"
+	uci commit usb_wan 2>/dev/null || true
 fi
 
-# Ensure wan_usb is part of the wan firewall zone (idempotent, no duplicates)
+# Ensure wan_usb, wan_usb6 & usb_flow_guard include are registered in firewall (idempotent)
 if uci get firewall.@zone[1] >/dev/null 2>&1; then
 	if ! uci -q get firewall.@zone[1].network | grep -qw "wan_usb"; then
 		uci add_list firewall.@zone[1].network="wan_usb" 2>/dev/null || true
-		uci commit firewall
+	fi
+	if ! uci -q get firewall.@zone[1].network | grep -qw "wan_usb6"; then
+		uci add_list firewall.@zone[1].network="wan_usb6" 2>/dev/null || true
 	fi
 fi
+if ! uci -q get firewall.usb_flow_guard >/dev/null 2>&1; then
+	uci set firewall.usb_flow_guard=include
+	uci set firewall.usb_flow_guard.type="script"
+	uci set firewall.usb_flow_guard.path="/usr/lib/maxnet/fw4_usb_flow_guard.sh"
+	uci set firewall.usb_flow_guard.fw4_compatible="1"
+	uci set firewall.usb_flow_guard.enabled="1"
+fi
+uci commit firewall 2>/dev/null || true
 
 # Ensure adb is the native ELF binary (never wrap in shell script to prevent daemon ACK failure)
 if [ -f /usr/bin/adb.real ]; then
@@ -304,6 +337,35 @@ done
 
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 type sync_router_identity_hosts >/dev/null 2>&1 && sync_router_identity_hosts
+
+# Lock deterministic factory br-lan MAC on Qualcomm IPQ95xx boards with random PPE MAC
+# so IPv6 Link-Local Gateway (fe80::...) stays constant across reboots and Mesh clients don't hit dead RA ECMP routes.
+_br_mac=$(uci -q get network.@device[0].macaddr)
+if [ -z "$_br_mac" ] && [ "$(uci -q get network.@device[0].name)" = "br-lan" ]; then
+	if [ "$(cat /sys/class/net/lan1/addr_assign_type 2>/dev/null || echo 0)" = "1" ] || grep -q 'ipq95' /proc/device-tree/compatible 2>/dev/null; then
+		_br_mac=$(fw_printenv -n ethaddr 2>/dev/null | grep -E '^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$' | head -n1)
+		if [ -z "$_br_mac" ] && [ -r /sys/class/ieee80211/phy0/macaddress ]; then
+			_phy_mac=$(cat /sys/class/ieee80211/phy0/macaddress 2>/dev/null)
+			case "$_phy_mac" in
+				??:??:??:??:??:??)
+					_b0=$(( (0x${_phy_mac%%:*} & 0xfc) | 0x02 ))
+					_br_mac=$(printf '%02x:%s' "$_b0" "${_phy_mac#*:}")
+					;;
+			esac
+		fi
+		[ -n "$_br_mac" ] && uci -q set network.@device[0].macaddr="$_br_mac"
+	fi
+fi
+
+# Refresh firmware-managed sysctl, rc.local, and carrier nft rules from /rom
+# (OpenWrt keep.d preserves old conffiles across sysupgrade; overwrite with ROM defaults)
+for _rom_cfg in /etc/nftables.d/10-carrier-ttl-mss.nft /etc/sysctl.conf /etc/rc.local; do
+	[ -f "/rom${_rom_cfg}" ] && cp -f "/rom${_rom_cfg}" "${_rom_cfg}" 2>/dev/null || true
+done
+uci -q set network.wan_usb.mtu='1400' 2>/dev/null || true
+uci -q commit network 2>/dev/null || true
+uci -q commit firewall 2>/dev/null || true
+[ -f /etc/sysctl.conf ] && sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
 
 [ -x /etc/init.d/dbus ] && /etc/init.d/dbus disable 2>/dev/null || true
 [ -x /etc/init.d/avahi-daemon ] && /etc/init.d/avahi-daemon enable 2>/dev/null && /etc/init.d/avahi-daemon restart 2>/dev/null || true

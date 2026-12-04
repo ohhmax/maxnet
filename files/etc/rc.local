@@ -9,13 +9,13 @@ sysctl -w net.core.skb_defer_max=128 >/dev/null 2>&1 || true
 sysctl -w net.core.optmem_max=262144 >/dev/null 2>&1 || true
 sysctl -w net.core.rmem_default=262144 >/dev/null 2>&1 || true
 sysctl -w net.core.wmem_default=262144 >/dev/null 2>&1 || true
-sysctl -w net.core.rmem_max=4194304 >/dev/null 2>&1 || true
-sysctl -w net.core.wmem_max=4194304 >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_rmem="4096 131072 4194304" >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_wmem="4096 32768 4194304" >/dev/null 2>&1 || true
+sysctl -w net.core.rmem_max=8388608 >/dev/null 2>&1 || true
+sysctl -w net.core.wmem_max=8388608 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_rmem="4096 131072 8388608" >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_wmem="4096 65536 8388608" >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_notsent_lowat=131072 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_fastopen=3 >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_ecn=1 >/dev/null 2>&1 || true
+sysctl -w net.ipv4.tcp_ecn=2 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_tw_reuse=1 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_fin_timeout=15 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_mtu_probing=1 >/dev/null 2>&1 || true
@@ -52,7 +52,7 @@ for dev_q in /sys/class/net/*/queues; do
     dev_name="${dev_name%/queues}"
     for q in "$dev_q"/rx-*; do
         [ -f "$q/rps_cpus" ] && echo f > "$q/rps_cpus" 2>/dev/null || true
-        [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
+        [ -f "$q/rps_flow_cnt" ] && echo 16384 > "$q/rps_flow_cnt" 2>/dev/null || true
     done
     tx_cnt=$(ls -d "$dev_q"/tx-* 2>/dev/null | wc -l)
     if [ "$tx_cnt" -ge 4 ]; then
@@ -110,7 +110,7 @@ pin_irqs_by_pattern 'xhci' "8"
 # Qualcomm IPQ9574 / QCN9074: Spread EDMA Ethernet rings (Level) & PCI DP_EXT_IRQ rings across cores
 # Keep AHB GIC Edge WMI/REO interrupts (ce*, reo2host*, ppdu-end*) on CPU0 to avoid missed edge IRQs
 pin_irqs_by_pattern 'rxdesc_' "1 2 4 8"
-pin_irqs_by_pattern 'txcmpl_' "2 4 8"
+pin_irqs_by_pattern 'txcmpl_' "1 2 4 8"
 pin_irqs_by_pattern 'DP_EXT_IRQ' "2 4 8"
 
 # MediaTek Filogic MT7986: Isolate 15100000.ethernet queues (CPU1/CPU2) from mt7915e Wi-Fi (CPU3) & WED

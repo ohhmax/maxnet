@@ -9,7 +9,7 @@ qdir="/sys/class/net/${INTERFACE}/queues"
 # Spread RX software flow steering across all 4 CPU cores with 4096 flow buckets
 for q in "$qdir"/rx-*; do
     [ -f "$q/rps_cpus" ] && echo f > "$q/rps_cpus" 2>/dev/null || true
-    [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
+    [ -f "$q/rps_flow_cnt" ] && echo 16384 > "$q/rps_flow_cnt" 2>/dev/null || true
 done
 
 case "$INTERFACE" in

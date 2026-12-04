@@ -1,6 +1,6 @@
 From: Mahendra Mali (Max) <max@maxnet.lan>
-Date: Fri, 20 Nov 2026 00:04:00 +0530
-Subject: [PATCH] net: usb: rndis_host: high-throughput SuperSpeed multi-packet deaggregation engine
+Date: Thu, 04 Dec 2026 12:15:00 +0530
+Subject: [PATCH] net: usb: rndis_host: SuperSpeed 63KB RX + multi-packet TX aggregation engine
 
 ================================================================================
 MAXNET High-Performance Kernel Engine & Hardware Architecture Optimization
@@ -8,13 +8,77 @@ Engineered & Developed by Mahendra Mali (Max) for MAXNET Router OS
 Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
 ================================================================================
 
-Scale rx_urb_size to 32KB for USB_SPEED_SUPER and handle trailing zero padding gracefully without rx_frame_errors.
+Scale SuperSpeed rx_urb_size to 63KB (64512 bytes via tunable rx_urb_kb=63,
+fitting cleanly inside a single order-4 64KB SKB slab and <64KB xHCI TRB to cut
+RX URB rate nearly 2x), unpack batches cleanly without 64KB skb->truesize
+starvation, and add FLAG_MULTI_PACKET TX aggregation using device RNDIS_MSG_INIT_C
+limits with a 35us hrtimer flush and interactive small-packet bypass.
 
 Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
 ---
---- a/drivers/net/usb/rndis_host.c
-+++ b/drivers/net/usb/rndis_host.c
-@@ -345,6 +345,15 @@
+--- a/drivers/net/usb/rndis_host.c	2026-12-04 12:13:46.869867626 +0530
++++ b/drivers/net/usb/rndis_host.c	2026-12-04 12:13:46.871810316 +0530
+@@ -15,6 +15,46 @@
+ #include <linux/usb/usbnet.h>
+ #include <linux/usb/rndis_host.h>
+ #include <linux/overflow.h>
++#include <linux/hrtimer.h>
++#include <linux/interrupt.h>
++
++static unsigned int tx_agg_pkts = 16;
++module_param(tx_agg_pkts, uint, 0644);
++MODULE_PARM_DESC(tx_agg_pkts, "Max packets per RNDIS TX transfer (1 disables batching)");
++
++static unsigned int tx_agg_size = 32768;
++module_param(tx_agg_size, uint, 0644);
++MODULE_PARM_DESC(tx_agg_size, "Max RNDIS TX aggregated URB size in bytes");
++
++static unsigned int tx_agg_us = 35;
++module_param(tx_agg_us, uint, 0644);
++MODULE_PARM_DESC(tx_agg_us, "RNDIS TX batching flush timer in microseconds");
++
++static bool tx_agg_ack_bypass = true;
++module_param(tx_agg_ack_bypass, bool, 0644);
++MODULE_PARM_DESC(tx_agg_ack_bypass, "Flush small <=128B packets without holding for batching");
++
++static unsigned int rx_urb_kb = 63;
++module_param(rx_urb_kb, uint, 0644);
++MODULE_PARM_DESC(rx_urb_kb, "SuperSpeed RNDIS RX URB size in KiB (default 63 for 64KB slab/TRB fit)");
++
++struct rndis_tx_ctx {
++	struct usbnet *dev;
++	struct sk_buff *tx_curr_skb;
++	struct hrtimer tx_timer;
++	struct tasklet_struct bh;
++	spinlock_t lock;
++	atomic_t stop;
++	u32 tx_max_size;
++	u32 tx_max_pkts;
++	u32 tx_align;
++	u32 tx_pkts;
++	u32 tx_payload;
++};
++
++static enum hrtimer_restart rndis_tx_timer_cb(struct hrtimer *timer);
++static void rndis_txpath_bh(struct tasklet_struct *t);
++static void rndis_tx_destroy_ctx(struct usbnet *dev);
+ 
+ 
+ /*
+@@ -303,10 +343,11 @@
+ 		struct rndis_set_c	*set_c;
+ 		struct rndis_halt	*halt;
+ 	} u;
+-	u32			tmp;
++	u32			tmp, dev_max_pkts, align;
+ 	__le32			phym_unspec, *phym;
+ 	int			reply_len;
+ 	unsigned char		*bp;
++	struct rndis_tx_ctx	*ctx;
+ 
+ 	/* we can't rely on i/o from stack working, or stack allocation */
+ 	u.buf = kmalloc(CONTROL_BUFFER_SIZE, GFP_KERNEL);
+@@ -345,6 +386,17 @@
  
  	dev->rx_urb_size = dev->hard_mtu + (dev->maxpacket + 1);
  	dev->rx_urb_size &= ~(dev->maxpacket - 1);
@@ -23,14 +87,205 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
 +	 * multi-packet batching from 5G modems and smartphones.
 +	 * Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
 +	 */
-+	if (dev->udev->speed >= USB_SPEED_SUPER)
-+		dev->rx_urb_size = max_t(size_t, dev->rx_urb_size, 32 * 1024);
-+	else
++	if (dev->udev->speed >= USB_SPEED_SUPER) {
++		size_t sz = clamp_t(unsigned int, rx_urb_kb, 16, 128) * 1024U;
++		dev->rx_urb_size = max_t(size_t, dev->rx_urb_size, sz);
++	} else {
 +		dev->rx_urb_size = max_t(size_t, dev->rx_urb_size, 16 * 1024);
++	}
  	u.init->max_transfer_size = cpu_to_le32(dev->rx_urb_size);
  
  	net->netdev_ops = &rndis_netdev_ops;
-@@ -514,6 +523,10 @@
+@@ -356,6 +408,10 @@
+ 		goto fail_and_release;
+ 	}
+ 	tmp = le32_to_cpu(u.init_c->max_transfer_size);
++	dev_max_pkts = le32_to_cpu(u.init_c->max_packets_per_message);
++	align = 1U << min_t(u32, le32_to_cpu(u.init_c->packet_alignment), 7);
++	if (align < 4)
++		align = 4;
+ 	if (tmp < dev->hard_mtu) {
+ 		if (tmp <= net->hard_header_len) {
+ 			dev_err(&intf->dev,
+@@ -372,11 +428,30 @@
+ 		net->mtu = dev->hard_mtu - net->hard_header_len;
+ 	}
+ 
+-	/* REVISIT:  peripheral "alignment" request is ignored ... */
+ 	dev_dbg(&intf->dev,
+-		"hard mtu %u (%u from dev), rx buflen %zu, align %d\n",
+-		dev->hard_mtu, tmp, dev->rx_urb_size,
+-		1 << le32_to_cpu(u.init_c->packet_alignment));
++		"maxnet rndis: hard_mtu=%u dev_max_xfer=%u dev_max_pkts=%u rx_urb=%zu align=%u speed=%d\n",
++		dev->hard_mtu, tmp, dev_max_pkts, dev->rx_urb_size, align, dev->udev->speed);
++
++	if (dev->driver_info->flags & FLAG_MULTI_PACKET) {
++		ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
++		if (!ctx) {
++			retval = -ENOMEM;
++			goto halt_fail_and_release;
++		}
++		ctx->dev = dev;
++		spin_lock_init(&ctx->lock);
++		atomic_set(&ctx->stop, 0);
++		hrtimer_setup(&ctx->tx_timer, &rndis_tx_timer_cb,
++			      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++		tasklet_setup(&ctx->bh, rndis_txpath_bh);
++		ctx->tx_align = align;
++		ctx->tx_max_size = min_t(u32, tmp, tx_agg_size);
++		if (ctx->tx_max_size < dev->hard_mtu)
++			ctx->tx_max_size = dev->hard_mtu;
++		ctx->tx_max_pkts = dev_max_pkts <= 1 ? 1 :
++			min_t(u32, dev_max_pkts, max_t(u32, tx_agg_pkts, 1));
++		dev->driver_priv = ctx;
++	}
+ 
+ 	/* module has some device initialization code needs to be done right
+ 	 * after RNDIS_INIT */
+@@ -448,6 +523,7 @@
+ 	u.halt->msg_len = cpu_to_le32(sizeof *u.halt);
+ 	(void) rndis_command(dev, (void *)u.halt, CONTROL_BUFFER_SIZE);
+ fail_and_release:
++	rndis_tx_destroy_ctx(dev);
+ 	usb_set_intfdata(info->data, NULL);
+ 	usb_driver_release_interface(driver_of(intf), info->data);
+ 	info->data = NULL;
+@@ -472,10 +548,32 @@
+ 	return status;
+ }
+ 
++static void rndis_tx_destroy_ctx(struct usbnet *dev)
++{
++	struct rndis_tx_ctx *ctx = dev->driver_priv;
++
++	if (!ctx)
++		return;
++
++	atomic_set(&ctx->stop, 1);
++	hrtimer_cancel(&ctx->tx_timer);
++	tasklet_kill(&ctx->bh);
++	spin_lock_bh(&ctx->lock);
++	if (ctx->tx_curr_skb) {
++		dev_kfree_skb_any(ctx->tx_curr_skb);
++		ctx->tx_curr_skb = NULL;
++	}
++	spin_unlock_bh(&ctx->lock);
++	dev->driver_priv = NULL;
++	kfree(ctx);
++}
++
+ void rndis_unbind(struct usbnet *dev, struct usb_interface *intf)
+ {
+ 	struct rndis_halt	*halt;
+ 
++	rndis_tx_destroy_ctx(dev);
++
+ 	/* try to clear any rndis state/activity (no i/o from stack!) */
+ 	halt = kzalloc(CONTROL_BUFFER_SIZE, GFP_KERNEL);
+ 	if (halt) {
+@@ -489,12 +587,88 @@
+ }
+ EXPORT_SYMBOL_GPL(rndis_unbind);
+ 
++static void rndis_tx_timeout_start(struct rndis_tx_ctx *ctx)
++{
++	if (tx_agg_us > 0 && !(hrtimer_active(&ctx->tx_timer) || atomic_read(&ctx->stop)))
++		hrtimer_start(&ctx->tx_timer, ns_to_ktime((u64)tx_agg_us * NSEC_PER_USEC),
++			      HRTIMER_MODE_REL);
++}
++
++static enum hrtimer_restart rndis_tx_timer_cb(struct hrtimer *timer)
++{
++	struct rndis_tx_ctx *ctx = container_of(timer, struct rndis_tx_ctx, tx_timer);
++
++	if (!atomic_read(&ctx->stop))
++		tasklet_schedule(&ctx->bh);
++	return HRTIMER_NORESTART;
++}
++
++static void rndis_txpath_bh(struct tasklet_struct *t)
++{
++	struct rndis_tx_ctx *ctx = from_tasklet(ctx, t, bh);
++	struct usbnet *dev = ctx->dev;
++
++	if (atomic_read(&ctx->stop) || !dev->net)
++		return;
++
++	if (!netif_running(dev->net)) {
++		spin_lock_bh(&ctx->lock);
++		if (ctx->tx_curr_skb) {
++			dev_kfree_skb_any(ctx->tx_curr_skb);
++			ctx->tx_curr_skb = NULL;
++			ctx->tx_pkts = 0;
++			ctx->tx_payload = 0;
++		}
++		spin_unlock_bh(&ctx->lock);
++		return;
++	}
++
++	netif_tx_lock_bh(dev->net);
++	if (!atomic_read(&ctx->stop) && netif_running(dev->net)) {
++		if (!netif_queue_stopped(dev->net)) {
++			usbnet_start_xmit(NULL, dev->net);
++		} else {
++			spin_lock_bh(&ctx->lock);
++			if (ctx->tx_curr_skb)
++				rndis_tx_timeout_start(ctx);
++			spin_unlock_bh(&ctx->lock);
++		}
++	}
++	netif_tx_unlock_bh(dev->net);
++}
++
++static struct sk_buff *rndis_tx_finalize(struct usbnet *dev, struct sk_buff *skb_out,
++					 u32 pkts, u32 payload)
++{
++	if (dev->maxpacket && (skb_out->len % dev->maxpacket) == 0 && skb_tailroom(skb_out) >= 4)
++		skb_put_zero(skb_out, 4);
++	usbnet_set_skb_tx_stats(skb_out, pkts, (long)payload - (long)skb_out->len);
++	return skb_out;
++}
++
++static struct sk_buff *rndis_tx_take_pending(struct rndis_tx_ctx *ctx, u32 *pkts, u32 *payload)
++{
++	struct sk_buff *skb_out = ctx->tx_curr_skb;
++
++	if (!skb_out)
++		return NULL;
++
++	*pkts = ctx->tx_pkts;
++	*payload = ctx->tx_payload;
++	ctx->tx_curr_skb = NULL;
++	ctx->tx_pkts = 0;
++	ctx->tx_payload = 0;
++	hrtimer_try_to_cancel(&ctx->tx_timer);
++	return skb_out;
++}
++
+ /*
+  * DATA -- host must not write zlps
+  */
+ int rndis_rx_fixup(struct usbnet *dev, struct sk_buff *skb)
+ {
+ 	bool dst_mac_fixup;
++	bool multi_pkt = !!(dev->driver_info->flags & FLAG_MULTI_PACKET);
+ 
+ 	/* This check is no longer done by usbnet */
+ 	if (skb->len < dev->net->hard_header_len)
+@@ -503,17 +677,21 @@
+ 	dst_mac_fixup = !!(dev->driver_info->data & RNDIS_DRIVER_DATA_DST_MAC_FIXUP);
+ 
+ 	/* peripheral may have batched packets to us... */
+-	while (likely(skb->len)) {
++	while (likely(skb->len >= sizeof(struct rndis_data_hdr))) {
+ 		struct rndis_data_hdr	*hdr = (void *)skb->data;
+ 		struct sk_buff		*skb2;
+ 		u32			msg_type, msg_len, data_offset, data_len;
+-		u32			overflow_check;
++		u32			overflow_check, pull_len;
+ 
+ 		msg_type = le32_to_cpu(hdr->msg_type);
+ 		msg_len = le32_to_cpu(hdr->msg_len);
  		data_offset = le32_to_cpu(hdr->data_offset);
  		data_len = le32_to_cpu(hdr->data_len);
  
@@ -41,3 +296,248 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
  		/* don't choke if we see oob, per-packet data, etc */
  		if (unlikely(msg_type != RNDIS_MSG_PACKET || skb->len < msg_len
  				|| (data_offset + data_len + 8) > msg_len
+@@ -528,17 +706,27 @@
+ 		skb_pull(skb, 8 + data_offset);
+ 
+ 		/* at most one packet left? */
+-		if (likely((data_len - skb->len) <= sizeof *hdr)) {
++		if (!multi_pkt && likely((data_len - skb->len) <= sizeof *hdr)) {
+ 			skb_trim(skb, data_len);
+ 			break;
+ 		}
+ 
+-		/* try to return all the packets in the batch */
+-		skb2 = skb_clone(skb, GFP_ATOMIC);
++		if (unlikely(data_len < ETH_HLEN)) {
++			dev->net->stats.rx_errors++;
++			dev->net->stats.rx_length_errors++;
++			return 0;
++		}
++
++		/* MAXNET: Allocate compact SKB per packet instead of cloning the 32KB URB SKB.
++		 * Eliminates 32KB skb->truesize socket quota starvation and cross-CPU skb_shared_info
++		 * atomic refcount bouncing under multi-core RPS.
++		 */
++		skb2 = netdev_alloc_skb_ip_align(dev->net, data_len);
+ 		if (unlikely(!skb2))
+ 			break;
+-		skb_pull(skb, msg_len - sizeof *hdr);
+-		skb_trim(skb2, data_len);
++		skb_put_data(skb2, skb->data, data_len);
++		pull_len = msg_len > (8 + data_offset) ? msg_len - (8 + data_offset) : 0;
++		skb_pull(skb, min_t(u32, pull_len, skb->len));
+ 
+ 		if (unlikely(dst_mac_fixup))
+ 			usbnet_cdc_zte_rx_fixup(dev, skb2);
+@@ -546,65 +734,161 @@
+ 		usbnet_skb_return(dev, skb2);
+ 	}
+ 
+-	/* caller will usbnet_skb_return the remaining packet */
+-	if (unlikely(dst_mac_fixup))
+-		usbnet_cdc_zte_rx_fixup(dev, skb);
++	if (!multi_pkt) {
++		/* caller will usbnet_skb_return the remaining packet */
++		if (unlikely(dst_mac_fixup))
++			usbnet_cdc_zte_rx_fixup(dev, skb);
++	}
+ 
+ 	return 1;
+ }
+ EXPORT_SYMBOL_GPL(rndis_rx_fixup);
+ 
+-struct sk_buff *
+-rndis_tx_fixup(struct usbnet *dev, struct sk_buff *skb, gfp_t flags)
++static struct sk_buff *rndis_tx_single(struct usbnet *dev, struct sk_buff *skb, gfp_t flags)
+ {
+ 	struct rndis_data_hdr	*hdr;
+ 	struct sk_buff		*skb2;
+-	unsigned		len = skb->len;
++	unsigned int		len = skb->len;
+ 
+ 	if (likely(!skb_cloned(skb))) {
+-		int	room = skb_headroom(skb);
++		int room = skb_headroom(skb);
+ 
+-		/* enough head room as-is? */
+-		if (unlikely((sizeof *hdr) <= room))
++		if (unlikely((sizeof(*hdr)) <= room))
+ 			goto fill;
+ 
+-		/* enough room, but needs to be readjusted? */
+ 		room += skb_tailroom(skb);
+-		if (likely((sizeof *hdr) <= room)) {
+-			skb->data = memmove(skb->head + sizeof *hdr,
++		if (likely((sizeof(*hdr)) <= room)) {
++			skb->data = memmove(skb->head + sizeof(*hdr),
+ 					    skb->data, len);
+ 			skb_set_tail_pointer(skb, len);
+ 			goto fill;
+ 		}
+ 	}
+ 
+-	/* create a new skb, with the correct size (and tailpad) */
+-	skb2 = skb_copy_expand(skb, sizeof *hdr, 1, flags);
++	skb2 = skb_copy_expand(skb, sizeof(*hdr), 4, flags);
+ 	dev_kfree_skb_any(skb);
+ 	if (unlikely(!skb2))
+-		return skb2;
++		return NULL;
+ 	skb = skb2;
+ 
+-	/* fill out the RNDIS header.  we won't bother trying to batch
+-	 * packets; Linux minimizes wasted bandwidth through tx queues.
+-	 */
+ fill:
+-	hdr = __skb_push(skb, sizeof *hdr);
+-	memset(hdr, 0, sizeof *hdr);
++	hdr = __skb_push(skb, sizeof(*hdr));
++	memset(hdr, 0, sizeof(*hdr));
+ 	hdr->msg_type = cpu_to_le32(RNDIS_MSG_PACKET);
+ 	hdr->msg_len = cpu_to_le32(skb->len);
+ 	hdr->data_offset = cpu_to_le32(sizeof(*hdr) - 8);
+ 	hdr->data_len = cpu_to_le32(len);
+ 
+-	/* FIXME make the last packet always be short ... */
+-	return skb;
++	return rndis_tx_finalize(dev, skb, 1, len);
++}
++
++static void rndis_append_packet(struct sk_buff *skb_out, struct sk_buff *skb_in, u32 aligned_len)
++{
++	struct rndis_data_hdr *hdr;
++	u32 pkt_len = skb_in->len;
++	u32 raw_len = sizeof(*hdr) + pkt_len;
++	u8 *dst;
++
++	hdr = skb_put_zero(skb_out, sizeof(*hdr));
++	hdr->msg_type = cpu_to_le32(RNDIS_MSG_PACKET);
++	hdr->msg_len = cpu_to_le32(aligned_len);
++	hdr->data_offset = cpu_to_le32(sizeof(*hdr) - 8);
++	hdr->data_len = cpu_to_le32(pkt_len);
++
++	dst = skb_put(skb_out, pkt_len);
++	skb_copy_bits(skb_in, 0, dst, pkt_len);
++	if (aligned_len > raw_len)
++		skb_put_zero(skb_out, aligned_len - raw_len);
++}
++
++struct sk_buff *
++rndis_tx_fixup(struct usbnet *dev, struct sk_buff *skb, gfp_t flags)
++{
++	struct rndis_tx_ctx *ctx = dev->driver_priv;
++	struct sk_buff *skb_out = NULL;
++	bool flush_now;
++	u32 max_pkts, max_size, pkt_len, aligned_len, pkts, payload;
++
++	if (!ctx || !(dev->driver_info->flags & FLAG_MULTI_PACKET)) {
++		if (!skb)
++			return NULL;
++		return rndis_tx_single(dev, skb, flags);
++	}
++
++	max_pkts = clamp_t(u32, tx_agg_pkts, 1, ctx->tx_max_pkts ? ctx->tx_max_pkts : 1);
++	max_size = clamp_t(u32, tx_agg_size, dev->hard_mtu, ctx->tx_max_size);
++
++	spin_lock_bh(&ctx->lock);
++
++	if (!skb) {
++		skb_out = rndis_tx_take_pending(ctx, &pkts, &payload);
++		spin_unlock_bh(&ctx->lock);
++		return skb_out ? rndis_tx_finalize(dev, skb_out, pkts, payload) : NULL;
++	}
++
++	pkt_len = skb->len;
++	aligned_len = ALIGN(sizeof(struct rndis_data_hdr) + pkt_len, ctx->tx_align);
++
++	if (max_pkts <= 1 || dev->udev->speed < USB_SPEED_HIGH ||
++	    (!ctx->tx_curr_skb && tx_agg_ack_bypass && !netdev_xmit_more() && pkt_len <= 128) ||
++	    aligned_len > max_size) {
++		spin_unlock_bh(&ctx->lock);
++		return rndis_tx_single(dev, skb, flags);
++	}
++
++	if (ctx->tx_curr_skb &&
++	    (ctx->tx_curr_skb->len + aligned_len > max_size || ctx->tx_pkts >= max_pkts)) {
++		struct sk_buff *skb_next = netdev_alloc_skb(dev->net, max_size + 4);
++
++		skb_out = rndis_tx_take_pending(ctx, &pkts, &payload);
++		if (skb_next) {
++			ctx->tx_curr_skb = skb_next;
++			rndis_append_packet(skb_next, skb, aligned_len);
++			ctx->tx_pkts = 1;
++			ctx->tx_payload = pkt_len;
++			rndis_tx_timeout_start(ctx);
++		} else {
++			dev->net->stats.tx_dropped++;
++		}
++		dev_kfree_skb_any(skb);
++		spin_unlock_bh(&ctx->lock);
++		return rndis_tx_finalize(dev, skb_out, pkts, payload);
++	}
++
++	if (!ctx->tx_curr_skb) {
++		ctx->tx_curr_skb = netdev_alloc_skb(dev->net, max_size + 4);
++		if (!ctx->tx_curr_skb) {
++			spin_unlock_bh(&ctx->lock);
++			return rndis_tx_single(dev, skb, flags);
++		}
++		ctx->tx_pkts = 0;
++		ctx->tx_payload = 0;
++	}
++
++	rndis_append_packet(ctx->tx_curr_skb, skb, aligned_len);
++	ctx->tx_pkts++;
++	ctx->tx_payload += pkt_len;
++	dev_kfree_skb_any(skb);
++
++	flush_now = ctx->tx_pkts >= max_pkts ||
++		    ctx->tx_curr_skb->len + dev->hard_mtu + ctx->tx_align > max_size ||
++		    (tx_agg_ack_bypass && !netdev_xmit_more() && pkt_len <= 128);
++	if (flush_now) {
++		skb_out = rndis_tx_take_pending(ctx, &pkts, &payload);
++		spin_unlock_bh(&ctx->lock);
++		return rndis_tx_finalize(dev, skb_out, pkts, payload);
++	}
++
++	rndis_tx_timeout_start(ctx);
++	spin_unlock_bh(&ctx->lock);
++	return NULL;
+ }
+ EXPORT_SYMBOL_GPL(rndis_tx_fixup);
+ 
+ 
+ static const struct driver_info	rndis_info = {
+ 	.description =	"RNDIS device",
+-	.flags =	FLAG_ETHER | FLAG_POINTTOPOINT | FLAG_FRAMING_RN | FLAG_NO_SETINT,
++	.flags =	FLAG_ETHER | FLAG_POINTTOPOINT | FLAG_FRAMING_RN | FLAG_NO_SETINT | FLAG_MULTI_PACKET,
+ 	.bind =		rndis_bind,
+ 	.unbind =	rndis_unbind,
+ 	.status =	rndis_status,
+@@ -614,7 +898,7 @@
+ 
+ static const struct driver_info	rndis_poll_status_info = {
+ 	.description =	"RNDIS device (poll status before control)",
+-	.flags =	FLAG_ETHER | FLAG_POINTTOPOINT | FLAG_FRAMING_RN | FLAG_NO_SETINT,
++	.flags =	FLAG_ETHER | FLAG_POINTTOPOINT | FLAG_FRAMING_RN | FLAG_NO_SETINT | FLAG_MULTI_PACKET,
+ 	.data =		RNDIS_DRIVER_DATA_POLL_STATUS,
+ 	.bind =		rndis_bind,
+ 	.unbind =	rndis_unbind,
+@@ -625,7 +909,7 @@
+ 
+ static const struct driver_info	zte_rndis_info = {
+ 	.description =	"ZTE RNDIS device",
+-	.flags =	FLAG_ETHER | FLAG_POINTTOPOINT | FLAG_FRAMING_RN | FLAG_NO_SETINT,
++	.flags =	FLAG_ETHER | FLAG_POINTTOPOINT | FLAG_FRAMING_RN | FLAG_NO_SETINT | FLAG_MULTI_PACKET,
+ 	.data =		RNDIS_DRIVER_DATA_DST_MAC_FIXUP,
+ 	.bind =		zte_rndis_bind,
+ 	.unbind =	rndis_unbind,
+@@ -636,7 +920,7 @@
+ 
+ static const struct driver_info asr_rndis_info = {
+ 	.description =	"Asr RNDIS device",
+-	.flags =	FLAG_WWAN | FLAG_POINTTOPOINT | FLAG_FRAMING_RN | FLAG_NO_SETINT | FLAG_NOARP,
++	.flags =	FLAG_WWAN | FLAG_POINTTOPOINT | FLAG_FRAMING_RN | FLAG_NO_SETINT | FLAG_NOARP | FLAG_MULTI_PACKET,
+ 	.bind =		rndis_bind,
+ 	.unbind =	rndis_unbind,
+ 	.status =	rndis_status,

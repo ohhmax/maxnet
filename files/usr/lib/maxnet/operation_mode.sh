@@ -216,14 +216,21 @@ restore_lan_dhcp_server() {
 
     uci -q set dhcp.lan.ignore='0'
     uci -q set dhcp.lan.dhcpv4='server'
-    uci -q set dhcp.lan.ra='server'
-    uci -q set dhcp.lan.dhcpv6='server'
-    uci -q set dhcp.lan.ndp='disabled'
+    uci -q set dhcp.lan.ra='hybrid'
+    uci -q set dhcp.lan.dhcpv6='hybrid'
+    uci -q set dhcp.lan.ndp='hybrid'
     uci -q set dhcp.lan.ra_slaac='1'
     uci -q set dhcp.lan.ra_default='1'
     uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
     uci -q add_list dhcp.lan.ra_flags='managed-config'
     uci -q add_list dhcp.lan.ra_flags='other-config'
+    uci -q set dhcp.wan_usb6=dhcp
+    uci -q set dhcp.wan_usb6.interface='wan_usb6'
+    uci -q set dhcp.wan_usb6.master='1'
+    uci -q set dhcp.wan_usb6.ra='relay'
+    uci -q set dhcp.wan_usb6.dhcpv6='relay'
+    uci -q set dhcp.wan_usb6.ndp='relay'
+    uci -q set dhcp.wan_usb6.ignore='1'
     uci -q delete dhcp.lan.dns 2>/dev/null || true
     uci -q set dhcp.lan.force='1'
     uci -q delete dhcp.lan.dhcp_option
@@ -622,6 +629,7 @@ case "$TARGET_MODE" in
         /etc/init.d/network reload >/dev/null 2>&1 || true
         /sbin/ifup wan >/dev/null 2>&1 || true
         /sbin/ifup wan6 >/dev/null 2>&1 || true
+        /sbin/ifup wan_usb6 >/dev/null 2>&1 || true
         /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
         /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
         /etc/init.d/firewall reload >/dev/null 2>&1 || true

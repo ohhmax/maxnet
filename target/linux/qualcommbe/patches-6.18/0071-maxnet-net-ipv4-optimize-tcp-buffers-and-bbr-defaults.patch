@@ -8,7 +8,7 @@ Engineered & Developed by Mahendra Mali (Max) for MAXNET Router OS
 Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
 ================================================================================
 
-Clamp max_rshare from 32MB to 4MB on 512MB RAM embedded gateways.
+Clamp max_rshare from 32MB to 8MB on 512MB RAM embedded gateways for high-BDP 5G streams.
 
 Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
 ---
@@ -19,12 +19,12 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
  	limit = nr_free_buffer_pages() << (PAGE_SHIFT - 7);
  	max_wshare = min(4UL*1024*1024, limit);
 -	max_rshare = min(32UL*1024*1024, limit);
-+	/* MAXNET Low-Memory TCP Optimization by Mahendra Mali (Max):
-+	 * Clamp default TCP receive buffer to 4MB max (down from 32MB) to prevent
-+	 * socket buffer memory exhaustion on 512MB RAM embedded gateways.
++	/* MAXNET High-BDP Low-Memory TCP Optimization by Mahendra Mali (Max):
++	 * Clamp default TCP receive buffer to 8MB max (down from 32MB) to support
++	 * 5G SA BDP without exhausting socket memory on 512MB RAM embedded gateways.
 +	 * Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
 +	 */
-+	max_rshare = min(4UL*1024*1024, limit);
++	max_rshare = min(8UL*1024*1024, limit);
  
  	init_net.ipv4.sysctl_tcp_wmem[0] = PAGE_SIZE;
  	init_net.ipv4.sysctl_tcp_wmem[1] = 16*1024;

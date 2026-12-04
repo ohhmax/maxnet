@@ -254,6 +254,7 @@
 &ssusb {
 	vusb33-supply = <&reg_3p3v>;
 	vbus-supply = <&reg_5v>;
+	imod-interval-ns = <250>;
 	status = "okay";
 };
 

@@ -21,6 +21,7 @@ config zone
 	list network 'wwan'
 	list network 'wwan6'
 	list network 'wan_usb'
+	list network 'wan_usb6'
 	list network 'wan_usb1'
 	list network 'wan_usb2'
 	list network 'wan_usb3'
@@ -100,4 +101,10 @@ config rule
 	list icmp_type 'unknown-header-type'
 	option family 'ipv6'
 	option target 'ACCEPT'
+
+config include 'usb_flow_guard'
+	option type 'script'
+	option path '/usr/lib/maxnet/fw4_usb_flow_guard.sh'
+	option fw4_compatible '1'
+	option enabled '1'
 

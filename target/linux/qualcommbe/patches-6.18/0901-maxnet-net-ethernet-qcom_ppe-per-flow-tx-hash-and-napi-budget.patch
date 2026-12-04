@@ -1,0 +1,104 @@
+From: Mahendra Mali (Max) <max@maxnet.lan>
+Date: Fri, 04 Dec 2026 02:30:00 +0530
+Subject: [PATCH] net: ethernet: qualcomm: ppe: fix per-flow TX queue selection, TX completion wake index, and NAPI weight wiring
+
+================================================================================
+MAXNET High-Performance Kernel Engine & Hardware Architecture Optimization
+Engineered & Developed by Mahendra Mali (Max) for MAXNET Router OS
+Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+================================================================================
+
+1. edma_port_select_queue() previously selected get_cpu(), spraying packets of the
+   same TCP flow across multiple hardware EDMA TX rings whenever softirq ACK RX,
+   USB RPS forwarding, or thread scheduling crossed CPU cores. That induced 14k+
+   spurious TCPSACKReorder retransmits over 1GbE/Mesh links (~895 Mbps). Using
+   netdev_pick_tx() for local full-sockets (with ooo_okay + XPS) and a 5-tuple
+   flow hash (skb_get_hash) for forwarded/bridged frames pins each flow to one
+   TX ring cleanly for full ~943 Mbps wire rate with zero cross-ring reordering.
+2. edma_tx_complete() woke netdev queue smp_processor_id() instead of the queue
+   index corresponding to txcmpl_ring->id, stalling/misfiring queue wakes when
+   TX completion IRQs are balanced across CPUs.
+3. edma_cfg_rx_napi_add() and edma_cfg_tx_napi_add() ignored edma_rx_napi_budget
+   and edma_tx_napi_budget module parameters by passing hw_info->napi_budget_*
+   (hardcoded 32 RX packets on IPQ9574). Pass validated module budgets directly.
+
+Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_cfg_rx.c	2026-12-04 02:39:30.394287929 +0530
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_cfg_rx.c	2026-12-04 02:39:30.480118465 +0530
+@@ -978,7 +978,7 @@ void edma_cfg_rx_napi_add(void)
+ 		struct edma_rxdesc_ring *rxdesc_ring = &edma_ctx->rx_rings[i];
+ 
+ 		netif_napi_add_weight(edma_ctx->dummy_dev, &rxdesc_ring->napi,
+-				      edma_rx_napi_poll, hw_info->napi_budget_rx);
++				      edma_rx_napi_poll, edma_rx_napi_budget);
+ 		rxdesc_ring->napi_added = true;
+ 	}
+ 
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_cfg_tx.c	2026-12-04 02:39:30.396730159 +0530
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_cfg_tx.c	2026-12-04 02:39:30.480259856 +0530
+@@ -664,7 +664,7 @@ void edma_cfg_tx_napi_add(struct net_dev
+ 		ring_idx = ((port_id - 1) * num_possible_cpus()) + i;
+ 		txcmpl_ring = &edma_ctx->txcmpl_rings[ring_idx];
+ 		netif_napi_add_weight(netdev, &txcmpl_ring->napi,
+-				      edma_tx_napi_poll, hw_info->napi_budget_tx);
++				      edma_tx_napi_poll, edma_tx_napi_budget);
+ 		txcmpl_ring->napi_added = true;
+ 		netdev_dbg(netdev, "Napi added for Tx cmpl ring: %u\n", txcmpl_ring->id);
+ 	}
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_port.c	2026-12-04 02:39:30.386545747 +0530
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_port.c	2026-12-04 02:39:30.479761253 +0530
+@@ -10,6 +10,8 @@
+ #include <linux/of_net.h>
+ #include <linux/phylink.h>
+ #include <linux/printk.h>
++#include <linux/reciprocal_div.h>
++#include <net/sock.h>
+ 
+ #include "edma.h"
+ #include "edma_cfg_rx.h"
+@@ -80,15 +82,16 @@ static void edma_port_deconfigure(struct
+ 	edma_cfg_tx_rings_disable(port_id);
+ }
+ 
+-static u16 __maybe_unused edma_port_select_queue(__maybe_unused struct net_device *netdev,
+-						 __maybe_unused struct sk_buff *skb,
+-				__maybe_unused struct net_device *sb_dev)
++static u16 edma_port_select_queue(struct net_device *netdev,
++				  struct sk_buff *skb,
++				  struct net_device *sb_dev)
+ {
+-	int cpu = get_cpu();
++	struct sock *sk = skb->sk;
+ 
+-	put_cpu();
++	if (sk && sk_fullsock(sk))
++		return netdev_pick_tx(netdev, skb, sb_dev);
+ 
+-	return cpu;
++	return reciprocal_scale(skb_get_hash(skb), netdev->real_num_tx_queues);
+ }
+ 
+ static int edma_port_open(struct net_device *netdev)
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_tx.c	2026-12-04 02:39:30.389928916 +0530
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_tx.c	2026-12-04 02:39:30.479892550 +0530
+@@ -214,12 +214,16 @@ u32 edma_tx_complete(u32 work_to_do, str
+ 	 * if queue is stopped and interface is up, wake up this queue.
+ 	 */
+ 	if (unlikely(!edma_ctx->tx_requeue_stop)) {
++		u32 ring_start = edma_ctx->hw_info->txcmpl->ring_start;
++		u32 num_queues = max_t(u32, txcmpl_ring->napi.dev->real_num_tx_queues, 1);
++		u32 q_idx = (txcmpl_ring->id - ring_start) % num_queues;
++
+ 		cpu_id = smp_processor_id();
+-		nq = netdev_get_tx_queue(txcmpl_ring->napi.dev, cpu_id);
++		nq = netdev_get_tx_queue(txcmpl_ring->napi.dev, q_idx);
+ 		if (unlikely(netif_tx_queue_stopped(nq)) &&
+ 		    netif_carrier_ok(txcmpl_ring->napi.dev)) {
+-			dev_dbg(dev, "Waking queue number %d, for interface %s\n",
+-				cpu_id, txcmpl_ring->napi.dev->name);
++			dev_dbg(dev, "Waking queue number %u on cpu %u for interface %s\n",
++				q_idx, cpu_id, txcmpl_ring->napi.dev->name);
+ 			__netif_tx_lock(nq, cpu_id);
+ 			netif_tx_wake_queue(nq);
+ 			__netif_tx_unlock(nq);

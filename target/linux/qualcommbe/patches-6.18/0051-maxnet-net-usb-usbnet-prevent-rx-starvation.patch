@@ -8,26 +8,15 @@ Engineered & Developed by Mahendra Mali (Max) for MAXNET Router OS
 Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
 ================================================================================
 
-Under continuous high-bandwidth mobile tethering (>45MB/s or gigabit bursts),
-usbnet's conservative default rx_qlen (13 URBs) can be abruptly exhausted if
-transient bus delays occur. When dev->rxq.qlen drops to 0 and dev->delay is
-active, the bottom-half processing skips URB refill, creating a permanent ring
-deadlock. Furthermore, an unrecovered EVENT_RX_HALT state permanently freezes
-the network device.
-
 This MAXNET driver patch:
-1. Boosts SuperSpeed rx_qlen to at least 32 URBs (~1MB depth) and tx_qlen to 64 URBs.
-2. In rx_alloc_submit(), immediately refills up to RX_QLEN when dev->rxq.qlen == 0.
-3. In usbnet_bh(), bypasses the timer_pending throttle check when the queue is
-   completely empty (qlen == 0) to avoid interface deadlock.
-4. Unconditionally clears EVENT_RX_HALT and schedules bh_work in deferred kevent
-   so hardware communication self-heals after temporary USB glitches.
+1. Boosts SuperSpeed rx_qlen to at least 64 URBs (~2MB depth) and tx_qlen to 128 URBs.
+2. Compacts oversized URB SKBs (e.g. 16KB/32KB) in rx_process() down to payload-sized SKBs so skb->truesize never starves router local TCP receive buffers.
+3. In rx_alloc_submit(), immediately refills up to RX_QLEN when dev->rxq.qlen == 0.
+4. In usbnet_bh(), bypasses the timer_pending throttle check when the queue is completely empty (qlen == 0) to avoid interface deadlock.
+5. Unconditionally clears EVENT_RX_HALT and schedules bh_work in deferred kevent so hardware communication self-heals after temporary USB glitches.
 
 Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
 ---
- drivers/net/usb/usbnet.c | 23 +++++++++++------------
- 1 file changed, 11 insertions(+), 12 deletions(-)
-
 --- a/drivers/net/usb/usbnet.c
 +++ b/drivers/net/usb/usbnet.c
 @@ -375,12 +375,12 @@
@@ -43,12 +32,32 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
  		 */
 -		dev->rx_qlen = 5 * MAX_QUEUE_MEMORY / dev->rx_urb_size;
 -		dev->tx_qlen = 5 * MAX_QUEUE_MEMORY / dev->hard_mtu;
-+		dev->rx_qlen = max_t(int, 32, 10 * MAX_QUEUE_MEMORY / dev->rx_urb_size);
-+		dev->tx_qlen = max_t(int, 64, 10 * MAX_QUEUE_MEMORY / dev->hard_mtu);
++		dev->rx_qlen = max_t(int, 64, 10 * MAX_QUEUE_MEMORY / dev->rx_urb_size);
++		dev->tx_qlen = max_t(int, 128, 10 * MAX_QUEUE_MEMORY / dev->hard_mtu);
  		break;
  	default:
  insanity:
-@@ -1207,11 +1207,11 @@
+@@ -591,6 +591,19 @@
+ 		return -EPROTO;
+ 	}
+ 
++	/* MAXNET: Unpack oversized URB SKBs (16KB/32KB) into compact SKBs so
++	 * socket truesize reflects frame length rather than full USB URB slab.
++	 */
++	if (unlikely(skb->truesize > SKB_TRUESIZE(skb->len) + 4096)) {
++		struct sk_buff *nskb = netdev_alloc_skb_ip_align(dev->net, skb->len);
++		if (likely(nskb)) {
++			skb_put_data(nskb, skb->data, skb->len);
++			usb_free_urb(((struct skb_data *)skb->cb)->urb);
++			dev_kfree_skb(skb);
++			skb = nskb;
++		}
++	}
++
+ 	usbnet_skb_return(dev, skb);
+ 	return 0;
+ }
+@@ -1207,11 +1220,11 @@
  fail_halt:
  				netdev_err(dev->net, "can't clear rx halt, status %d\n",
  					   status);
@@ -64,7 +73,7 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
  	}
  
  	/* work could resubmit itself forever if memory is tight */
-@@ -1530,11 +1530,12 @@
+@@ -1530,11 +1543,12 @@
  static int rx_alloc_submit(struct usbnet *dev, gfp_t flags)
  {
  	struct urb	*urb;
@@ -80,7 +89,7 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
  		urb = usb_alloc_urb(0, flags);
  		if (urb != NULL) {
  			ret = rx_submit(dev, urb, flags);
-@@ -1600,7 +1601,7 @@
+@@ -1600,7 +1614,7 @@
  		   netif_device_present (dev->net) &&
  		   netif_carrier_ok(dev->net) &&
  		   !usbnet_going_away(dev) &&

@@ -53,6 +53,17 @@ apply_maxnet_wifi_defaults() {
             fi
             uci set "wireless.${radio}.he_su_beamformer=1" 2>/dev/null || true
             uci set "wireless.${radio}.he_mu_beamformer=1" 2>/dev/null || true
+            local cur_ch5 cur_txp5
+            cur_ch5=$(uci -q get "wireless.${radio}.channel")
+            cur_txp5=$(uci -q get "wireless.${radio}.txpower")
+            case "$cur_ch5" in
+                149|153|157|161|165)
+                    if [ "$cur_txp5" = "23" ]; then
+                        uci set "wireless.${radio}.txpower=30" 2>/dev/null || true
+                        changed=1
+                    fi
+                    ;;
+            esac
         fi
 
         if [ -z "$cur_ssid" ] || [ "$cur_ssid" = "OpenWrt" ]; then
