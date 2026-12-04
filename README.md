@@ -5,99 +5,146 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/maxnet-logo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/maxnet-logo-light.svg">
-  <img alt="MAXNET" src="docs/images/maxnet-logo-dark.svg" width="440">
+  <img alt="MAXNET" src="docs/images/maxnet-logo-dark.svg" width="460">
 </picture>
 
 <br><br>
 
-**OpenWrt Linux 6.18 Router OS for JioRouter AX6000 & AirFiber IDU**  
-Unlock full hardware speed, Multi-USB Hub virtual networking, recursive Mesh topology, and zero-telemetry root control.
+### High-Velocity Linux 6.18 Router OS for JioRouter AX6000 &amp; AirFiber IDU
+Unlock SuperSpeed USB 3.0 tethering, Multi-USB Hub virtual networking, recursive Mesh topology, hardware-accelerated switching, and clean root control.
 
 <br>
 
-[![Release](https://img.shields.io/github/v/release/ohhmax/maxnet?style=flat-square&color=111111&labelColor=000000&label=Release)](https://github.com/ohhmax/maxnet/releases/latest)
-[![Kernel](https://img.shields.io/badge/Kernel-Linux%206.18-111111?style=flat-square&labelColor=000000)](https://github.com/ohhmax/maxnet/releases/latest)
-[![Wi-Fi](https://img.shields.io/badge/Wireless-Wi--Fi%206%20AX6000-111111?style=flat-square&labelColor=000000)](https://ohhmax.github.io/maxnet/)
-[![License](https://img.shields.io/github/license/ohhmax/maxnet?style=flat-square&color=111111&labelColor=000000&label=License)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/ohhmax/maxnet?style=flat-square&color=111111&labelColor=000000&label=Stars)](https://github.com/ohhmax/maxnet/stargazers)
+<img src="https://img.shields.io/github/v/release/ohhmax/maxnet?style=for-the-badge&color=06B6D4&labelColor=0F172A&label=RELEASE" alt="Release">&nbsp;
+<img src="https://img.shields.io/badge/KERNEL-LINUX%206.18.66-10B981?style=for-the-badge&labelColor=0F172A" alt="Kernel Linux 6.18">&nbsp;
+<img src="https://img.shields.io/badge/WI--FI%206-AX6000%20DUAL--BAND-8B5CF6?style=for-the-badge&labelColor=0F172A" alt="Wi-Fi 6 AX6000">&nbsp;
+<img src="https://img.shields.io/badge/USB%203.0-UP%20TO%201.36%20Gbps-F59E0B?style=for-the-badge&labelColor=0F172A" alt="USB 3.0 1.36 Gbps">&nbsp;
+<img src="https://img.shields.io/github/license/ohhmax/maxnet?style=for-the-badge&color=EC4899&labelColor=0F172A&label=LICENSE" alt="MIT License">&nbsp;
+<img src="https://img.shields.io/github/stars/ohhmax/maxnet?style=for-the-badge&color=6366F1&labelColor=0F172A&label=STARS" alt="Stars">
 
-<br>
+<br><br>
 
-[Web Portal](https://ohhmax.github.io/maxnet/) &nbsp;|&nbsp; [Screenshots Folder](docs/images/) &nbsp;|&nbsp; [Releases](https://github.com/ohhmax/maxnet/releases/latest) &nbsp;|&nbsp; [Flashing Guide](https://ohhmax.github.io/maxnet/#guide)
+<img src="https://img.shields.io/badge/PORTAL-ohhmax.github.io%2Fmaxnet-0284C7?style=flat-square&labelColor=1E293B" alt="Portal">&nbsp;
+<img src="https://img.shields.io/badge/RELEASES-github.com%2Fohhmax%2Fmaxnet%2Freleases-059669?style=flat-square&labelColor=1E293B" alt="Releases">&nbsp;
+<img src="https://img.shields.io/badge/MODELS-11%20ROUTER%20PROFILES-7C3AED?style=flat-square&labelColor=1E293B" alt="11 Models">&nbsp;
+<img src="https://img.shields.io/badge/STACK-BBR%20%2B%20CAKE%20%2B%20PPE-DB2777?style=flat-square&labelColor=1E293B" alt="Stack">
 
 </div>
+
+<br>
 
 ---
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>Mesh &amp; Live Topology</strong><br>
-      <sub>Automatic controller/node Mesh discovery, recursive AP/Wi-Fi vs LAN port client mapping, instant RAM topology caching, and <code>.lan</code> / <code>.local</code> name resolution.</sub>
+      <img src="https://img.shields.io/badge/TOPOLOGY-06B6D4?style=flat-square&labelColor=0F172A" alt="Topology"><br><br>
+      <strong>Recursive Mesh &amp; Live Client Mapping</strong><br>
+      <sub>Automatic controller and satellite Mesh discovery, accurate per-port LAN vs Wi-Fi client mapping, zero-lag RAM snapshot caching, and seamless <code>.lan</code> / <code>.local</code> host resolution.</sub>
     </td>
     <td width="50%" valign="top">
-      <strong>Multi-USB Hub &amp; ADB Engine</strong><br>
-      <sub>Every phone or 5G modem plugged into a USB hub receives a dedicated <code>10.200.0.x</code> virtual IP with full port access and direct <code>adb connect</code> over LAN.</sub>
+      <img src="https://img.shields.io/badge/USB%20ENGINE-F59E0B?style=flat-square&labelColor=0F172A" alt="USB Engine"><br><br>
+      <strong>Multi-USB Hub &amp; ADB Multiplexer</strong><br>
+      <sub>SuperSpeed <code>DWC3</code>/<code>xHCI</code> tuning, <code>63 KB</code> RNDIS frame aggregation, dedicated <code>10.200.0.x</code> virtual IPs per handset/modem over hubs, and direct <code>adb connect</code> across LAN.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>Multi-WAN &amp; Low Latency</strong><br>
-      <sub>Sub-second failover across fiber WAN and up to 6 USB cellular links (<code>RNDIS</code>, <code>CDC-NCM</code>, <code>QMI</code>, <code>MBIM</code>) with BBR, <code>fq_codel</code>, and CAKE SQM.</sub>
+      <img src="https://img.shields.io/badge/MULTI--WAN-10B981?style=flat-square&labelColor=0F172A" alt="Multi-WAN"><br><br>
+      <strong>Sub-Second Failover &amp; Low Latency</strong><br>
+      <sub>Load balance or fail over seamlessly across fiber WAN and up to 6 USB uplinks (<code>RNDIS</code>, <code>CDC-NCM</code>, <code>QMI</code>, <code>MBIM</code>) powered by <code>tcp_bbr</code>, <code>fq_codel</code>, and <code>CAKE</code> SQM.</sub>
     </td>
     <td width="50%" valign="top">
-      <strong>Clean Root Control</strong><br>
-      <sub>Zero carrier telemetry or locked provisioning. Lightweight dark/light WebUI, browser root terminal, Samba 4 USB NAS, Tailscale VPN, and encrypted SSH.</sub>
+      <img src="https://img.shields.io/badge/ROOT%20CONTROL-8B5CF6?style=flat-square&labelColor=0F172A" alt="Root Control"><br><br>
+      <strong>Zero-Bloat UI &amp; Enterprise Tools</strong><br>
+      <sub>Zero carrier locks or background telemetry. Crisp adaptive dark/light WebUI, browser root terminal, Tailscale WireGuard VPN, Samba 4 USB NAS, and instant webhook alerts.</sub>
     </td>
   </tr>
 </table>
 
 <br>
 
-<details>
-<summary><strong>WebUI Screenshots Gallery &nbsp;(docs/images/)</strong></summary>
+> [!TIP]
+> **Verified Kernel &amp; Fabric Performance:** Live testing on Linux `6.18.66` hits **1.36 Gbps** over USB 3.0 RNDIS (`0` retransmits), **941 Mbps** full wire rate across 1 GbE LAN (`0` retransmits), and **610+ Mbps** end-to-end over Wi-Fi 6 (`80 MHz`), with `GSBUSCFG` burst tuning, `1 us` / `2 us` xHCI IRQ moderation, and EDMA per-flow TX queue hashing.
+
 <br>
 
-Browse the full light, dark, desktop, and mobile capture archive in the [`docs/images/`](docs/images/) folder or view them interactively in the [Web Portal](https://ohhmax.github.io/maxnet/).
+<details open>
+<summary><strong>WebUI Gallery &nbsp;(Adaptive Dark &amp; Light Showcase)</strong></summary>
+<br>
+
+Screenshots automatically adapt to your GitHub theme. Full capture archive lives inside `docs/images/`.
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <a href="docs/images/desktop_dark.png"><img src="docs/images/desktop_dark.png" alt="Live Topology & Telemetry Dock"></a>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop_dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/desktop_light.png">
+        <img src="docs/images/desktop_dark.png" alt="Live Topology &amp; Telemetry Dock">
+      </picture>
       <br><sub><strong>Live Topology &amp; Telemetry Dock</strong></sub>
     </td>
     <td width="50%" align="center">
-      <a href="docs/images/settings_hub_dark.png"><img src="docs/images/settings_hub_dark.png" alt="Settings Hub & Search"></a>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings_hub_dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/settings_hub_light.png">
+        <img src="docs/images/settings_hub_dark.png" alt="Settings Hub &amp; Search">
+      </picture>
       <br><sub><strong>Settings Hub &amp; Search</strong></sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <a href="docs/images/adb_device_dark.png"><img src="docs/images/adb_device_dark.png" alt="ADBMAX Phone & SMS Console"></a>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/adb_device_dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/adb_device_light.png">
+        <img src="docs/images/adb_device_dark.png" alt="ADBMAX Phone &amp; SMS Console">
+      </picture>
       <br><sub><strong>ADBMAX Phone &amp; SMS Console</strong></sub>
     </td>
     <td width="50%" align="center">
-      <a href="docs/images/usb_wan_dark.png"><img src="docs/images/usb_wan_dark.png" alt="USB WAN Multi-Link Failover"></a>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/usb_wan_dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/usb_wan_light.png">
+        <img src="docs/images/usb_wan_dark.png" alt="Multi-USB WAN Failover">
+      </picture>
       <br><sub><strong>Multi-USB WAN Failover</strong></sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <a href="docs/images/wifi_settings_dark.png"><img src="docs/images/wifi_settings_dark.png" alt="Wi-Fi 6 Radio Management"></a>
-      <br><sub><strong>Wi-Fi 6 (160 MHz) &amp; Roaming</strong></sub>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/wifi_settings_dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/wifi_settings_light.png">
+        <img src="docs/images/wifi_settings_dark.png" alt="Wi-Fi 6 Radio Management">
+      </picture>
+      <br><sub><strong>Wi-Fi 6 Radios &amp; Roaming</strong></sub>
     </td>
     <td width="50%" align="center">
-      <a href="docs/images/tailscale_dark.png"><img src="docs/images/tailscale_dark.png" alt="Tailscale Mesh VPN"></a>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/tailscale_dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/tailscale_light.png">
+        <img src="docs/images/tailscale_dark.png" alt="Tailscale WireGuard Mesh VPN">
+      </picture>
       <br><sub><strong>Tailscale WireGuard Mesh VPN</strong></sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <a href="docs/images/smb_storage_dark.png"><img src="docs/images/smb_storage_dark.png" alt="Samba 4 USB Storage"></a>
-      <br><sub><strong>Samba 4 Network Storage</strong></sub>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/smb_storage_dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/smb_storage_light.png">
+        <img src="docs/images/smb_storage_dark.png" alt="Samba 4 USB Storage">
+      </picture>
+      <br><sub><strong>Samba 4 USB Storage</strong></sub>
     </td>
     <td width="50%" align="center">
-      <a href="docs/images/terminal_dark.png"><img src="docs/images/terminal_dark.png" alt="Embedded Root Web Terminal"></a>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/terminal_dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/images/terminal_light.png">
+        <img src="docs/images/terminal_dark.png" alt="Embedded Root Web Terminal">
+      </picture>
       <br><sub><strong>Embedded Root Web Terminal</strong></sub>
     </td>
   </tr>
@@ -106,33 +153,32 @@ Browse the full light, dark, desktop, and mobile capture archive in the [`docs/i
 </details>
 
 <details>
-<summary><strong>What MAXNET Does &nbsp;(Core Features)</strong></summary>
+<summary><strong>Core Architecture &amp; Kernel Optimization Highlights</strong></summary>
 <br>
 
-1. **Recursive Mesh Topology & Operation Modes**
-   - Unifies `Router`, `Mesh Node`, `Access Point`, `Repeater`, and `Bridge` modes with 802.11r/k/v fast roaming.
-   - Maps hierarchical Mesh APs and accurately separates Mesh Wi-Fi devices from main router LAN ports.
-   - Serves cached topology snapshots directly from RAM for millisecond WebUI loads without CPU spikes.
-   - Resolves LAN hosts cleanly over `dnsmasq` (`.lan`) and Avahi mDNS (`.local`).
+1. **Unified Operation Modes &amp; Fast Roaming**
+   - Seamless switching between `Router`, `Mesh Node`, `Access Point`, `Repeater`, and `Bridge` modes with `802.11r/k/v` fast roaming.
+   - Recursive node discovery cleanly separates downstream Wi-Fi clients from upstream LAN ports.
+   - RAM-cached topology snapshots keep WebUI refreshes instantaneous without spiking CPU usage.
 
-2. **Multi-USB Hub Virtual IP & ADB Multiplexer**
-   - Supports simultaneous Android tethering and 5G dongles (`RNDIS`, `CDC-NCM`, `CDC-Ether`, `QMI`, `MBIM`, `RMNET`) across USB hubs.
-   - Assigns each connected USB device a unique virtual IP in `10.200.0.1`..`10.200.0.64` with full TCP/UDP access via `nftables` `1:1 DNAT`.
-   - Built-in ADB TCP multiplexer (`:15600`) lets LAN computers run `adb connect 10.200.0.1:5555` directly, alongside handset battery, signal, and SMS tools in the WebUI.
+2. **SuperSpeed USB 3.0 &amp; Multi-Device Hub Pipeline**
+   - Supports Android tethering and 5G cellular modems across `RNDIS`, `CDC-NCM`, `CDC-Ether`, `QMI`, `MBIM`, and `RMNET`.
+   - Kernel-level `DWC3` DMA burst configuration (`GSBUSCFG0` INCR16/8/4, `GSBUSCFG1` `PIPETRANSLIMIT=0xf`), low-latency `xHCI` interrupt moderation (`1 us` IPQ95xx / `2 us` Filogic), and `63 KB` RNDIS URB framing.
+   - Each USB modem or handset receives an isolated `10.200.0.1`..`10.200.0.64` virtual IP via `nftables` `1:1 DNAT`, plus an ADB TCP multiplexer (`:15600`) for direct `adb connect 10.200.0.1:5555` over LAN.
 
-3. **Platform-Tuned Offload, Wi-Fi 6 & SQM**
-   - **MediaTek Filogic 830 (`MT7986A`):** Enables hardware PPE flow offload, Wireless Ethernet Dispatch (`WED`), and `bridger` acceleration for gigabit wired/wireless throughput.
-   - **Qualcomm IPQ95xx:** Pairs 4x Cortex-A73 cores with `nf_flow_table` + `shortcut-fe` software offload, EDMA interrupt mitigation, and `ath11k frame_mode=2`.
-   - **Low-Latency Stack:** Built-in `tcp_bbr`, `fq_codel`, and selectable `CAKE` SQM bufferbloat control plus `256 MB` `zstd` ZRAM for 512 MB stability.
+3. **Platform Hardware Acceleration &amp; Traffic Control**
+   - **Qualcomm IPQ95xx:** Per-flow EDMA TX ring hashing (eliminating TCP reordering across cores), tuned NAPI weights (`256` RX / `512` TX), `25 us` TX completion mitigation, `1.2 GHz` fixed-voltage min-freq stability floor, and `ath11k frame_mode=2`.
+   - **MediaTek Filogic 830 (`MT7986A`):** Hardware `PPE` flow offload + Wireless Ethernet Dispatch (`WED`) + `mt76` threaded NAPI, implicit TXBF, and `bridger` acceleration for gigabit switching.
+   - **Congestion &amp; Memory Guard:** Built-in `tcp_bbr`, `fq_codel`, selectable `CAKE` SQM, proactive memory compaction, and `256 MB` `zstd` ZRAM.
 
-4. **Storage, VPN, Alerts & Hardware Controls**
-   - Auto-mounts `EXT4`, `F2FS`, `exFAT`, `NTFS`, and `FAT32` USB drives to `\\10.0.0.1\Pendrive` (`smb.lan`, `disk.lan`) via Samba 4 when enabled.
-   - Includes Tailscale subnet router/exit-node support, 30-day traffic accounting, custom physical button gestures, night LED scheduling, and Telegram/Discord/ntfy alerts.
+4. **Storage, VPN, Alerts &amp; OTA Updates**
+   - Auto-mounts `EXT4`, `F2FS`, `exFAT`, `NTFS`, and `FAT32` USB drives on `\\10.0.0.1\Pendrive` (`smb.lan`, `disk.lan`) via Samba 4 when enabled.
+   - Built-in Tailscale subnet router / exit node, 30-day traffic accounting, physical button gestures, night LED scheduling, Discord/Telegram/ntfy webhooks, and SHA-256 verified OTA upgrades.
 
 </details>
 
 <details>
-<summary><strong>Supported Hardware &amp; Specifications</strong></summary>
+<summary><strong>Supported Hardware &amp; Specifications (11 Router Profiles)</strong></summary>
 <br>
 
 ### Qualcomm IPQ95xx Family
@@ -150,78 +196,86 @@ Browse the full light, dark, desktop, and mobile capture archive in the [`docs/i
 | Model | SoC Platform | RAM | Flash | USB | Wireless (Wi-Fi 6 AX6000) | Ethernet / Offload | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `JIDU6J01` | `MT7986A` | 512 MB DDR | 256 MB SPI-NAND | USB 2.0 (`480 Mbps`) | Integrated `MT7986` 2.4G + 5G | 5x 1 GbE (`MT7531`), PPE + WED | Supported |
-| `JIDU6601` / `6701` / `6201` | `MT7986A` (Unified `jidu6j01`) | 512 MB DDR | 256 MB SPI-NAND | USB 2.0 (`480 Mbps`) | Integrated `MT7986` 2.4G + 5G | 5x 1 GbE (`MT7531`), PPE + WED | Supported |
+| `JIDU6601` / `6701` / `6201` | `MT7986A` (`jidu6j01`) | 512 MB DDR | 256 MB SPI-NAND | USB 2.0 (`480 Mbps`) | Integrated `MT7986` 2.4G + 5G | 5x 1 GbE (`MT7531`), PPE + WED | Supported |
 | `JIDU6401` | `MT7986A` | 512 MB DDR | 256 MB SPI-NAND | USB 2.0 (`480 Mbps`) | Integrated `MT7986` 2.4G + 5G | 5x 1 GbE (`MT7531`), PPE + WED | Supported |
 | `JIDU6101` | `MT7986A` | 512 MB DDR | 256 MB SPI-NAND | USB 2.0 (`480 Mbps`) | Integrated `MT7986` 2.4G + 5G | 5x 1 GbE (`MT7531`), PPE + WED | Supported |
 | `JIDU6801` | `MT7986A` | 512 MB DDR | 256 MB SPI-NAND | USB 2.0 (`480 Mbps`) | Integrated `MT7986` 2.4G + 5G | 5x 1 GbE (`MT7531`), PPE + WED | Experimental (Telpa U-Boot) |
 
 > [!NOTE]
-> **Hardware Truth:** All supported models use `5x 1 GbE` external ports (`wan` + `lan1`..`lan4`). MediaTek boards expose `USB 2.0` (`480 Mbps`) while Qualcomm boards expose `USB 3.0` (`5 Gbps`). On Qualcomm `IPQ95xx` (Linux `6.18`), routing runs with software flow offload (`nf_flow_table` + `shortcut-fe`) and `90C` thermal trips; on `MT7986A`, hardware `PPE` + `WED` handles line-rate switching.
+> **Hardware Notes:** All supported devices expose `5x 1 GbE` ports (`wan` + `lan1`..`lan4`). MediaTek Filogic boards carry `USB 2.0` (`480 Mbps`) while Qualcomm IPQ95xx boards carry `USB 3.0` (`5 Gbps`). Qualcomm IPQ95xx routes with `nf_flow_table` + `shortcut-fe` offload, per-flow EDMA TX hashing, and `90C` thermal protection; MediaTek `MT7986A` uses hardware `PPE` + `WED` acceleration.
 
 </details>
 
 <details>
-<summary><strong>Default Access &amp; Security Hardening</strong></summary>
+<summary><strong>Default Access &amp; First-Boot Security Hardening</strong></summary>
 <br>
 
-| Service / Parameter | Default Setting | Notes |
+| Service / Interface | Default Address / Value | Notes |
 | :--- | :--- | :--- |
-| Router Gateway / WebUI | `http://10.0.0.1` (`/24`) | `MAXNET.lan`, `MAXNET.local` (`10.0.0.100`..`249` DHCP) |
-| USB / ADB Virtual Subnet | `10.200.0.1`..`10.200.0.64` | e.g. `adb connect 10.200.0.1:5555` |
-| Default Wi-Fi SSIDs | `MAXNET` (2.4 GHz) / `MAXNET-5G` (5 GHz) | Open (`encryption=none`) on clean factory boot |
-| SSH Access | `ssh root@10.0.0.1` | Bound strictly to `lan` |
-| Web Terminal | `http://10.0.0.1:7681` | Bound strictly to `@lan` |
-| USB File Share | `\\10.0.0.1\Pendrive` | `smb.lan` / `disk.lan` (disabled until enabled in UI) |
+| Router Gateway &amp; WebUI | `http://10.0.0.1` (`/24`) | `MAXNET.lan`, `MAXNET.local` (`10.0.0.100`..`249` DHCP pool) |
+| USB / ADB Virtual Subnet | `10.200.0.1`..`10.200.0.64` | Connect directly via `adb connect 10.200.0.1:5555` |
+| Default Wi-Fi SSIDs | `MAXNET` (2.4 GHz) / `MAXNET-5G` (5 GHz) | Open on clean factory flash for initial setup |
+| SSH Console | `ssh root@10.0.0.1` | Bound strictly to `lan` bridge |
+| Browser Root Terminal | `http://10.0.0.1:7681` | Bound strictly to `@lan` |
+| USB File Share | `\\10.0.0.1\Pendrive` | `smb.lan` / `disk.lan` (disabled until enabled in WebUI) |
 
 > [!CAUTION]
-> **First-Boot Hardening:** Clean factory installs start with open Wi-Fi and an empty `root` password on LAN for quick bench setup. Lock your router immediately after first boot:
+> **Lock Down After Clean Factory Flash:** Fresh factory installs start with open Wi-Fi and an empty `root` password on LAN for quick bench onboarding. Secure your router immediately after boot:
 >
 > 1. Set root password: `passwd root`
-> 2. Disable or secure `ttyd`: `uci set ttyd.@ttyd[0].enable='0' && uci commit ttyd && /etc/init.d/ttyd stop`
+> 2. Disable `ttyd` when not needed: `uci set ttyd.@ttyd[0].enable='0' && uci commit ttyd && /etc/init.d/ttyd stop`
 > 3. Enable WPA2/WPA3 on both radios:
 >    ```bash
 >    uci set wireless.default_radio0.encryption='sae-mixed' && uci set wireless.default_radio0.key='StrongPassphraseHere'
 >    uci set wireless.default_radio1.encryption='sae-mixed' && uci set wireless.default_radio1.key='StrongPassphraseHere'
 >    uci commit wireless && wifi reload
 >    ```
-> 4. Add SSH keys to `/etc/dropbear/authorized_keys` and disable password SSH if desired.
+> 4. Add SSH public keys to `/etc/dropbear/authorized_keys`.
 
 </details>
 
 <details>
-<summary><strong>Installation, RAM Boot &amp; Troubleshooting</strong></summary>
+<summary><strong>Firmware Upgrade, First-Time Flashing &amp; Troubleshooting</strong></summary>
 <br>
 
-### Upgrade from OpenWrt / MAXNET
-Download the matching `sysupgrade.bin` from [GitHub Releases](https://github.com/ohhmax/maxnet/releases/latest) and verify its SHA-256 checksum against `sha256sums`:
+### Upgrade MAXNET Firmware
+Use the built-in OTA Updater inside the MAXNET WebUI, or download the matching `sysupgrade.bin` from `github.com/ohhmax/maxnet/releases/latest` and verify its SHA-256 checksum against `manifest.json`:
 
 ```bash
-# Qualcomm example (add -n before /tmp/fw.bin to wipe config)
+# Qualcomm example (add -n before /tmp/fw.bin for clean reset)
 scp -O maxnet-jidu6911-sysupgrade.bin root@10.0.0.1:/tmp/fw.bin
 ssh root@10.0.0.1 "sysupgrade -T /tmp/fw.bin && sysupgrade -v /tmp/fw.bin"
 ```
 
 ```bash
-# MediaTek example (add -n before /tmp/fw.bin to wipe config)
+# MediaTek example (add -n before /tmp/fw.bin for clean reset)
 scp -O maxnet-jidu6801-sysupgrade.bin root@10.0.0.1:/tmp/fw.bin
 ssh root@10.0.0.1 "sysupgrade -T /tmp/fw.bin && sysupgrade -v /tmp/fw.bin"
 ```
 
 ### First-Time Flash from Stock OEM Firmware
-* Back up OEM calibration and bootloader partitions (`0:ART` / `MFG` on Qualcomm; `Factory` / `BL2` / `MFG` on MediaTek).
-* Test non-destructively in RAM first using `maxnet-jidu6911-initramfs.itb` or `maxnet-jidu6801-initramfs.itb` over UART TFTP (`192.168.1.2` -> `0x46000000`).
-* On MediaTek **JIDU6801** (Telpa U-Boot), never use the stock U-Boot HTTP failsafe page (`Synchronous Abort`). Always strip `/signature` during serial TFTP RAM boot and follow the [Interactive Flashing Guide](https://ohhmax.github.io/maxnet/#guide).
+* Always back up OEM calibration and bootloader partitions first (`0:ART` / `MFG` on Qualcomm; `Factory` / `BL2` / `MFG` on MediaTek).
+* Test non-destructively in RAM using `maxnet-jidu6911-initramfs.itb` or `maxnet-jidu6801-initramfs.itb` over UART TFTP (`192.168.1.2` -> `0x46000000`).
+* On MediaTek **JIDU6801** (Telpa U-Boot), never use the stock U-Boot HTTP failsafe page (`Synchronous Abort`). Strip `/signature` during serial TFTP RAM boot and follow the guide on `ohhmax.github.io/maxnet/#guide`.
 
 ### Quick Troubleshooting
-* **WebUI unreachable:** Ensure your client is in `10.0.0.0/24` connected to `lan1`..`lan4` or `MAXNET` Wi-Fi (not the `wan` port).
-* **USB / ADB missing on `10.200.0.x`:** Confirm USB debugging prompt is accepted on the phone and inspect `dmesg` or the WebUI ADB panel.
+* **WebUI unreachable:** Connect your device to `lan1`..`lan4` or `MAXNET` Wi-Fi (`10.0.0.0/24`), not the `wan` port.
+* **USB / ADB missing on `10.200.0.x`:** Confirm USB debugging authorization is accepted on the phone and inspect `dmesg` or the WebUI ADB console.
 
 </details>
+
+<br>
 
 ---
 
 <div align="center">
 
-Developed by **Mahendra Mali (Max)** &nbsp;|&nbsp; [Web Portal](https://ohhmax.github.io/maxnet/) &nbsp;|&nbsp; [System Audit](docs/audit_reports/2026-11-17_system_audit.md) &nbsp;|&nbsp; [MIT License](LICENSE)
+<img src="https://img.shields.io/badge/ARCHITECT%20%26%20DEVELOPER-MAHENDRA%20MALI%20(MAX)-0F172A?style=flat-square&labelColor=06B6D4" alt="Developer">&nbsp;
+<img src="https://img.shields.io/badge/WEB%20PORTAL-ohhmax.github.io%2Fmaxnet-0F172A?style=flat-square&labelColor=8B5CF6" alt="Portal">&nbsp;
+<img src="https://img.shields.io/badge/LICENSE-MIT-0F172A?style=flat-square&labelColor=10B981" alt="License">
+
+<br><br>
+
+<sub><strong>MAXNET Router OS</strong> &nbsp;&bull;&nbsp; Engineered for maximum throughput, clarity, and control.</sub>
 
 </div>
