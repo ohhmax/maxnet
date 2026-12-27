@@ -1,0 +1,303 @@
+name: MaxNet Sign & Publish Release From Existing Build
+
+concurrency:
+  group: maxnet-release-publish
+  cancel-in-progress: false
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Successful maxnet.yml workflow run ID to sign & release (e.g. 52126400571)'
+        required: true
+        type: string
+      version:
+        description: 'Semantic version (defaults to v3.7.71)'
+        required: false
+        default: 'v3.7.71'
+        type: string
+      channel:
+        description: 'Release channel metadata (stable or beta)'
+        required: false
+        default: 'stable'
+        type: choice
+        options:
+          - stable
+          - beta
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sign:
+    name: Verify Provenance & Sign Existing Build (usign)
+    permissions:
+      contents: read
+      actions: read
+    environment: release-signing
+    if: >-
+      github.repository == 'ohhmax/maxnet' &&
+      github.event.repository.fork != true &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    outputs:
+      target_sha: ${{ steps.meta.outputs.target_sha }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      semver: ${{ steps.meta.outputs.semver }}
+      build_num: ${{ steps.meta.outputs.build_num }}
+      channel: ${{ steps.meta.outputs.channel }}
+    steps:
+      - name: Verify Source Run Provenance
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          MIN_BUILD: "71"
+        run: |
+          if [ "$REPO" != "ohhmax/maxnet" ]; then
+            echo "Refusing outside canonical repository." >&2
+            exit 1
+          fi
+          case "$RUN_ID" in
+            ''|*[!0-9]*) echo "Invalid run_id: $RUN_ID" >&2; exit 1 ;;
+          esac
+          python3 - <<'PY'
+          import json, os, re, sys, urllib.request
+          repo = os.environ["REPO"]
+          run_id = os.environ["RUN_ID"]
+          tok = os.environ["GH_TOKEN"]
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/actions/runs/{run_id}",
+              headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {tok}", "User-Agent": "maxnet-release"},
+          )
+          data = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
+          if data.get("path") != ".github/workflows/maxnet.yml":
+              raise SystemExit(f"ERROR: Unexpected workflow path: {data.get('path')}")
+          if data.get("event") not in ("push", "workflow_dispatch"):
+              raise SystemExit(f"ERROR: Disallowed source event: {data.get('event')}")
+          if data.get("head_branch") != "main":
+              raise SystemExit(f"ERROR: Source run branch must be main, got: {data.get('head_branch')}")
+          if data.get("head_repository", {}).get("full_name") != repo:
+              raise SystemExit(f"ERROR: Refusing fork repository run: {data.get('head_repository', {}).get('full_name')}")
+          if data.get("status") != "completed" or data.get("conclusion") != "success":
+              raise SystemExit(f"ERROR: Source run not completed/success: {data.get('status')}/{data.get('conclusion')}")
+          head_sha = str(data.get("head_sha") or "").strip()
+          if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+              raise SystemExit(f"ERROR: Invalid head_sha: {head_sha}")
+          run_num = int(data.get("run_number") or 0)
+          min_build = int(os.environ["MIN_BUILD"])
+          build_num = max(run_num, min_build)
+          base_ver = (os.environ.get("INPUT_VERSION") or "v3.7.71").strip()
+          if base_ver[:1] in ("v", "V"):
+              base_ver = "v" + base_ver[1:]
+          else:
+              base_ver = "v" + base_ver
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9]+)*", base_ver):
+              raise SystemExit(f"ERROR: Invalid version: {base_ver}")
+          channel = (os.environ.get("INPUT_CHANNEL") or "stable").strip().lower()
+          tag_name = f"{base_ver}-b{build_num}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"target_sha={head_sha}\n")
+              out.write(f"tag_name={tag_name}\n")
+              out.write(f"semver={base_ver}\n")
+              out.write(f"build_num={build_num}\n")
+              out.write(f"channel={channel}\n")
+          print(f"Verified source run {run_id}: sha={head_sha} tag={tag_name} build={build_num} channel={channel}")
+          PY
+
+      - name: Checkout Exact Source Commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: custom
+          ref: ${{ steps.meta.outputs.target_sha }}
+
+      - name: Download Qualcomm Artifacts From Run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: firmware-qualcommbe
+          path: custom/raw_binaries/qualcommbe
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.run_id }}
+
+      - name: Download MediaTek Artifacts From Run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: firmware-mediatek
+          path: custom/raw_binaries/mediatek
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.run_id }}
+
+      - name: Ensure OpenWrt usign Verifier/Signer
+        run: |
+          if ! command -v usign >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            if ! sudo apt-get install -y -qq usign; then
+              sudo apt-get install -y -qq cmake build-essential git
+              rm -rf /tmp/usign-src /tmp/usign-build
+              git clone https://github.com/openwrt/usign.git /tmp/usign-src
+              git -C /tmp/usign-src checkout c4c72b1b07945ee192361dc751291a7c98d6adcd
+              cmake -S /tmp/usign-src -B /tmp/usign-build -DCMAKE_BUILD_TYPE=Release
+              cmake --build /tmp/usign-build -j"$(nproc)"
+              sudo install -m 0755 /tmp/usign-build/usign /usr/local/bin/usign
+              rm -rf /tmp/usign-src /tmp/usign-build
+            fi
+          fi
+          command -v usign
+          usign -F -p custom/files/etc/maxnet_release.pub
+
+      - name: Generate Universal Manifest & Sign All 13 Models
+        env:
+          MAXNET_USIGN_SECRET: ${{ secrets.MAXNET_USIGN_SECRET }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+        run: |
+          python3 custom/.github/scripts/generate_release_manifest.py \
+            "custom/raw_binaries/qualcommbe,custom/raw_binaries/mediatek" \
+            custom/release_files \
+            "$TAG_NAME" \
+            "all"
+          python3 - <<'PY'
+          import os, sys
+          models = [
+              "jidu6911", "jidu6811", "jidu6711", "jidu6611", "jidu6411", "jidu6111",
+              "jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6201", "jidu6101", "jidu6j01",
+          ]
+          missing = []
+          for m in models:
+              for ext in ("sysupgrade.bin", "initramfs.itb", "factory.ubi"):
+                  p = os.path.join("custom/release_files", f"maxnet-{m}-{ext}")
+                  if not os.path.isfile(p) or os.path.getsize(p) == 0:
+                      missing.append(p)
+          if missing:
+              print("ERROR: Missing required release artifact(s):", ", ".join(missing), file=sys.stderr)
+              sys.exit(1)
+          print(f"Completeness check passed: {len(models)} model(s) x 3 artifacts")
+          PY
+          python3 custom/.github/scripts/sign_release_artifacts.py \
+            custom/release_files \
+            --pubkey custom/files/etc/maxnet_release.pub \
+            --secret-env MAXNET_USIGN_SECRET \
+            --require-manifest
+          ls -lh custom/release_files/
+
+      - name: Upload Signed Release Bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-release-existing
+          path: custom/release_files/
+          if-no-files-found: error
+
+  release:
+    name: Publish Signed Release & Update Manifests
+    permissions:
+      contents: write
+    if: >-
+      github.repository == 'ohhmax/maxnet' &&
+      github.event.repository.fork != true &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main'
+    needs: [sign]
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout main Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: custom
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download Signed Release Bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signed-release-existing
+          path: custom/release_files
+
+      - name: Ensure usign Verifier
+        run: |
+          if ! command -v usign >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            if ! sudo apt-get install -y -qq usign; then
+              sudo apt-get install -y -qq cmake build-essential git
+              rm -rf /tmp/usign-src /tmp/usign-build
+              git clone https://github.com/openwrt/usign.git /tmp/usign-src
+              git -C /tmp/usign-src checkout c4c72b1b07945ee192361dc751291a7c98d6adcd
+              cmake -S /tmp/usign-src -B /tmp/usign-build -DCMAKE_BUILD_TYPE=Release
+              cmake --build /tmp/usign-build -j"$(nproc)"
+              sudo install -m 0755 /tmp/usign-build/usign /usr/local/bin/usign
+              rm -rf /tmp/usign-src /tmp/usign-build
+            fi
+          fi
+
+      - name: Verify All Signatures & Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.sign.outputs.tag_name }}
+          RELEASE_TITLE: ${{ needs.sign.outputs.semver }}
+          TARGET_SHA: ${{ needs.sign.outputs.target_sha }}
+          SOURCE_RUN_ID: ${{ inputs.run_id }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          models = [
+              "jidu6911", "jidu6811", "jidu6711", "jidu6611", "jidu6411", "jidu6111",
+              "jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6201", "jidu6101", "jidu6j01",
+          ]
+          pub = "custom/files/etc/maxnet_release.pub"
+          files = [f"maxnet-{m}-{ext}" for m in models for ext in ("sysupgrade.bin", "initramfs.itb", "factory.ubi")]
+          files += ["sha256sums", "manifest.json"]
+          for fn in files:
+              p = os.path.join("custom/release_files", fn)
+              sig = p + ".sig"
+              if not os.path.isfile(p) or os.path.getsize(p) == 0:
+                  raise SystemExit(f"ERROR: Missing release asset: {p}")
+              if not os.path.isfile(sig) or os.path.getsize(sig) == 0:
+                  raise SystemExit(f"ERROR: Missing signature asset: {sig}")
+              rv = subprocess.run(["usign", "-V", "-q", "-p", pub, "-m", p, "-x", sig], text=True, capture_output=True)
+              if rv.returncode != 0:
+                  raise SystemExit(f"ERROR: Signature verification failed for {fn}")
+          print(f"Signature verification passed for {len(files)} asset(s)")
+          PY
+          gh release create "$TAG_NAME" custom/release_files/* \
+            --repo "$REPO" \
+            --target "$TARGET_SHA" \
+            --title "$RELEASE_TITLE" \
+            --notes "Signed release published from verified build run ${SOURCE_RUN_ID} (${TARGET_SHA})."
+
+      - name: Update Model Manifests & Auto-Record Release
+        env:
+          MAXNET_CHANNEL: ${{ needs.sign.outputs.channel }}
+          TAG_NAME: ${{ needs.sign.outputs.tag_name }}
+          BUILD_NUM: ${{ needs.sign.outputs.build_num }}
+          SEMVER: ${{ needs.sign.outputs.semver }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          python3 custom/.github/scripts/record_model_updates.py \
+            custom/release_files \
+            "$TAG_NAME" \
+            "$BUILD_NUM" \
+            "$SEMVER" \
+            custom/updates \
+            "$REPO" \
+            --require-models all \
+            --require-signatures \
+            --pubkey custom/files/etc/maxnet_release.pub
+
+          python3 custom/.github/scripts/update_seen.py custom "$EVENT_NAME" "$ACTOR" "$SEMVER"
+
+          cd custom
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add updates/ seen.json
+          [ -f docs/seen.json ] && git add docs/seen.json || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(ota): auto-record signed build ${BUILD_NUM} and update seen.json [skip ci]"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi

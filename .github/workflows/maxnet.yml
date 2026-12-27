@@ -376,6 +376,7 @@ jobs:
       github.event.repository.fork != true &&
       github.event_name != 'pull_request' &&
       (startsWith(github.ref, 'refs/tags/v') ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
        (github.event_name == 'workflow_dispatch' && inputs.publish_release == true && github.ref == 'refs/heads/main'))
     needs: [version, build]
     runs-on: ubuntu-22.04
@@ -395,11 +396,11 @@ jobs:
               echo "Authorized release tag verified: $GITHUB_REF"
               ;;
             refs/heads/main)
-              if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
-                echo "Refusing automatic branch signing without release tag or protected workflow_dispatch." >&2
+              if [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "$EVENT_NAME" != "push" ]; then
+                echo "Refusing signing on main for unexpected event: $EVENT_NAME" >&2
                 exit 1
               fi
-              echo "Authorized manual dispatch on main (gated by release-signing environment)."
+              echo "Authorized main ref verified (event=$EVENT_NAME)."
               ;;
             *)
               echo "Refusing to sign unauthorized ref: $GITHUB_REF" >&2
@@ -502,6 +503,7 @@ jobs:
       github.event.repository.fork != true &&
       github.event_name != 'pull_request' &&
       (startsWith(github.ref, 'refs/tags/v') ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
        (github.event_name == 'workflow_dispatch' && inputs.publish_release == true && github.ref == 'refs/heads/main'))
     needs: [version, build, sign]
     runs-on: ubuntu-22.04
