@@ -44,12 +44,26 @@ esac
 
 SCAN_JSON='[]'
 if [ "$ACTION" = scan ]; then
-    R2G_DEV="radio0"
-    R5G_DEV="radio1"
+    R2G_DEV=""
+    R5G_DEV=""
     for _r in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
-        [ "$(uci -q get "wireless.${_r}.band" 2>/dev/null || true)" = "2g" ] && R2G_DEV="$_r"
-        [ "$(uci -q get "wireless.${_r}.band" 2>/dev/null || true)" = "5g" ] && R5G_DEV="$_r"
+        _rb=$(uci -q get "wireless.${_r}.band" 2>/dev/null || true)
+        [ "$_rb" = "2g" ] && [ -z "$R2G_DEV" ] && R2G_DEV="$_r"
+        [ "$_rb" = "5g" ] && [ -z "$R5G_DEV" ] && R5G_DEV="$_r"
     done
+    if [ -r /etc/board.json ] && { [ -z "$R2G_DEV" ] || [ -z "$R5G_DEV" ]; }; then
+        for _r in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
+            _rp=$(uci -q get "wireless.${_r}.path" 2>/dev/null || true)
+            [ -n "$_rp" ] || continue
+            if [ -z "$R5G_DEV" ] && [ "$_r" != "$R2G_DEV" ] && \
+               jq -e --arg p "$_rp" '.wlan // {} | to_entries[] | select(.value.path == $p and .value.info.bands["5G"] != null)' /etc/board.json >/dev/null 2>&1; then
+                R5G_DEV="$_r"
+            elif [ -z "$R2G_DEV" ] && [ "$_r" != "$R5G_DEV" ] && \
+                 jq -e --arg p "$_rp" '.wlan // {} | to_entries[] | select(.value.path == $p and .value.info.bands["2G"] != null)' /etc/board.json >/dev/null 2>&1; then
+                R2G_DEV="$_r"
+            fi
+        done
+    fi
 
     # Scan at most one active UP interface per physical wiphy to prevent redundant radio stalls
     SCAN_DEVS=""
@@ -181,7 +195,7 @@ ${fb_scan}"
         if (fb_ch == "" || fb_ch == "0") fb_ch = freq_to_chan(fb_freq) ""
         channel = fb_ch
         signal = fb_sig
-        encryption = (fb_sae ? "WPA2/WPA3 SAE (CCMP)" : (fb_psk ? "WPA2 PSK (CCMP)" : (fb_cap_priv ? "WPA2/WEP" : "Open")))
+        encryption = ((fb_sae && fb_psk) ? "mixed WPA2/WPA3 PSK/SAE (CCMP)" : (fb_sae ? "WPA3 SAE (CCMP)" : (fb_psk ? "WPA2 PSK (CCMP)" : (fb_cap_priv ? "WPA2/WEP" : "Open"))))
         if (frequency > 4000) { band = "5GHz"; device = r5g } else { band = "2.4GHz"; device = r2g }
         in_sec = ""; ccfs1 = fb_ccfs1; ccfs2 = fb_ccfs2
         ht_width = fb_ht40 ? 40 : 20; vht_width = fb_vht_w; he_width = fb_he_w
@@ -334,15 +348,20 @@ WWAN_IS_5G=0
 
 WWAN_SSID=$(uci -q get wireless.wwan.ssid)
 WWAN_DISABLED=$(uci -q get wireless.wwan.disabled || echo "0")
-WWAN_DEV=$(uci -q get wireless.wwan.device)
-WWAN_DEV_BAND=$(uci -q get "wireless.${WWAN_DEV:-none}.band" 2>/dev/null || echo "")
+WWAN_DEV=$(uci -q get wireless.wwan.device 2>/dev/null || echo "")
+WWAN_DEV_BAND=""
+WWAN_HT=""
+WWAN_CH=""
+if [ -n "$WWAN_DEV" ]; then
+    WWAN_DEV_BAND=$(uci -q get "wireless.${WWAN_DEV}.band" 2>/dev/null || echo "")
+    WWAN_HT=$(uci -q get "wireless.${WWAN_DEV}.htmode" 2>/dev/null || echo "")
+    WWAN_CH=$(uci -q get "wireless.${WWAN_DEV}.channel" 2>/dev/null || echo "")
+fi
 WWAN_PROTO=$(uci -q get network.wwan.proto)
 WWAN_BSSID=$(uci -q get wireless.wwan.bssid)
 WWAN_STATUS=disconnected
 WWAN_IP=
 WWAN_GW=
-WWAN_HT=$(uci -q get wireless."${WWAN_DEV:-radio1}".htmode 2>/dev/null)
-WWAN_CH=$(uci -q get wireless."${WWAN_DEV:-radio1}".channel 2>/dev/null)
 WWAN_RATE=""
 WWAN_RX_RATE=""
 WWAN_SIGNAL=""

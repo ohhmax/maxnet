@@ -261,10 +261,24 @@ run_click_gesture() {
 				local ldir="/tmp/wifi_toggle.lock"
 				mkdir "$ldir" 2>/dev/null || exit 0
 				trap 'rm -rf "$ldir" 2>/dev/null || true' EXIT INT TERM HUP
-				local dis
-				dis=$(uci -q get wireless.default_radio0.disabled || echo "0")
-				for r in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(default_radio[0-9]*\)=wifi-iface$/\1/p'); do
-					[ "$dis" = "1" ] && uci -q set "wireless.${r}.disabled=0" || uci -q set "wireless.${r}.disabled=1"
+				local r m any_enabled="0" target_ifaces=""
+				for r in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+					m=$(uci -q get "wireless.${r}.mode" 2>/dev/null || echo "ap")
+					case "$r" in
+						default_radio[0-9]*)
+							[ "$m" = "ap" ] || [ -z "$m" ] || continue
+							;;
+						*)
+							[ "$m" = "ap" ] || continue
+							;;
+					esac
+					target_ifaces="${target_ifaces} ${r}"
+					if [ "$(uci -q get "wireless.${r}.disabled" 2>/dev/null || echo "0")" != "1" ]; then
+						any_enabled="1"
+					fi
+				done
+				for r in $target_ifaces; do
+					[ "$any_enabled" = "1" ] && uci -q set "wireless.${r}.disabled=1" || uci -q set "wireless.${r}.disabled=0"
 				done
 				uci commit wireless 2>/dev/null || true
 				wifi reload >/dev/null 2>&1 || true

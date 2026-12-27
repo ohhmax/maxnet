@@ -973,7 +973,12 @@ export async function saveWifiSettings(opts = {}) {
         const he160En = document.getElementById('wifi5gHe160Enabled')?.value === '1' ? 1 : 0;
         const he160Conf = document.getElementById('wifi5gHe160Confirmed')?.value === '1' ? 1 : 0;
         const baseHt5 = document.getElementById('wifi5gBaseHtmode')?.value || 'HE80';
-        const effHt5 = he160En ? (baseHt5.startsWith('VHT') ? 'VHT160' : 'HE160') : baseHt5;
+        const selHt5 = document.getElementById('wifi5gHtmode')?.value || '';
+        const effHt5 = he160En
+          ? ((selHt5 === 'VHT160' || baseHt5.startsWith('VHT')) ? 'VHT160' : 'HE160')
+          : baseHt5;
+        const enc2Val = document.getElementById('wifi2gEnc')?.value;
+        const enc5Val = document.getElementById('wifi5gEnc')?.value;
         const dnsEl = document.getElementById('netDns');
         const strictEl = document.getElementById('netStrictDnsToggle');
         const wanDnsEl = document.getElementById('wanCustomDnsInput');
@@ -992,7 +997,6 @@ export async function saveWifiSettings(opts = {}) {
           master_enabled: document.getElementById('wifiMasterToggle')?.checked ? 1 : 0,
           enable_2g: document.getElementById('wifi2gEnable')?.checked ? 1 : 0,
           ssid_2g: document.getElementById('wifi2gSsid')?.value || 'MAXNET',
-          enc_2g: document.getElementById('wifi2gEnc')?.value || 'none',
           key_2g: document.getElementById('wifi2gKey')?.value || '',
           channel_2g: document.getElementById('wifi2gChannel')?.value || '1',
           htmode_2g: document.getElementById('wifi2gHtmode')?.value || 'HE20',
@@ -1000,7 +1004,6 @@ export async function saveWifiSettings(opts = {}) {
 
           enable_5g: document.getElementById('wifi5gEnable')?.checked ? 1 : 0,
           ssid_5g: document.getElementById('wifi5gSsid')?.value || 'MAXNET-5G',
-          enc_5g: document.getElementById('wifi5gEnc')?.value || 'none',
           key_5g: document.getElementById('wifi5gKey')?.value || '',
           channel_5g: document.getElementById('wifi5gChannel')?.value || '36',
           htmode_5g: effHt5,
@@ -1022,6 +1025,8 @@ export async function saveWifiSettings(opts = {}) {
           disassoc_low_ack: document.getElementById('wifi5gDisassocLowAck')?.checked ? 1 : 0,
           isolate: document.getElementById('wifi5gIsolate')?.checked ? 1 : 0
         };
+        if (enc2Val) payload.enc_2g = enc2Val;
+        if (enc5Val) payload.enc_5g = enc5Val;
 
         updateWifiDisplayLabels();
         showToast('Applying Wi-Fi settings to wireless radios...', 'info');

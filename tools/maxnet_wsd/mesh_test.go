@@ -5,10 +5,15 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -513,3 +518,486 @@ func TestParseHostapdAndIwinfoStationFallbacks(t *testing.T) {
 		t.Fatalf("unexpected iwinfo station: %+v", iSt[0])
 	}
 }
+
+func TestRepeaterSharedRadioPreservationAndAtomicCredRollback(t *testing.T) {
+	origGet := uciGetFn
+	origBatch := uciBatchFn
+	origShow := uciShowWirelessFn
+	origRB := repeaterCredRollbackPath
+	origHS := wifiHotspotsPath
+	defer func() {
+		uciGetFn = origGet
+		uciBatchFn = origBatch
+		uciShowWirelessFn = origShow
+		repeaterCredRollbackPath = origRB
+		wifiHotspotsPath = origHS
+	}()
+
+	// 1. Sender strips all radio tuning overrides and sets preserve_radio for repeaters.
+	base := map[string]interface{}{
+		"enable_2g":      true,
+		"enable_5g":      true,
+		"ssid_2g":        "NEW-2G",
+		"key_2g":         "NewPass1234",
+		"enc_2g":         "sae-mixed",
+		"ssid_5g":        "NEW-5G",
+		"key_5g":         "NewPass1234",
+		"enc_5g":         "sae",
+		"htmode_2g":      "HE40",
+		"htmode_5g":      "HE160",
+		"base_htmode_5g": "HE80",
+		"he160_enabled":  true,
+		"country_2g":     "US",
+		"country_5g":     "US",
+	}
+	plan := &MeshChannelPlan{Ch2g: "1", Ch5g: "100"}
+	repParams := prepareSyncParamsForPeer(
+		MeshPeer{ApID: "aa:bb:cc:dd:ee:10", Mode: "repeater"},
+		base,
+		plan,
+		true,
+		false,
+		MeshSyncOptions{Source: "main_router_cred_update", OldSSID5g: "OLD-5G"},
+	)
+	if repParams["preserve_radio"] != true || repParams["sync_source"] != "main_router_cred_update" || repParams["old_ssid_5g"] != "OLD-5G" {
+		t.Fatalf("expected preserve_radio/sync_source/old_ssid_5g for repeater, got %+v", repParams)
+	}
+	for _, forbidden := range []string{"channel_2g", "channel_5g", "htmode_2g", "htmode_5g", "base_htmode_5g", "he160_enabled", "country_2g", "country_5g", "enable_2g", "enable_5g"} {
+		if _, exists := repParams[forbidden]; exists {
+			t.Fatalf("repeater sync params must NOT contain %q, got %+v", forbidden, repParams)
+		}
+	}
+
+	// 2. Receiver preserves shared radio opts on normal sync AND commits once.
+	store := map[string]string{
+		"maxnet_mesh.local.mode":             "repeater",
+		"wireless.radio0":                    "wifi-device",
+		"wireless.radio0.band":               "2g",
+		"wireless.radio0.channel":            "6",
+		"wireless.radio0.htmode":             "HE20",
+		"wireless.radio0.country":            "IN",
+		"wireless.radio0.disabled":           "0",
+		"wireless.default_radio0":            "wifi-iface",
+		"wireless.default_radio0.device":     "radio0",
+		"wireless.default_radio0.mode":       "ap",
+		"wireless.default_radio0.ssid":       "OLD-2G",
+		"wireless.default_radio0.encryption": "psk2",
+		"wireless.default_radio0.key":        "OldPass1234",
+		"wireless.radio1":                    "wifi-device",
+		"wireless.radio1.band":               "5g",
+		"wireless.radio1.channel":            "36",
+		"wireless.radio1.htmode":             "HE80",
+		"wireless.radio1.base_htmode":        "HE80",
+		"wireless.radio1.he160_enabled":      "0",
+		"wireless.radio1.country":            "IN",
+		"wireless.radio1.disabled":           "0",
+		"wireless.default_radio1":            "wifi-iface",
+		"wireless.default_radio1.device":     "radio1",
+		"wireless.default_radio1.mode":       "ap",
+		"wireless.default_radio1.ssid":       "OLD-5G",
+		"wireless.default_radio1.ssid_source": "repeater_mirror",
+		"wireless.default_radio1.encryption": "psk2",
+		"wireless.default_radio1.key":        "OldPass1234",
+		"wireless.default_radio1.ieee80211r": "1",
+		"wireless.default_radio1.ft_psk_generate_local": "1",
+		"wireless.wwan":                      "wifi-iface",
+		"wireless.wwan.device":               "radio1",
+		"wireless.wwan.mode":                 "sta",
+		"wireless.wwan.disabled":             "0",
+		"wireless.wwan.ssid":                 "OLD-5G",
+		"wireless.wwan.encryption":           "psk2",
+		"wireless.wwan.key":                  "OldPass1234",
+	}
+	var batchCalls int
+	var lastOps []uciOp
+	uciGetFn = func(k string) string { return store[k] }
+	uciShowWirelessFn = func() (string, error) {
+		return "wireless.radio0=wifi-device\nwireless.radio1=wifi-device\nwireless.default_radio0=wifi-iface\nwireless.default_radio1=wifi-iface\nwireless.wwan=wifi-iface\n", nil
+	}
+	uciBatchFn = func(cfg string, ops []uciOp) error {
+		batchCalls++
+		lastOps = append([]uciOp(nil), ops...)
+		for _, op := range ops {
+			if op.del {
+				delete(store, op.key)
+			} else {
+				store[op.key] = op.val
+			}
+		}
+		return nil
+	}
+
+	// Normal sync trying to overwrite radio opts must not touch channel/htmode/country/disabled/he160.
+	resNorm, err := applyRemoteWifiSettingsDetailed(map[string]interface{}{
+		"enable_5g":      false,
+		"channel_5g":     "149",
+		"htmode_5g":      "HE160",
+		"base_htmode_5g": "VHT80",
+		"he160_enabled":  true,
+		"country_5g":     "US",
+		"ssid_5g":        "OTHER-5G",
+		"enc_5g":         "psk2",
+		"key_5g":         "OtherPass123",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error on shared-radio sync: %v", err)
+	}
+	if batchCalls != 1 {
+		t.Fatalf("expected exactly 1 atomic uciBatch call, got %d", batchCalls)
+	}
+	if store["wireless.radio1.channel"] != "36" || store["wireless.radio1.htmode"] != "HE80" || store["wireless.radio1.country"] != "IN" || store["wireless.radio1.disabled"] != "0" || store["wireless.radio1.he160_enabled"] != "0" {
+		t.Fatalf("shared radio was mutated: ch=%s ht=%s cc=%s dis=%s he160=%s", store["wireless.radio1.channel"], store["wireless.radio1.htmode"], store["wireless.radio1.country"], store["wireless.radio1.disabled"], store["wireless.radio1.he160_enabled"])
+	}
+	if !resNorm.DeferredReload || store["wireless.default_radio1.disassoc_low_ack"] != "0" {
+		t.Fatalf("expected deferred reload and disassoc_low_ack=0, got %+v", resNorm)
+	}
+
+	// 3. Atomic main_router_cred_update updates wwan + hotspots + mirrored AP (preserving repeater_mirror), then rollback restores all.
+	tmpDir := t.TempDir()
+	repeaterCredRollbackPath = filepath.Join(tmpDir, "rb.json")
+	wifiHotspotsPath = filepath.Join(tmpDir, "hotspots.json")
+	origHSJSON := `{"auto_switch":true,"profiles":[{"id":"hs_1","ssid":"OLD-5G","encryption":"psk2","key":"OldPass1234","priority":0}]}`
+	if err := os.WriteFile(wifiHotspotsPath, []byte(origHSJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store["wireless.default_radio1.ssid"] = "OLD-5G"
+	store["wireless.default_radio1.encryption"] = "psk2"
+	store["wireless.default_radio1.key"] = "OldPass1234"
+	store["wireless.default_radio1.ssid_source"] = "repeater_mirror"
+	store["wireless.default_radio1.ieee80211r"] = "1"
+	store["wireless.default_radio1.ft_psk_generate_local"] = "1"
+	batchCalls = 0
+
+	resCred, err := applyRemoteWifiSettingsDetailed(map[string]interface{}{
+		"sync_source": "main_router_cred_update",
+		"old_ssid_5g": "OLD-5G",
+		"ssid_5g":     "NEW-5G",
+		"enc_5g":      "sae",
+		"key_5g":      "NewPass1234",
+	})
+	if err != nil {
+		t.Fatalf("main_router_cred_update failed: %v", err)
+	}
+	if batchCalls != 1 || !resCred.UpdatedWWAN || !resCred.DeferredReload {
+		t.Fatalf("expected 1 atomic batch + UpdatedWWAN + DeferredReload, got batches=%d res=%+v", batchCalls, resCred)
+	}
+	if store["wireless.wwan.ssid"] != "NEW-5G" || store["wireless.wwan.encryption"] != "sae" || store["wireless.wwan.key"] != "NewPass1234" || store["wireless.wwan.ieee80211w"] != "2" {
+		t.Fatalf("wwan creds not updated cleanly: %+v", store)
+	}
+	if store["wireless.default_radio1.ssid_source"] != "repeater_mirror" || store["wireless.default_radio1.ieee80211r"] != "0" || store["wireless.default_radio1.ft_psk_generate_local"] != "" {
+		t.Fatalf("mirrored AP pure SAE policy wrong: src=%s r=%s ft_local=%s", store["wireless.default_radio1.ssid_source"], store["wireless.default_radio1.ieee80211r"], store["wireless.default_radio1.ft_psk_generate_local"])
+	}
+	_ = lastOps
+	hsBytes, err := os.ReadFile(wifiHotspotsPath)
+	if err != nil || !strings.Contains(string(hsBytes), `"NEW-5G"`) || !strings.Contains(string(hsBytes), `"NewPass1234"`) {
+		t.Fatalf("hotspots JSON not updated: err=%v body=%s", err, string(hsBytes))
+	}
+	if err := restoreRepeaterCredRollback(repeaterCredRollbackPath); err != nil {
+		t.Fatalf("restoreRepeaterCredRollback failed: %v", err)
+	}
+	if store["wireless.wwan.ssid"] != "OLD-5G" || store["wireless.wwan.key"] != "OldPass1234" || store["wireless.default_radio1.ssid"] != "OLD-5G" {
+		t.Fatalf("rollback did not restore creds: wwan=%s/%s ap=%s", store["wireless.wwan.ssid"], store["wireless.wwan.key"], store["wireless.default_radio1.ssid"])
+	}
+	hsRestored, _ := os.ReadFile(wifiHotspotsPath)
+	if !strings.Contains(string(hsRestored), `"OLD-5G"`) {
+		t.Fatalf("rollback did not restore hotspots JSON: %s", string(hsRestored))
+	}
+
+	// 4. Non-matching custom repeater upstream skips cleanly.
+	store["wireless.wwan.ssid"] = "NEIGHBOR-HOTSPOT"
+	store["wireless.default_radio1.ssid_source"] = "user"
+	resSkip, err := applyRemoteWifiSettingsDetailed(map[string]interface{}{
+		"sync_source": "main_router_cred_update",
+		"old_ssid_5g": "OTHER-MAIN",
+		"ssid_5g":     "OTHER-MAIN-2",
+		"enc_5g":      "psk2",
+		"key_5g":      "OtherPass99",
+	})
+	if err != nil || !resSkip.Skipped || resSkip.SkipReason == "" || resSkip.UpdatedWWAN {
+		t.Fatalf("expected clean skip for unrelated repeater upstream, got res=%+v err=%v", resSkip, err)
+	}
+
+	// 5. user_configured=1 without force_sync reports skipped=true + skip_reason.
+	store["maxnet_mesh.local.mode"] = "mesh_node"
+	store["wireless.default_radio0.user_configured"] = "1"
+	store["wireless.default_radio1.user_configured"] = "1"
+	resUserSkip, err := applyRemoteWifiSettingsDetailed(map[string]interface{}{
+		"ssid_2g": "CTRL-2G",
+		"key_2g":  "Pass12345",
+		"enc_2g":  "psk2",
+	})
+	if err != nil || !resUserSkip.Skipped || !strings.Contains(resUserSkip.SkipReason, "user_configured=1") {
+		t.Fatalf("expected skipped=true with user_configured=1 reason, got res=%+v err=%v", resUserSkip, err)
+	}
+}
+
+func TestRoamingFTPolicyAndRadioChannelPlannerFixes(t *testing.T) {
+	// 1. 802.11r + SAE policy
+	cases := []struct {
+		enc        string
+		hasR0R1    bool
+		wantFT     bool
+		wantLocal  bool
+	}{
+		{"psk2", false, true, true},
+		{"psk-mixed", false, true, true},
+		{"sae-mixed", false, true, true},
+		{"sae", false, false, false},
+		{"sae+ccmp", false, false, false},
+		{"sae", true, true, false},
+		{"none", false, false, false},
+		{"", false, false, false},
+	}
+	for _, tc := range cases {
+		ft, local := computeBandFTPolicy(tc.enc, tc.hasR0R1)
+		if ft != tc.wantFT || local != tc.wantLocal {
+			t.Fatalf("computeBandFTPolicy(%q, %v) = (%v, %v), want (%v, %v)", tc.enc, tc.hasR0R1, ft, local, tc.wantFT, tc.wantLocal)
+		}
+	}
+
+	origGet := uciGetFn
+	origShow := uciShowWirelessFn
+	defer func() {
+		uciGetFn = origGet
+		uciShowWirelessFn = origShow
+	}()
+	store := map[string]string{
+		"wireless.default_radio1":                       "wifi-iface",
+		"wireless.default_radio1.ft_psk_generate_local": "1",
+		"wireless.default_radio1.disassoc_low_ack":      "1",
+	}
+	uciGetFn = func(k string) string { return store[k] }
+	opsSAE := buildBandRoamingUCIOps("default_radio1", "sae", "abcd", true)
+	foundFT0, foundDelLocal, foundLowAck0 := false, false, false
+	for _, op := range opsSAE {
+		if !op.del && op.key == "wireless.default_radio1.ieee80211r" && op.val == "0" {
+			foundFT0 = true
+		}
+		if op.del && op.key == "wireless.default_radio1.ft_psk_generate_local" {
+			foundDelLocal = true
+		}
+		if !op.del && op.key == "wireless.default_radio1.disassoc_low_ack" && op.val == "0" {
+			foundLowAck0 = true
+		}
+	}
+	if !foundFT0 || !foundDelLocal || !foundLowAck0 {
+		t.Fatalf("expected SAE roaming ops to disable 11r, delete ft_psk_generate_local, and set disassoc_low_ack=0: %+v", opsSAE)
+	}
+	store["wireless.default_radio1.ft_psk_generate_local"] = "0"
+	opsPSK := buildBandRoamingUCIOps("default_radio1", "sae-mixed", "abcd", true)
+	foundOverDS0, foundDeadline, foundLocal1 := false, false, false
+	for _, op := range opsPSK {
+		if op.key == "wireless.default_radio1.ft_over_ds" && op.val == "0" {
+			foundOverDS0 = true
+		}
+		if op.key == "wireless.default_radio1.reassociation_deadline" && op.val == "20000" {
+			foundDeadline = true
+		}
+		if op.key == "wireless.default_radio1.ft_psk_generate_local" && op.val == "1" {
+			foundLocal1 = true
+		}
+	}
+	if !foundOverDS0 || !foundDeadline || !foundLocal1 {
+		t.Fatalf("expected sae-mixed ops ft_over_ds=0, reassociation_deadline=20000, ft_psk_generate_local=1: %+v", opsPSK)
+	}
+
+	// 2. isManageableMeshNode covers mesh_node, paired ap, and repeater (NOT standalone ap).
+	if !isManageableMeshNode("repeater", "") || !isManageableMeshNode("mesh_node", "") || !isManageableMeshNode("ap", "11:22:33:44:55:66") || isManageableMeshNode("ap", "") {
+		t.Fatal("unexpected isManageableMeshNode truth table")
+	}
+
+	// 3. findRadioByBand must return "" when unresolved (never radio0/radio1 fallback).
+	uciShowWirelessFn = func() (string, error) { return "", nil }
+	if got := findRadioByBand("5g"); got != "" {
+		t.Fatalf("expected empty radio for unresolved 5g, got %q", got)
+	}
+	if got := findRadioByBand("2g"); got != "" {
+		t.Fatalf("expected empty radio for unresolved 2g, got %q", got)
+	}
+
+	// 4. buildMainWifiSyncParamsForPeer defaults empty country_5g to local UCI or "IN" (never "US").
+	outDefIN := buildMainWifiSyncParamsForPeer(map[string]interface{}{"htmode_5g": "HE160"}, &MeshChannelPlan{Ch5g: "100"}, false)
+	if outDefIN["htmode_5g"] != "HE80" {
+		t.Fatalf("expected default empty country_5g to fall back to IN rules (no HE160 on 100), got %+v", outDefIN)
+	}
+
+	// 3. HE40 2.4G overlap requires 9-channel separation (1 vs 9 overlaps, 1 vs 11 does not).
+	if !channels2gOverlap(1, 9, true) || channels2gOverlap(1, 11, true) {
+		t.Fatal("expected wide 2.4G overlap(1,9)=true and overlap(1,11)=false")
+	}
+
+	// 4. IN 5G pool includes DFS 100/116/132 while preferring non-DFS 36 and 149 for HE80.
+	inPool := fiveGigPoolForCountry("IN")
+	if len(inPool) < 5 || inPool[0] != "36" || inPool[1] != "149" || inPool[2] != "100" {
+		t.Fatalf("unexpected IN 5G pool: %v", inPool)
+	}
+}
+
+func TestAuthorizeAutoBondAndPort7682Gate(t *testing.T) {
+	origGW := repeaterUpstreamGatewayFn
+	defer func() { repeaterUpstreamGatewayFn = origGW }()
+	repeaterUpstreamGatewayFn = func() []string { return []string{"10.0.0.1"} }
+
+	// Standalone AP must reject without open window / key_proof / pairing_token.
+	if st, _ := authorizeAutoBondRequest("ap", "", "", "", "11:22:33:44:55:66", "n1", "aa:bb:cc:dd:ee:01", "", "", "10.0.0.1", false, false); st != http.StatusForbidden {
+		t.Fatalf("expected standalone AP auto_bond to return 403, got %d", st)
+	}
+	if st, _ := authorizeAutoBondRequest("ap", "", "", "", "11:22:33:44:55:66", "n1", "aa:bb:cc:dd:ee:01", "", "", "10.0.0.1", true, false); st != 0 {
+		t.Fatalf("expected standalone AP auto_bond with window open to succeed, got %d", st)
+	}
+	// Repeater unbonded initial bond allowed ONLY from upstream default gateway.
+	if st, _ := authorizeAutoBondRequest("repeater", "", "", "", "11:22:33:44:55:66", "n1", "aa:bb:cc:dd:ee:01", "", "", "10.0.0.50", false, false); st != http.StatusForbidden {
+		t.Fatalf("expected random LAN IP repeater auto_bond to return 403, got %d", st)
+	}
+	if st, _ := authorizeAutoBondRequest("repeater", "", "", "", "11:22:33:44:55:66", "n1", "aa:bb:cc:dd:ee:01", "", "", "10.0.0.1", false, false); st != 0 {
+		t.Fatalf("expected upstream gateway repeater initial auto_bond to succeed, got %d", st)
+	}
+	// Already-bonded repeater without key proof must return 409 conflict.
+	if st, _ := authorizeAutoBondRequest("repeater", "99:88:77:66:55:44", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "", "11:22:33:44:55:66", "n1", "aa:bb:cc:dd:ee:01", "", "", "10.0.0.1", true, false); st != http.StatusConflict {
+		t.Fatalf("expected bonded repeater hijack attempt to return 409, got %d", st)
+	}
+
+	// :7682 utility route gate
+	h := gatePort7682Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, p := range []string{"/health", "/portal", "/portal/login", "/portal/../health", "/daypart-ca.crt", "/api/daypart/ca.crt", "/maxnet-root-ca.crt", "/favicon.ico", "/s/abc"} {
+		req := httptest.NewRequest(http.MethodGet, "http://10.0.0.1:7682"+p, nil)
+		req.RemoteAddr = "10.0.0.50:44444"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected :7682 gate to return 403 for unauth non-loopback %s, got %d", p, rec.Code)
+		}
+		reqLB := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7682"+p, nil)
+		reqLB.RemoteAddr = "127.0.0.1:44445"
+		recLB := httptest.NewRecorder()
+		h.ServeHTTP(recLB, reqLB)
+		if recLB.Code != http.StatusOK {
+			t.Fatalf("expected :7682 gate to allow loopback %s, got %d", p, recLB.Code)
+		}
+	}
+	reqMesh := httptest.NewRequest(http.MethodGet, "http://10.0.0.1:7682/mesh/hello", nil)
+	reqMesh.RemoteAddr = "10.0.0.50:44446"
+	recMesh := httptest.NewRecorder()
+	h.ServeHTTP(recMesh, reqMesh)
+	if recMesh.Code != http.StatusOK {
+		t.Fatalf("expected :7682 gate to pass /mesh/hello through, got %d", recMesh.Code)
+	}
+}
+
+func TestCustomWifiUpdatedOnlyAfterRPCSuccess(t *testing.T) {
+	keyHex, err := generateRandomHexKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const apID = "aa:bb:cc:dd:ee:44"
+	const ctrlID = "11:22:33:44:55:66"
+	var replyStatus string
+	var mu sync.Mutex
+
+	mockPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mesh/hello":
+			_ = json.NewEncoder(w).Encode(MeshDiscoveryMsg{DeviceID: apID, Mode: "mesh_node", Paired: true, ControllerID: ctrlID})
+		case "/mesh/challenge":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"nonce": "0123456789abcdef0123456789abcdef", "ap_time": time.Now().Unix(), "device_id": apID})
+		case "/mesh/rpc":
+			mu.Lock()
+			st := replyStatus
+			mu.Unlock()
+			env, _ := encryptMeshPayload(keyHex, ctrlID, apID, "0123456789abcdef0123456789abcdef", time.Now().Unix(), map[string]string{"status": st, "message": "mock"})
+			_ = json.NewEncoder(w).Encode(env)
+		}
+	}))
+	defer mockPeer.Close()
+
+	// Point mesh clients to mockPeer URL by reusing peer.IP with custom transport? Better: test port extraction isn't needed if we intercept meshHTTPClient/meshChClient/meshProbeClient.
+	origHTTP := meshHTTPClient
+	origCh := meshChClient
+	origProbe := meshProbeClient
+	defer func() {
+		meshHTTPClient = origHTTP
+		meshChClient = origCh
+		meshProbeClient = origProbe
+	}()
+	rewrite := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		cloned := req.Clone(req.Context())
+		cloned.URL.Scheme = "http"
+		cloned.URL.Host = strings.TrimPrefix(mockPeer.URL, "http://")
+		return http.DefaultTransport.RoundTrip(cloned)
+	})
+	meshHTTPClient = &http.Client{Transport: rewrite}
+	meshChClient = &http.Client{Transport: rewrite}
+	meshProbeClient = &http.Client{Transport: rewrite}
+
+	origMux := http.DefaultServeMux
+	http.DefaultServeMux = http.NewServeMux()
+	defer func() { http.DefaultServeMux = origMux }()
+	origGet := uciGetFn
+	origBatch := uciBatchFn
+	defer func() {
+		uciGetFn = origGet
+		uciBatchFn = origBatch
+	}()
+	uciBatchFn = func(cfg string, ops []uciOp) error { return nil }
+	uciGetFn = func(k string) string {
+		if k == "maxnet_mesh.local.device_id" {
+			return ctrlID
+		}
+		return "router"
+	}
+	localIDMu.Lock()
+	origLocalID := cachedLocalID
+	cachedLocalID = ctrlID
+	localIDMu.Unlock()
+	defer func() {
+		localIDMu.Lock()
+		cachedLocalID = origLocalID
+		localIDMu.Unlock()
+	}()
+
+	peerStoreMu.Lock()
+	origLoaded, origMap, origDirty := peerStoreLoaded, peerStoreMap, peerDirtyMap
+	peerStoreLoaded = true
+	peerStoreMap = map[string]MeshPeer{
+		apID: {ApID: apID, IP: "10.0.0.220", SharedKey: keyHex, Mode: "mesh_node", CustomWifi: false},
+	}
+	peerDirtyMap = make(map[string]MeshPeer)
+	peerStoreMu.Unlock()
+	defer func() {
+		peerStoreMu.Lock()
+		peerStoreLoaded, peerStoreMap, peerDirtyMap = origLoaded, origMap, origDirty
+		peerStoreMu.Unlock()
+	}()
+
+	registerMeshHandlers()
+
+	callLocalRPC := func(st string) *httptest.ResponseRecorder {
+		mu.Lock()
+		replyStatus = st
+		mu.Unlock()
+		body := fmt.Sprintf(`{"ap_id":"%s","action":"set_wifi","params":{"ssid_5g":"CUSTOM","custom_wifi":true}}`, apID)
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7682/mesh/local/rpc", bytes.NewBufferString(body))
+		req.RemoteAddr = "127.0.0.1:50000"
+		req.Host = "127.0.0.1:7682"
+		rec := httptest.NewRecorder()
+		http.DefaultServeMux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Failure reply must NOT set CustomWifi=true.
+	callLocalRPC("error")
+	if p, _ := findMeshPeer(apID); p.CustomWifi {
+		t.Fatal("CustomWifi must NOT be set true when set_wifi RPC returns status=error")
+	}
+	// Success reply MUST set CustomWifi=true.
+	callLocalRPC("ok")
+	if p, _ := findMeshPeer(apID); !p.CustomWifi {
+		t.Fatal("CustomWifi MUST be set true after set_wifi RPC returns status=ok")
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

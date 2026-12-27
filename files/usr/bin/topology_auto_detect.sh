@@ -644,15 +644,22 @@ jq -n --slurpfile devs "$DEV_LIST_TMP" --arg now "$NOW" '{nodes: (reduce ($devs[
 WWAN_STATUS=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
 WWAN_UP=$(echo "$WWAN_STATUS" | jq -r '.up // false' 2>/dev/null)
 if [ "$WWAN_UP" = "true" ]; then
-    REP_DEV=$(echo "$WWAN_STATUS" | jq -r '.l3_device // .device // "phy1-sta0"' 2>/dev/null)
+    REP_DEV=$(echo "$WWAN_STATUS" | jq -r '.l3_device // .device // empty' 2>/dev/null)
+    if [ -z "$REP_DEV" ] && command -v iw >/dev/null 2>&1; then
+        REP_DEV=$(iw dev 2>/dev/null | awk '/^[ \t]*Interface / { iface=$2 } /^[ \t]*type managed/ { print iface; exit }')
+    fi
     REP_IP=$(echo "$WWAN_STATUS" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
     REP_GW=$(echo "$WWAN_STATUS" | jq -r '.route[0].nexthop // empty' 2>/dev/null)
     REP_SSID=$(uci get wireless.wwan.ssid 2>/dev/null)
-    [ -z "$REP_SSID" ] && REP_SSID=$(iwinfo "$REP_DEV" info 2>/dev/null | awk -F'"' '/ESSID/ {print $2}')
+    [ -z "$REP_SSID" ] && [ -n "$REP_DEV" ] && REP_SSID=$(iwinfo "$REP_DEV" info 2>/dev/null | awk -F'"' '/ESSID/ {print $2}')
     REP_BSSID=$(uci get wireless.wwan.bssid 2>/dev/null)
-    [ -z "$REP_BSSID" ] && REP_BSSID=$(iwinfo "$REP_DEV" info 2>/dev/null | awk '/Access Point:/ {print $3}')
-    REP_SPEED=$(iwinfo "$REP_DEV" info 2>/dev/null | awk '/Bit Rate:/ {print $3, $4}')
-    REP_SIGNAL=$(iwinfo "$REP_DEV" info 2>/dev/null | awk '/Signal:/ {print $2, $3}')
+    [ -z "$REP_BSSID" ] && [ -n "$REP_DEV" ] && REP_BSSID=$(iwinfo "$REP_DEV" info 2>/dev/null | awk '/Access Point:/ {print $3}')
+    REP_SPEED=""
+    REP_SIGNAL=""
+    if [ -n "$REP_DEV" ]; then
+        REP_SPEED=$(iwinfo "$REP_DEV" info 2>/dev/null | awk '/Bit Rate:/ {print $3, $4}')
+        REP_SIGNAL=$(iwinfo "$REP_DEV" info 2>/dev/null | awk '/Signal:/ {print $2, $3}')
+    fi
     REPEATER_UPLINK_JSON=$(jq -n \
       --argjson connected true \
       --arg ssid "${REP_SSID:-Wi-Fi Uplink}" \

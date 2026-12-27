@@ -175,6 +175,35 @@ pick_clean_non_dfs_channel() {
     printf '%s' "$def_ch"
 }
 
+_wd_hostapd_supports_opt() {
+    if type hostapd_supports_opt >/dev/null 2>&1; then
+        hostapd_supports_opt "$1"
+        return $?
+    fi
+    local opt="$1" bin=""
+    [ -e /usr/sbin/wpad ] && bin=/usr/sbin/wpad
+    [ -z "$bin" ] && [ -e /usr/sbin/hostapd ] && bin=/usr/sbin/hostapd
+    [ -n "$bin" ] && tr '\0' '\n' < "$bin" 2>/dev/null | grep -Fxq "$opt"
+}
+
+_wd_reg_txpower() {
+    local cc="$1" freq="$2" db_path="/lib/firmware/regulatory.db" insp="/usr/lib/maxnet/regdb_inspect.uc" eirp=""
+    if [ -r "$insp" ] && [ -r "$db_path" ] && command -v ucode >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+        eirp=$(ucode "$insp" "$cc" "$db_path" 2>/dev/null | jq -r --argjson f "$freq" '
+            [.rules[]? | select(.start_mhz <= ($f - 10) and .end_mhz >= ($f + 10) and (.no_ir | not) and (.max_eirp_dbm // 0) > 0) | .max_eirp_dbm] | if length > 0 then min else 0 end
+        ' 2>/dev/null || echo 0)
+        case "$eirp" in ''|*[!0-9]*) eirp=0 ;; esac
+        if [ "$eirp" -gt 0 ]; then
+            printf '%s' "$eirp"
+            return 0
+        fi
+    fi
+    case "$cc" in
+        IN|US) printf '30' ;;
+        *) printf '' ;;
+    esac
+}
+
 apply_maxnet_wifi_defaults() {
     local do_reload="$1"
     local lock_dir="/tmp/.maxnet_wifi_defaults.lock"
@@ -197,10 +226,12 @@ apply_maxnet_wifi_defaults() {
         return 0
     fi
 
-    local is_mtk=0 changed=0 radio band iface cur_ssid cur_cc cur_ht cur_he160 cur_base rpath phy_name cur_mode mac4 def_bss_color
+    local changed=0 radio band iface cur_ssid cur_cc eff_cc cur_ht cur_he160 cur_base rpath phy_name cur_mode mac4 def_bss_color
     cur_mode=$(uci -q get maxnet_mesh.local.mode || echo "router")
-    grep -qiE 'mediatek|filogic' /proc/device-tree/compatible /tmp/sysinfo/board_name 2>/dev/null && is_mtk=1
     mac4=$(get_maxnet_default_mac4 || true)
+    if [ -z "$mac4" ] && [ -r /sys/class/net/br-lan/address ]; then
+        mac4=$(tr -d ':\r\n' < /sys/class/net/br-lan/address 2>/dev/null | tail -c 4 | tr 'a-f' 'A-F' || true)
+    fi
     def_bss_color=42
     if [ -n "$mac4" ]; then
         case "$mac4" in
@@ -225,6 +256,7 @@ apply_maxnet_wifi_defaults() {
             uci set "wireless.${radio}.noscan=1" 2>/dev/null || true
             changed=1
         fi
+        # Disable legacy 802.11b CCK rates (1-11 Mbps) by default to keep airtime clean for modern clients.
         if [ "$(uci -q get "wireless.${radio}.legacy_rates")" != "0" ]; then
             uci set "wireless.${radio}.legacy_rates=0" 2>/dev/null || true
             changed=1
@@ -262,30 +294,38 @@ apply_maxnet_wifi_defaults() {
                     fi
                 done
             fi
-            if [ -z "$cur_ch2" ] || [ "$cur_ch2" = "auto" ]; then
-                uci set "wireless.${radio}.channel=$(pick_clean_non_dfs_channel "$phy2" "2g")" 2>/dev/null || true
+            if [ -z "$cur_ch2" ] || { [ "$cur_ch2" = "auto" ] && [ "$cur_mode" != "repeater" ] && [ "$cur_mode" != "wisp" ]; }; then
+                cur_ch2=$(pick_clean_non_dfs_channel "$phy2" "2g")
+                uci set "wireless.${radio}.channel=${cur_ch2}" 2>/dev/null || true
                 changed=1
             fi
+            local phy2_info=""
+            [ -n "$phy2" ] && command -v iw >/dev/null 2>&1 && phy2_info=$(iw phy "$phy2" info 2>/dev/null || true)
             if [ -z "$cur_ht2" ] || [ "$cur_ht2" = "HT20" ]; then
-                if [ -n "$phy2" ] && iw phy "$phy2" info 2>/dev/null | grep -q 'HE Iftypes'; then
+                if printf '%s' "$phy2_info" | grep -q 'HE Iftypes'; then
                     uci set "wireless.${radio}.htmode=HE20" 2>/dev/null || true
                     changed=1
                 fi
             fi
-            # Enable 802.11k/v symmetrically on 2.4 GHz too (prepares future band-steering toggle)
-            if [ -z "$(uci -q get "wireless.${iface}.ieee80211k")" ]; then
+            # Guard 802.11k/v on 2.4 GHz with the same [ RRM ] / hostapd_supports_opt checks used on 5 GHz
+            if [ -z "$(uci -q get "wireless.${iface}.ieee80211k")" ] && printf '%s' "$phy2_info" | grep -q '\[ RRM \]'; then
                 uci set "wireless.${iface}.ieee80211k=1" 2>/dev/null || true
                 uci set "wireless.${iface}.rrm_neighbor_report=1" 2>/dev/null || true
                 uci set "wireless.${iface}.rrm_beacon_report=1" 2>/dev/null || true
-                uci set "wireless.${iface}.bss_transition=1" 2>/dev/null || true
+                _wd_hostapd_supports_opt "bss_transition" && uci set "wireless.${iface}.bss_transition=1" 2>/dev/null || true
                 changed=1
             fi
-            # Longest legal 2.4 GHz range on default IN domain (30 dBm allowed on non-overlapping ch 1/6/11)
-            local cur_txp2
+            # Derive legal 2.4 GHz txpower from regdb/country (leave unset when country differs from IN/US and regdb unavailable)
+            local cur_txp2 def_txp2
             cur_txp2=$(uci -q get "wireless.${radio}.txpower")
             if [ -z "$cur_txp2" ]; then
-                uci set "wireless.${radio}.txpower=30" 2>/dev/null || true
-                changed=1
+                eff_cc=$(uci -q get "wireless.${radio}.country" 2>/dev/null | tr '[:lower:]' '[:upper:]' || true)
+                [ -z "$eff_cc" ] && eff_cc="IN"
+                def_txp2=$(_wd_reg_txpower "$eff_cc" 2437)
+                if [ -n "$def_txp2" ]; then
+                    uci set "wireless.${radio}.txpower=${def_txp2}" 2>/dev/null || true
+                    changed=1
+                fi
             fi
         fi
 
@@ -293,13 +333,19 @@ apply_maxnet_wifi_defaults() {
             cur_ht=$(uci -q get "wireless.${radio}.htmode")
             cur_he160=$(uci -q get "wireless.${radio}.he160_enabled")
             cur_base=$(uci -q get "wireless.${radio}.base_htmode")
-            cur_cc=$(uci -q get "wireless.${radio}.country" || echo "IN")
+            local cur_user_cfg_r
+            cur_user_cfg_r=$(uci -q get "wireless.${iface}.user_configured" 2>/dev/null || echo "0")
 
-            if [ -z "$cur_ht" ] || [ "$cur_ht" = "HE20" ] || [ "$cur_ht" = "HT20" ]; then
-                cur_ht="HE80"
-                uci set "wireless.${radio}.htmode=HE80" 2>/dev/null || true
-                changed=1
-            fi
+            case "$cur_ht" in
+                HE20|HE40|HE80|HE160|VHT20|VHT40|VHT80|VHT160|HT20|HT40) ;;
+                *)
+                    if [ "$cur_user_cfg_r" != "1" ]; then
+                        cur_ht="HE80"
+                        uci set "wireless.${radio}.htmode=HE80" 2>/dev/null || true
+                        changed=1
+                    fi
+                    ;;
+            esac
 
             # Default 5 GHz to zero-wait instant-boot HE80 on a clean non-DFS channel (30 dBm max legal).
             # HE160 remains user-selectable in Bandwidth / HE160 toggle with automatic DFS radar fallback.
@@ -350,10 +396,11 @@ apply_maxnet_wifi_defaults() {
                 uci set "wireless.${radio}.acs_exclude_dfs=1" 2>/dev/null || true
                 changed=1
             fi
+            # Keep background_radar=0 by default (user opt-in) to avoid mt7915e #958 auth-timeout issues.
             if printf '%s' "$phy5_info" | grep -q 'RADAR_BACKGROUND'; then
                 if [ -z "$(uci -q get "wireless.${radio}.background_radar")" ]; then
-                    uci set "wireless.${radio}.background_radar=1" 2>/dev/null || true
-                    uci set "wireless.${radio}.enable_background_radar=1" 2>/dev/null || true
+                    uci set "wireless.${radio}.background_radar=0" 2>/dev/null || true
+                    uci set "wireless.${radio}.enable_background_radar=0" 2>/dev/null || true
                     changed=1
                 fi
             elif [ "$(uci -q get "wireless.${radio}.background_radar")" = "1" ] || [ "$(uci -q get "wireless.${radio}.enable_background_radar")" = "1" ]; then
@@ -366,7 +413,12 @@ apply_maxnet_wifi_defaults() {
                 uci set "wireless.${radio}.he_su_beamformer=1" 2>/dev/null || true
                 changed=1
             fi
-            if [ "$cur_mode" != "repeater" ] && [ -z "$(uci -q get "wireless.${radio}.he_mu_beamformer")" ] && printf '%s' "$phy5_info" | grep -q 'MU Beamformer'; then
+            if [ "$cur_mode" = "repeater" ] || [ "$cur_mode" = "wisp" ]; then
+                if [ "$(uci -q get "wireless.${radio}.he_mu_beamformer")" != "0" ]; then
+                    uci set "wireless.${radio}.he_mu_beamformer=0" 2>/dev/null || true
+                    changed=1
+                fi
+            elif [ -z "$(uci -q get "wireless.${radio}.he_mu_beamformer")" ] && printf '%s' "$phy5_info" | grep -q 'MU Beamformer'; then
                 uci set "wireless.${radio}.he_mu_beamformer=1" 2>/dev/null || true
                 changed=1
             fi
@@ -383,24 +435,30 @@ apply_maxnet_wifi_defaults() {
                 uci set "wireless.${iface}.ieee80211k=1" 2>/dev/null || true
                 uci set "wireless.${iface}.rrm_neighbor_report=1" 2>/dev/null || true
                 uci set "wireless.${iface}.rrm_beacon_report=1" 2>/dev/null || true
-                uci set "wireless.${iface}.bss_transition=1" 2>/dev/null || true
+                _wd_hostapd_supports_opt "bss_transition" && uci set "wireless.${iface}.bss_transition=1" 2>/dev/null || true
                 changed=1
             fi
             [ -z "$(uci -q get "wireless.${iface}.uapsd")" ] && { uci set "wireless.${iface}.uapsd=1" 2>/dev/null || true; changed=1; }
 
-            local cur_ch5 cur_txp5
+            local cur_ch5 cur_txp5 def_txp5 freq5
             cur_ch5=$(uci -q get "wireless.${radio}.channel")
             cur_txp5=$(uci -q get "wireless.${radio}.txpower")
-            if [ -z "$cur_ch5" ] || [ "$cur_ch5" = "auto" ]; then
+            if [ -z "$cur_ch5" ] || { [ "$cur_ch5" = "auto" ] && [ "$cur_mode" != "repeater" ] && [ "$cur_mode" != "wisp" ]; }; then
                 cur_ch5=$(pick_clean_non_dfs_channel "$phy5" "5g")
                 uci set "wireless.${radio}.channel=${cur_ch5}" 2>/dev/null || true
                 changed=1
             fi
             case "$cur_ch5" in
                 36|40|44|48|149|153|157|161|165)
-                    if [ -z "$cur_txp5" ] || [ "$cur_txp5" = "23" ] || { [ "$cur_txp5" = "24" ] && [ "$cur_ht" != "HE160" ] && [ "$cur_ht" != "VHT160" ]; }; then
-                        uci set "wireless.${radio}.txpower=30" 2>/dev/null || true
-                        changed=1
+                    if [ -z "$cur_txp5" ]; then
+                        eff_cc=$(uci -q get "wireless.${radio}.country" 2>/dev/null | tr '[:lower:]' '[:upper:]' || true)
+                        [ -z "$eff_cc" ] && eff_cc="IN"
+                        freq5=$((5000 + 5 * cur_ch5))
+                        def_txp5=$(_wd_reg_txpower "$eff_cc" "$freq5")
+                        if [ -n "$def_txp5" ]; then
+                            uci set "wireless.${radio}.txpower=${def_txp5}" 2>/dev/null || true
+                            changed=1
+                        fi
                     fi
                     ;;
             esac

@@ -157,13 +157,22 @@ table inet maxnet_repeater_guard {
 		flags interval
 		elements = { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 }
 	}
+	set local_v6 {
+		type ipv6_addr
+		flags interval
+		elements = { ::1/128, fc00::/7, fe80::/10 }
+	}
 	chain input {
 		type filter hook input priority filter - 10; policy accept;
 		ct state established,related accept
 		meta l4proto { icmp, ipv6-icmp } accept
 		udp dport { 67, 68, 546, 547, 5353 } accept
-		iifname "phy*-sta*" tcp dport { 53, 5001, 5201, 5354, 7681, 7682, 8080, 15600${_extra_bp} } counter drop
-		iifname "wwan*" tcp dport { 53, 5001, 5201, 5354, 7681, 7682, 8080, 15600${_extra_bp} } counter drop
+		iifname "phy*-sta*" tcp dport { 53, 5001, 5201, 5354, 7681, 8080, 15600${_extra_bp} } counter drop
+		iifname "wwan*" tcp dport { 53, 5001, 5201, 5354, 7681, 8080, 15600${_extra_bp} } counter drop
+		iifname "phy*-sta*" ip saddr != @rfc1918_v4 tcp dport 7682 counter drop
+		iifname "wwan*" ip saddr != @rfc1918_v4 tcp dport 7682 counter drop
+		iifname "phy*-sta*" ip6 saddr != @local_v6 tcp dport 7682 counter drop
+		iifname "wwan*" ip6 saddr != @local_v6 tcp dport 7682 counter drop
 		iifname "phy*-sta*" udp dport { 53, 5354 } counter drop
 		iifname "wwan*" udp dport { 53, 5354 } counter drop
 		iifname "phy*-sta*" ip saddr != @rfc1918_v4 udp dport 7683 counter drop
@@ -320,7 +329,20 @@ get_maxnet_permanent_mac() {
             fi
         fi
     done
-    for p in /sys/class/ieee80211/phy0/macaddress /sys/class/ieee80211/phy1/macaddress; do
+    if command -v iwinfo >/dev/null 2>&1; then
+        local _r _phy
+        for _r in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
+            _phy=$(iwinfo nl80211 phyname "$_r" 2>/dev/null || true)
+            if [ -n "$_phy" ] && [ -r "/sys/class/ieee80211/${_phy}/macaddress" ]; then
+                cand=$(cat "/sys/class/ieee80211/${_phy}/macaddress" 2>/dev/null || true)
+                if is_valid_permanent_mac "$cand"; then
+                    printf '%s' "$cand" | tr 'A-F' 'a-f'
+                    return 0
+                fi
+            fi
+        done
+    fi
+    for p in /sys/class/ieee80211/phy*/macaddress; do
         if [ -r "$p" ]; then
             cand=$(cat "$p" 2>/dev/null || true)
             if is_valid_permanent_mac "$cand"; then
@@ -1325,12 +1347,11 @@ apply_repeater_bridge_live() {
     wwan_json=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
     w_up=$(printf '%s' "$wwan_json" | jq -r '.up // false' 2>/dev/null)
     w_ip=$(printf '%s' "$wwan_json" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
-    w_if=$(printf '%s' "$wwan_json" | jq -r '.l3_device // .device // "phy0-sta0"' 2>/dev/null)
+    w_if=$(printf '%s' "$wwan_json" | jq -r '.l3_device // .device // empty' 2>/dev/null)
+    [ -n "$w_if" ] || w_if=$(iw dev 2>/dev/null | awk '/^[ \t]*Interface /{i=$2} /type managed/{print i; exit}')
     w_mask_len=$(printf '%s' "$wwan_json" | jq -r '.["ipv4-address"][0].mask // 24' 2>/dev/null)
     w_gw=$(printf '%s' "$wwan_json" | jq -r '.route[]? | select(.target == "0.0.0.0") | .nexthop // empty' 2>/dev/null | head -n 1)
-    [ -n "$w_gw" ] || w_gw=$(ip -4 route show dev "$w_if" 2>/dev/null | awk '/default via/ {print $3; exit}')
-    [ -n "$w_gw" ] || w_gw=$(ip -4 route show dev phy0-sta0 2>/dev/null | awk '/default via/ {print $3; exit}')
-    [ -n "$w_gw" ] || w_gw=$(ip -4 route show dev phy1-sta0 2>/dev/null | awk '/default via/ {print $3; exit}')
+    [ -n "$w_gw" ] || { [ -n "$w_if" ] && w_gw=$(ip -4 route show dev "$w_if" 2>/dev/null | awk '/default via/ {print $3; exit}'); }
     [ "$w_up" = "true" ] && [ -n "$w_ip" ] && [ "$w_ip" != "null" ] || return 1
 
     lock_repeater_sync || return 1
@@ -1451,9 +1472,9 @@ apply_repeater_bridge_live() {
     [ -x /etc/init.d/bridger ] && /etc/init.d/bridger stop >/dev/null 2>&1 || true
 
     # Tune repeater AP radios once so single-radio AP+STA bursts don't drop phones via low_ack, MU-EDCA, or m2u isolate
-    local wifi_changed=0
-    for ap_if in default_radio0 default_radio1; do
-        uci -q get "wireless.${ap_if}" >/dev/null 2>&1 || continue
+    local wifi_changed=0 ap_if r5g_dev="" _rd _rp _bc_mac _bc_hex def_bss_color=""
+    for ap_if in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+        [ "$(uci -q get "wireless.${ap_if}.mode" 2>/dev/null || echo ap)" = "sta" ] && continue
         if [ "$(uci -q get "wireless.${ap_if}.disassoc_low_ack")" != "0" ]; then
             uci -q set "wireless.${ap_if}.disassoc_low_ack=0"
             wifi_changed=1
@@ -1467,13 +1488,35 @@ apply_repeater_bridge_live() {
             wifi_changed=1
         fi
     done
-    if uci -q get wireless.radio1 >/dev/null 2>&1; then
-        if [ "$(uci -q get wireless.radio1.he_mu_beamformer)" != "0" ]; then
-            uci -q set wireless.radio1.he_mu_beamformer='0'
+    for _rd in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
+        if [ "$(uci -q get "wireless.${_rd}.band" 2>/dev/null || true)" = "5g" ]; then
+            r5g_dev="$_rd"
+            break
+        fi
+    done
+    if [ -z "$r5g_dev" ] && [ -r /etc/board.json ] && command -v jq >/dev/null 2>&1; then
+        for _rd in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
+            _rp=$(uci -q get "wireless.${_rd}.path" 2>/dev/null || true)
+            [ -n "$_rp" ] || continue
+            if jq -e --arg p "$_rp" '.wlan // {} | to_entries[] | select(.value.path == $p and .value.info.bands["5G"] != null)' /etc/board.json >/dev/null 2>&1; then
+                r5g_dev="$_rd"
+                break
+            fi
+        done
+    fi
+    _bc_mac=$(get_maxnet_permanent_mac 2>/dev/null || true)
+    _bc_hex=$(printf '%s' "$_bc_mac" | tr -d ':\r\n ' | tail -c 4 | tr 'a-f' 'A-F')
+    case "$_bc_hex" in
+        ''|*[!0-9A-F]*) ;;
+        *) def_bss_color="$(( (0x${_bc_hex} % 62) + 1 ))" ;;
+    esac
+    if [ -n "$r5g_dev" ] && uci -q get "wireless.${r5g_dev}" >/dev/null 2>&1; then
+        if [ "$(uci -q get "wireless.${r5g_dev}.he_mu_beamformer")" != "0" ]; then
+            uci -q set "wireless.${r5g_dev}.he_mu_beamformer=0"
             wifi_changed=1
         fi
-        if [ "$(uci -q get wireless.radio1.he_bss_color)" != "42" ]; then
-            uci -q set wireless.radio1.he_bss_color='42'
+        if [ -n "$def_bss_color" ] && [ -z "$(uci -q get "wireless.${r5g_dev}.he_bss_color" 2>/dev/null || true)" ]; then
+            uci -q set "wireless.${r5g_dev}.he_bss_color=$def_bss_color"
             wifi_changed=1
         fi
     fi
@@ -1622,7 +1665,9 @@ teardown_repeater_to_stage1() {
     set_wwan_firewall_zone 'wan' '1'
     sync_router_identity_hosts "$restore_ip" >/dev/null 2>&1 || true
     rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_ifindexes /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_boot_synced 2>/dev/null || true
-    [ -x /etc/init.d/bridger ] && /etc/init.d/bridger start >/dev/null 2>&1 || true
+    if [ "$(uci -q get maxnet_mesh.local.mode)" != "repeater" ] && [ -x /etc/init.d/bridger ]; then
+        /etc/init.d/bridger start >/dev/null 2>&1 || true
+    fi
 
     [ -x /etc/init.d/relayd ] && /etc/init.d/relayd stop >/dev/null 2>&1 || true
     flush_relayd_routing_tables

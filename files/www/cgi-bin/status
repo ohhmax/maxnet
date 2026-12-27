@@ -195,7 +195,10 @@ if [ -n "$DEFAULT_WAN_DEV" ]; then
     WAN_IP=$(ip -4 a show dev "$DEFAULT_WAN_DEV" 2>/dev/null | awk '/inet / {print $2}' | awk -F'/' '{print $1}')
 else
     WAN_IP=$(ip -4 a show dev wan 2>/dev/null | awk '/inet / {print $2}' | awk -F'/' '{print $1}')
-    [ -z "$WAN_IP" ] && WAN_IP=$(ip -4 a show dev phy0-sta0 2>/dev/null | awk '/inet / {print $2}' | awk -F'/' '{print $1}')
+    if [ -z "$WAN_IP" ]; then
+        _STA_IF=$(iw dev 2>/dev/null | awk '/^[ \t]*Interface /{i=$2} /type managed/{print i; exit}')
+        [ -n "$_STA_IF" ] && WAN_IP=$(ip -4 a show dev "$_STA_IF" 2>/dev/null | awk '/inet / {print $2}' | awk -F'/' '{print $1}')
+    fi
     [ -z "$WAN_IP" ] && WAN_IP=""
 fi
 
@@ -693,14 +696,15 @@ WWAN_STATUS=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
 WWAN_UP=false; WWAN_DEV=""; WWAN_IP=""; WWAN_GW=""
 if [ -n "$WWAN_STATUS" ]; then
     IFS='	' read -r WWAN_UP WWAN_DEV WWAN_IP WWAN_GW <<EOF_WWAN
-$(printf '%s' "$WWAN_STATUS" | jq -r '[(.up // false), (.l3_device // .device // "phy1-sta0"), (.["ipv4-address"][0].address // ""), (.route[0].nexthop // "")] | @tsv' 2>/dev/null)
+$(printf '%s' "$WWAN_STATUS" | jq -r '[(.up // false), (.l3_device // .device // ""), (.["ipv4-address"][0].address // ""), (.route[0].nexthop // "")] | @tsv' 2>/dev/null)
 EOF_WWAN
 fi
 if [ "$WWAN_DISABLED" != "1" ] && [ "$WWAN_UP" = "true" ]; then
-    [ -n "$WWAN_DEV" ] || WWAN_DEV="phy1-sta0"
+    [ -n "$WWAN_DEV" ] || WWAN_DEV=$(iw dev 2>/dev/null | awk '/^[ \t]*Interface /{i=$2} /type managed/{print i; exit}')
     WWAN_SSID=$(uci -q get wireless.wwan.ssid 2>/dev/null)
     WWAN_BSSID=$(uci -q get wireless.wwan.bssid 2>/dev/null)
-    WWAN_INFO=$(iwinfo "$WWAN_DEV" info 2>/dev/null)
+    WWAN_INFO=""
+    [ -n "$WWAN_DEV" ] && WWAN_INFO=$(iwinfo "$WWAN_DEV" info 2>/dev/null)
     IFS='	' read -r IW_SSID IW_BSSID WWAN_BITRATE WWAN_SIGNAL WWAN_BAND <<EOF_IW
 $(printf '%s\n' "$WWAN_INFO" | awk '
     /ESSID:/        { if (match($0, /"[^"]*"/)) ssid = substr($0, RSTART+1, RLENGTH-2) }
@@ -715,7 +719,7 @@ EOF_IW
     [ -z "$WWAN_BSSID" ] && WWAN_BSSID="$IW_BSSID"
     REPEATER_JSON=$(jq -cn \
         --argjson up true \
-        --arg dev "${WWAN_DEV:-phy1-sta0}" \
+        --arg dev "${WWAN_DEV:-}" \
         --arg ssid "${WWAN_SSID:-Wi-Fi Uplink}" \
         --arg bssid "${WWAN_BSSID:-}" \
         --arg ip "${WWAN_IP:-}" \

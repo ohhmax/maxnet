@@ -18,6 +18,7 @@
 : "${MAXNET_FALLBACK_STATE_FILE:=/tmp/maxnet_wifi5_fallback_state.json}"
 : "${MAXNET_FALLBACK_LOCK_FILE:=/tmp/maxnet_he160_fallback.last}"
 : "${MAXNET_VERIFY_PID_FILE:=/var/run/maxnet_wifi_verify.pid}"
+: "${MAXNET_VERIFY_LOCK_DIR:=/tmp/.maxnet_wifi_verify.lock}"
 
 maxnet_iw() {
 	if [ -n "${MAXNET_IW_BIN:-}" ]; then
@@ -101,34 +102,51 @@ caps_160_block_needs_dfs() {
 	case "$ch" in
 		36|40|44|48|52|56|60|64) block_id="36-64" ;;
 		100|104|108|112|116|120|124|128) block_id="100-128" ;;
+		132|136|140|144) return 0 ;;
 		149|153|157|161|165|169|173|177) block_id="149-177" ;;
 	esac
 	if [ -n "$block_id" ]; then
-		val=$(printf '%s' "$caps_json" | jq -r --arg id "$block_id" '(.blocks_160 // [] | map(select(.id == $id)) | .[0].dfs_required) | if . == false then "false" elif . == true then "true" else "" end' 2>/dev/null || true)
+		val=$(printf '%s' "$caps_json" | jq -r --arg id "$block_id" '
+			(.blocks_160 // [] | map(select(.id == $id)) | .[0]) as $b |
+			if $b != null and $b.usable == true and $b.dfs_required == false then "false"
+			elif $b != null then "true"
+			else "" end
+		' 2>/dev/null || true)
 		if [ -n "$val" ]; then
 			[ "$val" = "true" ]
 			return $?
 		fi
 	fi
-	val=$(printf '%s' "$caps_json" | jq -r 'if .dfs_required_for_160 == false then "false" else "true" end' 2>/dev/null || echo "true")
+	# For ch=auto/0: require ALL usable 160 MHz blocks to be non-DFS (and at least one usable block).
+	val=$(printf '%s' "$caps_json" | jq -r '
+		(.blocks_160 // []) as $all |
+		if ($all | length) > 0 then
+			([$all[] | select(.usable == true)]) as $u |
+			if ($u | length) > 0 and ($u | all(.dfs_required == false)) then "false" else "true" end
+		elif .dfs_required_for_160 == false then "false"
+		else "true" end
+	' 2>/dev/null || echo "true")
 	[ "$val" = "true" ]
 }
 
-# True (0) when shared AP+STA radio without RADAR_BACKGROUND would enter 60s AP DFS CAC at 160 MHz,
+# True (0) when shared AP+STA radio would enter AP DFS CAC at 160 MHz,
 # which halts co-located STA TX/ACKs and triggers upstream DISASSOC_LOW_ACK loops.
+# Only skips the DFS guard when caps_160_block_needs_dfs is false (no blind bg_radar bypass).
 apsta_160_dfs_unsafe() {
-	local caps_json="$1" ch="${2:-auto}" r5g="${R5G_DEV:-}" ap_sec="" dis="" rdis=""
+	local caps_json="$1" ch="${2:-auto}" r5g="${R5G_DEV:-}" ap_sec=""
 	if [ -z "$r5g" ]; then
 		resolve_5g_radio >/dev/null 2>&1 || true
-		r5g="${R5G_DEV:-radio1}"
+		r5g="${R5G_DEV:-}"
 	fi
+	[ -n "$r5g" ] || return 1
 	[ "$(maxnet_uci -q get "wireless.${r5g}.disabled" 2>/dev/null || echo "0")" = "1" ] && return 1
 	ap_sec=$(maxnet_uci -q show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)\.device='${r5g}'$/\1/p" | while read -r s; do
 		[ "$(maxnet_uci -q get "wireless.${s}.mode" 2>/dev/null || echo ap)" != "sta" ] && { echo "$s"; break; }
 	done)
-	[ -n "$ap_sec" ] || ap_sec="default_${r5g}"
+	if [ -z "$ap_sec" ]; then
+		maxnet_uci -q get "wireless.default_${r5g}" >/dev/null 2>&1 && ap_sec="default_${r5g}" || return 1
+	fi
 	[ "$(maxnet_uci -q get "wireless.${ap_sec}.disabled" 2>/dev/null || echo "0")" = "1" ] && return 1
-	[ "$(printf '%s' "$caps_json" | jq -r '.bg_radar_supported // false' 2>/dev/null || echo "false")" = "true" ] && return 1
 	caps_160_block_needs_dfs "$caps_json" "$ch"
 }
 
@@ -190,15 +208,17 @@ resolve_5g_radio() {
 		fi
 	fi
 
-	PHY_5G_IDX="${PHY_5G#phy}"
+	PHY_5G_IDX=""
 	if [ -n "$PHY_5G" ]; then
+		PHY_5G_IDX="${PHY_5G#phy}"
 		IF_5G=$(maxnet_iw dev 2>/dev/null | awk -v target="$PHY_5G" '
-			/^phy#/ { cur="phy" substr($0,5) }
+			/^phy#/ { cur="phy" substr($0,5); name="" }
 			/^[ \t]*Interface / { name=$2 }
 			/^[ \t]*type / {
-				if (cur == target) {
-					if ($2 == "AP") { ap=name }
-					else if (first == "" && $2 != "managed") { first=name }
+				if (cur == target && name != "") {
+					if ($2 == "AP") {
+						if (ap == "" || (name ~ /ap0$/ && ap !~ /ap0$/)) ap=name
+					} else if (first == "" && $2 != "managed") { first=name }
 				}
 			}
 			END { if (ap != "") print ap; else if (first != "") print first; else print "" }
@@ -209,7 +229,7 @@ resolve_5g_radio() {
 				/^[ \t]*Interface / {
 					if (cur == target && $2 !~ /-sta[0-9]*$/) {
 						if (first == "") first=$2
-						if ($2 ~ /ap/) ap=$2
+						if ($2 ~ /ap/ && (ap == "" || ($2 ~ /ap0$/ && ap !~ /ap0$/))) ap=$2
 					}
 				}
 				END { print (ap != "" ? ap : first) }
@@ -268,12 +288,20 @@ query_regdb_country_lines() {
 		if [ -n "$out" ]; then
 			printf '%s\n' "$out" | jq -r '
 				"REGDB\t" + ((.found // false) | tostring) + "\t" + (.dfs_region // "UNSET") + "\t" + (.country // ""),
-				((.rules // [])[] | "RDBRULE\t" + (.start_mhz|tostring) + "\t" + (.end_mhz|tostring) + "\t" + (.max_bw_mhz|tostring) + "\t" + ((if .dfs then 1 else 0 end)|tostring) + "\t" + ((if .no_ir then 1 else 0 end)|tostring) + "\t" + ((if .auto_bw then 1 else 0 end)|tostring) + "\t" + ((if .no_ofdm then 1 else 0 end)|tostring))
+				((.rules // [])[] | "RDBRULE\t" + (.start_mhz|tostring) + "\t" + (.end_mhz|tostring) + "\t" + (.max_bw_mhz|tostring) + "\t" + ((if .dfs then 1 else 0 end)|tostring) + "\t" + ((if .no_ir then 1 else 0 end)|tostring) + "\t" + ((if .auto_bw then 1 else 0 end)|tostring) + "\t" + ((if .no_ofdm then 1 else 0 end)|tostring) + "\t" + ((.max_eirp_dbm // 0)|tostring))
 			' 2>/dev/null || true
 			return 0
 		fi
 	fi
 	printf 'REGDB\tfalse\tUNSET\t%s\n' "$cc"
+}
+
+get_reg_eirp_for_channel() {
+	local cc="$1" ch="$2" caps_json="${3:-}"
+	[ -n "$caps_json" ] || caps_json=$(probe_5g_reg_caps "$cc" "$ch" 2>/dev/null || echo '{}')
+	local val
+	val=$(printf '%s' "$caps_json" | jq -r '.max_eirp_dbm // 0' 2>/dev/null || echo 0)
+	sanitize_int "$val" 0
 }
 
 probe_5g_reg_caps() {
@@ -282,10 +310,10 @@ probe_5g_reg_caps() {
 	target_ch="${2:-}"
 
 	get_wifi_driver_profile
-	[ -z "$target_cc" ] && target_cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null | tr '[:lower:]' '[:upper:]' | tr -cd 'A-Z0-9')
+	[ -z "$target_cc" ] && [ -n "$R5G_DEV" ] && target_cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null | tr '[:lower:]' '[:upper:]' | tr -cd 'A-Z0-9')
 	[ -z "$target_cc" ] && target_cc="IN"
 
-	local phy_idx="${PHY_5G_IDX:-1}"
+	local phy_idx="${PHY_5G_IDX:-}"
 	local hw_list="" board_modes=""
 	[ -n "$IF_5G" ] && hw_list=$(maxnet_iwinfo "$IF_5G" htmodelist 2>/dev/null || true)
 	if [ -z "$hw_list" ] && [ -n "$PHY_5G" ] && [ -r "$MAXNET_BOARD_JSON" ]; then
@@ -314,11 +342,29 @@ probe_5g_reg_caps() {
 			return "\"" s "\""
 		}
 		function ch_in_arr(arr, c) { return (c in arr) }
+		function parse_iw_eirp(line,    rest, seg, a, v) {
+			rest = line
+			sub(/^[^(]*\([^)]*\)[ \t]*,[ \t]*/, "", rest)
+			if (!match(rest, /\([^)]+\)/)) return 0
+			seg = substr(rest, RSTART + 1, RLENGTH - 2)
+			if (index(seg, ",") > 0) {
+				split(seg, a, ",")
+				seg = a[2]
+			}
+			if (seg ~ /N\/A/) return 0
+			v = seg
+			gsub(/[^0-9.]/, "", v)
+			if (v == "") return 0
+			v = v + 0
+			if (seg ~ /mBm/) v = int(v / 100)
+			else v = int(v)
+			return (v > 0 && v <= 40) ? v : 0
+		}
 		BEGIN {
 			sec = ""
 			target_cc = "IN"
 			target_ch = ""
-			phy_idx = "1"
+			phy_idx = ""
 			drv = ""
 			plat = "generic"
 			board = ""
@@ -348,7 +394,7 @@ probe_5g_reg_caps() {
 			split($0, m, "\t")
 			target_cc = (m[2] != "" ? m[2] : "IN")
 			target_ch = m[3]
-			phy_idx = (m[4] != "" ? m[4] : "1")
+			phy_idx = m[4]
 			drv = m[5]
 			plat = (m[6] != "" ? m[6] : "generic")
 			board = m[7]
@@ -396,7 +442,7 @@ probe_5g_reg_caps() {
 
 		sec == "REG" {
 			if ($0 ~ /^global/) { reg_blk = "G"; next }
-			if ($0 ~ ("^phy#" phy_idx " \\(self-managed\\)")) { reg_blk = "P"; self_managed = 1; next }
+			if (phy_idx != "" && $0 ~ ("^phy#" phy_idx " \\(self-managed\\)")) { reg_blk = "P"; self_managed = 1; next }
 			if ($0 ~ /^phy#[0-9]+/) { reg_blk = "O"; next }
 			if ($0 ~ /^[ \t]*country /) {
 				c = $0
@@ -419,14 +465,15 @@ probe_5g_reg_caps() {
 				is_dfs = (line ~ /DFS/) ? 1 : 0
 				is_noir = (line ~ /NO-IR|NO-OFDM/) ? 1 : 0
 				is_abw = (line ~ /AUTO-BW/) ? 1 : 0
+				reirp = parse_iw_eirp(line)
 				if (reg_blk == "P") {
 					n_sys_phy++
 					sp_s[n_sys_phy] = s; sp_e[n_sys_phy] = e; sp_bw[n_sys_phy] = bw
-					sp_dfs[n_sys_phy] = is_dfs; sp_noir[n_sys_phy] = is_noir; sp_abw[n_sys_phy] = is_abw
+					sp_dfs[n_sys_phy] = is_dfs; sp_noir[n_sys_phy] = is_noir; sp_abw[n_sys_phy] = is_abw; sp_eirp[n_sys_phy] = reirp
 				} else {
 					n_sys_glb++
 					sg_s[n_sys_glb] = s; sg_e[n_sys_glb] = e; sg_bw[n_sys_glb] = bw
-					sg_dfs[n_sys_glb] = is_dfs; sg_noir[n_sys_glb] = is_noir; sg_abw[n_sys_glb] = is_abw
+					sg_dfs[n_sys_glb] = is_dfs; sg_noir[n_sys_glb] = is_noir; sg_abw[n_sys_glb] = is_abw; sg_eirp[n_sys_glb] = reirp
 				}
 			}
 			next
@@ -443,6 +490,7 @@ probe_5g_reg_caps() {
 					n_rdb++
 					rd_s[n_rdb] = s; rd_e[n_rdb] = e; rd_bw[n_rdb] = bw
 					rd_dfs[n_rdb] = r[5] + 0; rd_noir[n_rdb] = (r[6] + 0) || (r[8] + 0); rd_abw[n_rdb] = r[7] + 0
+					rd_eirp[n_rdb] = (r[9] != "" ? r[9] + 0 : 0)
 				}
 			}
 			next
@@ -453,7 +501,7 @@ probe_5g_reg_caps() {
 			eff_dfs = phy_dfs
 			for (i = 1; i <= n_act; i++) {
 				ar_s[i] = sp_s[i]; ar_e[i] = sp_e[i]; ar_bw[i] = sp_bw[i]
-				ar_dfs[i] = sp_dfs[i]; ar_noir[i] = sp_noir[i]; ar_abw[i] = sp_abw[i]
+				ar_dfs[i] = sp_dfs[i]; ar_noir[i] = sp_noir[i]; ar_abw[i] = sp_abw[i]; ar_eirp[i] = sp_eirp[i]
 			}
 		}
 		function copy_rules_from_rdb() {
@@ -461,7 +509,7 @@ probe_5g_reg_caps() {
 			eff_dfs = rdb_dfs
 			for (i = 1; i <= n_act; i++) {
 				ar_s[i] = rd_s[i]; ar_e[i] = rd_e[i]; ar_bw[i] = rd_bw[i]
-				ar_dfs[i] = rd_dfs[i]; ar_noir[i] = rd_noir[i]; ar_abw[i] = rd_abw[i]
+				ar_dfs[i] = rd_dfs[i]; ar_noir[i] = rd_noir[i]; ar_abw[i] = rd_abw[i]; ar_eirp[i] = rd_eirp[i]
 			}
 		}
 		function copy_rules_from_sys_glb() {
@@ -469,7 +517,7 @@ probe_5g_reg_caps() {
 			eff_dfs = global_dfs
 			for (i = 1; i <= n_act; i++) {
 				ar_s[i] = sg_s[i]; ar_e[i] = sg_e[i]; ar_bw[i] = sg_bw[i]
-				ar_dfs[i] = sg_dfs[i]; ar_noir[i] = sg_noir[i]; ar_abw[i] = sg_abw[i]
+				ar_dfs[i] = sg_dfs[i]; ar_noir[i] = sg_noir[i]; ar_abw[i] = sg_abw[i]; ar_eirp[i] = sg_eirp[i]
 			}
 		}
 
@@ -483,12 +531,14 @@ probe_5g_reg_caps() {
 						t = ar_dfs[i]; ar_dfs[i] = ar_dfs[j]; ar_dfs[j] = t
 						t = ar_noir[i]; ar_noir[i] = ar_noir[j]; ar_noir[j] = t
 						t = ar_abw[i]; ar_abw[i] = ar_abw[j]; ar_abw[j] = t
+						t = ar_eirp[i]; ar_eirp[i] = ar_eirp[j]; ar_eirp[j] = t
 					}
 				}
 			}
 		}
 
-		# Build usable merged contiguous regulatory intervals excluding NO-IR and unsupported DFS
+		# Build usable merged contiguous regulatory intervals excluding NO-IR and unsupported DFS.
+		# Track MINIMUM rule width across merged AUTO-BW rules so @80 + @40 cannot pass 160 MHz.
 		function build_usable_spans() {
 			n_span = 0
 			for (i = 1; i <= n_act; i++) {
@@ -498,14 +548,14 @@ probe_5g_reg_caps() {
 				if (n_span > 0 && s <= spn_e[n_span] && spn_abw[n_span] && ab) {
 					if (e > spn_e[n_span]) spn_e[n_span] = e
 					if (df) spn_dfs[n_span] = 1
-					if (bw > spn_rule_max[n_span]) spn_rule_max[n_span] = bw
+					if (bw < spn_rule_min[n_span]) spn_rule_min[n_span] = bw
 					spn_merged[n_span] = 1
 				} else {
 					n_span++
 					spn_s[n_span] = s
 					spn_e[n_span] = e
 					spn_maxbw[n_span] = bw
-					spn_rule_max[n_span] = bw
+					spn_rule_min[n_span] = bw
 					spn_abw[n_span] = ab
 					spn_dfs[n_span] = df
 					spn_merged[n_span] = 0
@@ -513,19 +563,36 @@ probe_5g_reg_caps() {
 			}
 		}
 
-		# Determine max rule bandwidth covering [lo..hi], optionally flagging if DFS needed
-		function span_covers_width(lo, hi, req_bw,    si, maxb) {
+		# Determine whether a usable span covers [lo..hi] at req_bw MHz.
+		# For merged AUTO-BW spans, enforce min rule width >= req_bw/2 across merged/overlapping rules,
+		# and if only a single usable rule intersects [lo..hi], require that rule itself >= req_bw.
+		function span_covers_width(lo, hi, req_bw,    si, maxb, k, ov_cnt, ov_min) {
 			for (si = 1; si <= n_span; si++) {
 				if (spn_s[si] <= lo && spn_e[si] >= hi) {
-					if (spn_merged[si] && req_bw >= 160 && spn_rule_max[si] < 80) continue
-					maxb = spn_merged[si] ? (spn_e[si] - spn_s[si]) : spn_maxbw[si]
+					if (!spn_merged[si]) {
+						if (spn_maxbw[si] >= req_bw) return si
+						continue
+					}
+					ov_cnt = 0; ov_min = 0
+					for (k = 1; k <= n_act; k++) {
+						if (ar_noir[k] || (ar_dfs[k] && eff_dfs == "UNSET")) continue
+						if (ar_s[k] < hi && ar_e[k] > lo) {
+							ov_cnt++
+							if (ov_cnt == 1 || ar_bw[k] < ov_min) ov_min = ar_bw[k]
+						}
+					}
+					if (ov_cnt == 1 && ov_min < req_bw) continue
+					if (req_bw >= 40 && spn_rule_min[si] < (req_bw / 2)) {
+						if (!(ov_cnt == 1 && ov_min >= req_bw)) continue
+					}
+					maxb = spn_e[si] - spn_s[si]
 					if (maxb >= req_bw) return si
 				}
 			}
 			return 0
 		}
 
-		function chan_eval_20(c,    f, lo, hi, si, k, found_any) {
+		function chan_eval_20(c,    f, lo, hi, si, k, emin) {
 			if (!phy_has[c]) return 0
 			if (use_live_phy && (phy_dis[c] || phy_noir[c] || phy_unavail[c])) return 0
 			f = 5000 + 5 * c
@@ -533,26 +600,35 @@ probe_5g_reg_caps() {
 			si = span_covers_width(lo, hi, 20)
 			if (si == 0) return 0
 			ch_is_dfs[c] = 0
+			emin = 0
 			for (k = 1; k <= n_act; k++) {
-				if (!ar_noir[k] && !(ar_dfs[k] && eff_dfs == "UNSET") && ar_s[k] < hi && ar_e[k] > lo && ar_dfs[k]) {
-					ch_is_dfs[c] = 1
+				if (!ar_noir[k] && !(ar_dfs[k] && eff_dfs == "UNSET") && ar_s[k] < hi && ar_e[k] > lo) {
+					if (ar_dfs[k]) ch_is_dfs[c] = 1
+					if (ar_eirp[k] > 0 && (emin == 0 || ar_eirp[k] < emin)) emin = ar_eirp[k]
 				}
 			}
+			ch_eirp[c] = emin
 			return 1
 		}
 
-		function eval_block(chans_str, lo_mhz, hi_mhz, label,    arr, n, idx, c, missing_hw, dis_cnt, dfs_cnt, si, why, f) {
+		function eval_block(chans_str, lo_mhz, hi_mhz, label,    arr, n, idx, c, missing_hw, dis_cnt, dfs_cnt, nop_cnt, si, emin) {
 			n = split(chans_str, arr, " ")
-			missing_hw = 0; dis_cnt = 0; dfs_cnt = 0
+			missing_hw = 0; dis_cnt = 0; dfs_cnt = 0; nop_cnt = 0; emin = 0
 			for (idx = 1; idx <= n; idx++) {
 				c = arr[idx] + 0
 				if (!phy_has[c]) { missing_hw++; continue }
+				if (use_live_phy && phy_unavail[c]) { nop_cnt++ }
 				if (use_live_phy && (phy_dis[c] || phy_noir[c])) { dis_cnt++ }
 				if (!chan_usable[c]) { dis_cnt++ }
 				if (ch_is_dfs[c]) dfs_cnt++
+				if (ch_eirp[c] > 0 && (emin == 0 || ch_eirp[c] < emin)) emin = ch_eirp[c]
 			}
+			blk_eirp[label] = emin
 			if (missing_hw > 0) {
 				blk_ok[label] = 0; blk_dfs[label] = (dfs_cnt > 0); blk_why[label] = "HW_MISSING_CHANNELS"; return 0
+			}
+			if (nop_cnt > 0) {
+				blk_ok[label] = 0; blk_dfs[label] = 1; blk_why[label] = "RADAR_NOP_ACTIVE"; return 0
 			}
 			if (dis_cnt > 0) {
 				blk_ok[label] = 0; blk_dfs[label] = (dfs_cnt > 0)
@@ -579,15 +655,11 @@ probe_5g_reg_caps() {
 		END {
 			active_cc = (self_managed && phy_cc != "") ? phy_cc : global_cc
 			use_live_phy = (target_cc == active_cc && active_cc != "") ? 1 : 0
+			reg_mismatch = (self_managed && phy_cc != "" && target_cc != phy_cc) ? 1 : 0
 
 			if (self_managed && target_cc == phy_cc && n_sys_phy > 0) {
 				reg_src = "self_managed_active"
 				copy_rules_from_sys_phy()
-				# Keep self-managed firmware DFS domain (e.g., QCN9074 IN: DFS-FCC) when present;
-				# only force UNSET when neither firmware nor regulatory.db specifies a DFS region.
-				if (phy_dfs == "UNSET" && (!rdb_found || rdb_dfs == "UNSET")) {
-					eff_dfs = "UNSET"
-				}
 			} else if (rdb_found && n_rdb > 0) {
 				reg_src = (target_cc == active_cc) ? "regdb_active" : "regdb_preview"
 				copy_rules_from_rdb()
@@ -683,7 +755,10 @@ probe_5g_reg_caps() {
 				reason_msg = "Country " target_cc " is missing from the installed regulatory database."
 			} else if (!reg160) {
 				supp160 = 0; ch160_ok = 0
-				if (eff_dfs == "UNSET") {
+				if (blk_why["36-64"] == "RADAR_NOP_ACTIVE" || blk_why["100-128"] == "RADAR_NOP_ACTIVE" || blk_why["149-177"] == "RADAR_NOP_ACTIVE") {
+					reason_code = "RADAR_NOP_ACTIVE"
+					reason_msg = "One or more 160 MHz blocks are unavailable due to active DFS radar Non-Occupancy Period (NOP) under country " target_cc "."
+				} else if (eff_dfs == "UNSET") {
 					reason_code = "REG_DFS_UNSET"
 					reason_msg = "Country " target_cc " has DFS-UNSET and no non-DFS contiguous 160 MHz spectrum in the installed regulatory database."
 				} else {
@@ -692,7 +767,11 @@ probe_5g_reg_caps() {
 				}
 			} else if (target_ch != "" && target_ch != "auto" && target_ch != "0") {
 				tc = target_ch + 0
-				if (!chan_usable[tc]) {
+				if (use_live_phy && phy_unavail[tc]) {
+					ch160_ok = 0
+					reason_code = "RADAR_NOP_ACTIVE"
+					reason_msg = "Selected Channel " tc " is unavailable due to active DFS radar Non-Occupancy Period (NOP) under country " target_cc "."
+				} else if (!chan_usable[tc]) {
 					ch160_ok = 0
 					reason_code = "CHANNEL_NOT_PERMITTED"
 					reason_msg = "Selected Channel " tc " is disabled or restricted under country " target_cc "."
@@ -706,6 +785,20 @@ probe_5g_reg_caps() {
 						reason_code = "OK_DFS_REQUIRED"
 						reason_msg = "Channel " tc " at 160 MHz uses DFS radar detection under country " target_cc "."
 					}
+				}
+			}
+
+			# Derive legal EIRP ceiling for target_ch (or recommended 160 MHz / max usable channel).
+			max_eirp = 0
+			if (target_ch != "" && target_ch != "auto" && target_ch != "0") {
+				tc = target_ch + 0
+				if (ch_eirp[tc] > 0) max_eirp = ch_eirp[tc]
+			} else if (rec160 > 0 && ch_eirp[rec160] > 0) {
+				max_eirp = ch_eirp[rec160]
+			} else {
+				for (i = 1; i <= nv; i++) {
+					c = all_ch[i] + 0
+					if (chan_usable[c] && ch_eirp[c] > max_eirp) max_eirp = ch_eirp[c]
 				}
 			}
 
@@ -726,8 +819,10 @@ probe_5g_reg_caps() {
 			printf "\"active_global_country\":%s,", json_esc(global_cc)
 			printf "\"active_phy_country\":%s,", json_esc(phy_cc)
 			printf "\"self_managed_reg\":%s,", (self_managed ? "true" : "false")
+			printf "\"reg_mismatch\":%s,", (reg_mismatch ? "true" : "false")
 			printf "\"reg_source\":%s,", json_esc(reg_src)
 			printf "\"dfs_region\":%s,", json_esc(eff_dfs)
+			printf "\"max_eirp_dbm\":%d,", max_eirp
 			printf "\"driver\":%s,", json_esc(drv)
 			printf "\"platform\":%s,", json_esc(plat)
 			printf "\"board_name\":%s,", json_esc(board)
@@ -750,9 +845,9 @@ probe_5g_reg_caps() {
 			printf "\"channels_160\":[%s],", ch160_csv
 			printf "\"dfs_channels\":[%s],", dfs_csv
 			printf "\"blocks_160\":["
-			printf "{\"id\":\"36-64\",\"center_freq_mhz\":5250,\"usable\":%s,\"dfs_required\":%s,\"reason\":%s},", (b1 ? "true" : "false"), (blk_dfs["36-64"] ? "true" : "false"), json_esc(blk_why["36-64"])
-			printf "{\"id\":\"100-128\",\"center_freq_mhz\":5570,\"usable\":%s,\"dfs_required\":%s,\"reason\":%s},", (b2 ? "true" : "false"), (blk_dfs["100-128"] ? "true" : "false"), json_esc(blk_why["100-128"])
-			printf "{\"id\":\"149-177\",\"center_freq_mhz\":5815,\"usable\":%s,\"dfs_required\":%s,\"reason\":%s}", (b3 ? "true" : "false"), (blk_dfs["149-177"] ? "true" : "false"), json_esc(blk_why["149-177"])
+			printf "{\"id\":\"36-64\",\"center_freq_mhz\":5250,\"usable\":%s,\"dfs_required\":%s,\"max_eirp_dbm\":%d,\"reason\":%s},", (b1 ? "true" : "false"), (blk_dfs["36-64"] ? "true" : "false"), blk_eirp["36-64"]+0, json_esc(blk_why["36-64"])
+			printf "{\"id\":\"100-128\",\"center_freq_mhz\":5570,\"usable\":%s,\"dfs_required\":%s,\"max_eirp_dbm\":%d,\"reason\":%s},", (b2 ? "true" : "false"), (blk_dfs["100-128"] ? "true" : "false"), blk_eirp["100-128"]+0, json_esc(blk_why["100-128"])
+			printf "{\"id\":\"149-177\",\"center_freq_mhz\":5815,\"usable\":%s,\"dfs_required\":%s,\"max_eirp_dbm\":%d,\"reason\":%s}", (b3 ? "true" : "false"), (blk_dfs["149-177"] ? "true" : "false"), blk_eirp["149-177"]+0, json_esc(blk_why["149-177"])
 			printf "],"
 			printf "\"reason_code\":%s,", json_esc(reason_code)
 			printf "\"reason_message\":%s", json_esc(reason_msg)
@@ -763,21 +858,28 @@ probe_5g_reg_caps() {
 
 read_sta_5g_link_info() {
 	resolve_5g_radio
-	local wwan_dis link_ssid="" link_bssid="" link_freq="" link_ch="" link_width="" link_c1=""
+	local wwan_dis wwan_dev link_ssid="" link_bssid="" link_freq="" link_ch="" link_width="" link_c1="" is_assoc="false"
 	wwan_dis=$(maxnet_uci -q get wireless.wwan.disabled 2>/dev/null || echo "1")
-	if [ "$wwan_dis" = "0" ] && [ -n "$STA_IF_5G" ]; then
+	wwan_dev=$(maxnet_uci -q get wireless.wwan.device 2>/dev/null || true)
+	if [ "$wwan_dis" = "0" ] && [ -n "$R5G_DEV" ] && [ "$wwan_dev" = "$R5G_DEV" ] && [ -n "$STA_IF_5G" ]; then
 		local st_info st_link
-		st_info=$(maxnet_iw dev "$STA_IF_5G" info 2>/dev/null || true)
-		link_ch=$(printf '%s\n' "$st_info" | awk '/^[ \t]*channel / {print $2; exit}')
-		link_freq=$(printf '%s\n' "$st_info" | awk '/^[ \t]*channel / {gsub(/\(/,"",$3); print int($3+0); exit}')
-		link_width=$(printf '%s\n' "$st_info" | awk -F'width: ' 'NF>1 {split($2,a,","); gsub(/[^0-9]/,"",a[1]); print a[1]; exit}')
-		link_c1=$(printf '%s\n' "$st_info" | awk -F'center1: ' 'NF>1 {print int($2+0); exit}')
-		if [ -z "$link_width" ] || [ "$link_width" = "0" ]; then
-			link_width=$(maxnet_ubus -t 1 call "wpa_supplicant.${STA_IF_5G}" control '{"command":"STATUS"}' 2>/dev/null | jq -r '.result // ""' 2>/dev/null | awk -F= '/^channel_width=/ {gsub(/[^0-9]/,"",$2); print $2; exit}')
-		fi
 		st_link=$(maxnet_iw dev "$STA_IF_5G" link 2>/dev/null || true)
 		link_bssid=$(printf '%s\n' "$st_link" | awk '/^Connected to / {print tolower($3); exit}')
 		link_ssid=$(printf '%s\n' "$st_link" | awk -F'SSID: ' 'NF>1 {print $2; exit}')
+		link_freq=$(printf '%s\n' "$st_link" | awk '/^[ \t]*freq:/ {print int($2+0); exit}')
+		st_info=$(maxnet_iw dev "$STA_IF_5G" info 2>/dev/null || true)
+		link_ch=$(printf '%s\n' "$st_info" | awk '/^[ \t]*channel / {print $2; exit}')
+		if [ -z "$link_freq" ] || [ "$link_freq" = "0" ]; then
+			link_freq=$(printf '%s\n' "$st_info" | awk '/^[ \t]*channel / {gsub(/\(/,"",$3); print int($3+0); exit}')
+		fi
+		link_width=$(printf '%s\n' "$st_info" | awk -F'width: ' 'NF>1 {split($2,a,","); if (a[1] ~ /80\+80|80[Pp]80/) print 160; else if (match(a[1], /[0-9]+/)) print substr(a[1], RSTART, RLENGTH); exit}')
+		link_c1=$(printf '%s\n' "$st_info" | awk -F'center1: ' 'NF>1 {print int($2+0); exit}')
+		if [ -z "$link_width" ] || [ "$link_width" = "0" ]; then
+			link_width=$(maxnet_ubus -t 1 call "wpa_supplicant.${STA_IF_5G}" control '{"command":"STATUS"}' 2>/dev/null | jq -r '.result // ""' 2>/dev/null | awk -F= '/^channel_width=/ {v=$2; if (v ~ /80\+80|80[Pp]80/) print 160; else if (match(v, /[0-9]+/)) print substr(v, RSTART, RLENGTH); exit}')
+		fi
+		if [ -n "$link_bssid" ] && [ "$(sanitize_int "$link_freq" 0)" -gt 0 ]; then
+			is_assoc="true"
+		fi
 	fi
 	link_ch=$(sanitize_int "$link_ch" 0)
 	link_freq=$(sanitize_int "$link_freq" 0)
@@ -786,13 +888,15 @@ read_sta_5g_link_info() {
 	jq -cn \
 		--arg sta_if "${STA_IF_5G:-}" \
 		--arg wwan_disabled "${wwan_dis:-1}" \
+		--arg wwan_dev "${wwan_dev:-}" \
 		--arg ssid "${link_ssid:-}" \
 		--arg bssid "${link_bssid:-}" \
+		--argjson wwan_active "$is_assoc" \
 		--argjson ch "$link_ch" \
 		--argjson freq "$link_freq" \
 		--argjson width "$link_width" \
 		--argjson c1 "$link_c1" \
-		'{sta_if:$sta_if,wwan_active:($wwan_disabled=="0" and $sta_if!=""),ssid:$ssid,bssid:$bssid,channel:$ch,freq_mhz:$freq,width_mhz:$width,center1_mhz:$c1}'
+		'{sta_if:$sta_if,wwan_device:$wwan_dev,wwan_active:$wwan_active,ssid:$ssid,bssid:$bssid,channel:$ch,freq_mhz:$freq,width_mhz:$width,center1_mhz:$c1}'
 }
 
 read_5g_runtime_diag() {
@@ -825,7 +929,7 @@ read_5g_runtime_diag() {
 		iw_info=$(maxnet_iw dev "$IF_5G" info 2>/dev/null || true)
 		ap_ch=$(printf '%s\n' "$iw_info" | awk '/^[ \t]*channel / {print $2; exit}')
 		ap_freq=$(printf '%s\n' "$iw_info" | awk '/^[ \t]*channel / {gsub(/\(/,"",$3); print int($3+0); exit}')
-		ap_w=$(printf '%s\n' "$iw_info" | awk -F'width: ' 'NF>1 {split($2,a,","); gsub(/[^0-9]/,"",a[1]); print a[1]; exit}')
+		ap_w=$(printf '%s\n' "$iw_info" | awk -F'width: ' 'NF>1 {split($2,a,","); if (a[1] ~ /80\+80|80[Pp]80/) print 160; else if (match(a[1], /[0-9]+/)) print substr(a[1], RSTART, RLENGTH); exit}')
 		ap_c1=$(printf '%s\n' "$iw_info" | awk -F'center1: ' 'NF>1 {print int($2+0); exit}')
 		ap_c2=$(printf '%s\n' "$iw_info" | awk -F'center2: ' 'NF>1 {print int($2+0); exit}')
 		local hjson hglob
@@ -875,22 +979,12 @@ read_5g_runtime_diag() {
 	case "$cac_active" in true|false) ;; *) cac_active="false" ;; esac
 
 	# If AP interface is unavailable or AP width is 0 while STA is connected, inspect STA width as reference
-	local sta_active sta_w sta_ch sta_c1 sta_freq
+	local sta_active sta_w sta_ch
 	sta_active=$(printf '%s' "$sta_json" | jq -r '.wwan_active' 2>/dev/null || echo "false")
 	sta_w=$(sanitize_int "$(printf '%s' "$sta_json" | jq -r '.width_mhz // 0' 2>/dev/null)" 0)
 	sta_ch=$(sanitize_int "$(printf '%s' "$sta_json" | jq -r '.channel // 0' 2>/dev/null)" 0)
-	sta_c1=$(sanitize_int "$(printf '%s' "$sta_json" | jq -r '.center1_mhz // 0' 2>/dev/null)" 0)
-	sta_freq=$(sanitize_int "$(printf '%s' "$sta_json" | jq -r '.freq_mhz // 0' 2>/dev/null)" 0)
-	local ap_disabled
-	ap_disabled=$(maxnet_uci -q get "wireless.default_${R5G_DEV}.disabled" 2>/dev/null || echo "0")
-	if [ "${ap_w:-0}" = "0" ] && [ "$sta_active" = "true" ] && [ "${sta_w:-0}" != "0" ]; then
-		ap_w="$sta_w"
-		[ "${ap_ch:-0}" = "0" ] && ap_ch="$sta_ch"
-		[ "${ap_freq:-0}" = "0" ] && ap_freq="$sta_freq"
-		[ "${ap_c1:-0}" = "0" ] && ap_c1="$sta_c1"
-	elif [ "${ap_c1:-0}" = "0" ] && [ "$sta_active" = "true" ] && [ "${sta_c1:-0}" != "0" ]; then
-		ap_c1="$sta_c1"
-	fi
+	local ap_disabled="0"
+	[ -n "$R5G_DEV" ] && ap_disabled=$(maxnet_uci -q get "wireless.default_${R5G_DEV}.disabled" 2>/dev/null || echo "0")
 
 	local fb_json='{}'
 	[ -r "$MAXNET_FALLBACK_STATE_FILE" ] && fb_json=$(cat "$MAXNET_FALLBACK_STATE_FILE" 2>/dev/null || echo '{}')
@@ -915,14 +1009,17 @@ read_5g_runtime_diag() {
 	fi
 
 	# Detect if driver marked channels radar-unavailable (NOP)
-	radar_nop=$(maxnet_iw phy "$PHY_5G" info 2>/dev/null | awk '/\* 5[0-9]+.*unavailable/ { gsub(/^.*\[|\].*$/, "", $0); c=(c==""?$0:c","$0) } END { print c }' 2>/dev/null || true)
+	if [ -n "$PHY_5G" ]; then
+		radar_nop=$(maxnet_iw phy "$PHY_5G" info 2>/dev/null | awk '/\* 5[0-9]+.*unavailable/ { gsub(/^.*\[|\].*$/, "", $0); c=(c==""?$0:c","$0) } END { print c }' 2>/dev/null || true)
+	fi
 	if [ -n "$radar_nop" ] && [ "$ap_status" = "ENABLED" ] && [ "$ch" != "auto" ] && [ "${ap_ch:-0}" -gt 0 ] && [ "$ch" != "$ap_ch" ] && { [ "$mode" != "repeater" ] && [ "$mode" != "wisp" ]; }; then
 		dfs_status="Radar detected (shifted to Ch $ap_ch)"
 	fi
 
-	local cfg_w_mhz actual_ht status_code="OK" status_msg=""
+	local cfg_w_mhz req_w_mhz actual_ht status_code="OK" status_msg=""
 	cfg_w_mhz=$(htmode_to_width_mhz "$ht")
-	[ "$he160_en" = "1" ] && [ "$cfg_w_mhz" -lt 160 ] && [ -n "$fb_req_ht" ] && cfg_w_mhz=160
+	req_w_mhz="$cfg_w_mhz"
+	[ "$he160_en" = "1" ] && [ "$req_w_mhz" -lt 160 ] && req_w_mhz=160
 
 	if [ "${ap_w:-0}" = "160" ]; then
 		actual_ht=$([ "$ht" = "VHT160" ] && echo "VHT160" || echo "HE160")
@@ -937,6 +1034,11 @@ read_5g_runtime_diag() {
 		actual_ht="Unavailable"
 	fi
 
+	local caps_supp caps_msg caps_code
+	caps_supp=$(printf '%s' "$caps_json" | jq -r '.supports_160' 2>/dev/null || echo "false")
+	caps_msg=$(printf '%s' "$caps_json" | jq -r '.reason_message // ""' 2>/dev/null || true)
+	caps_code=$(printf '%s' "$caps_json" | jq -r '.reason_code // "REG_NO_160_SUPPORT"' 2>/dev/null || echo "REG_NO_160_SUPPORT")
+
 	if [ "$ap_disabled" = "1" ]; then
 		status_code="RADIO_DISABLED"
 		status_msg="5 GHz Wi-Fi AP interface is disabled."
@@ -944,9 +1046,29 @@ read_5g_runtime_diag() {
 		status_code="DFS_CAC_ACTIVE"
 		status_msg="DFS Channel Availability Check (CAC) in progress (${cac_left}s of ${cac_secs}s left). Operating bandwidth will update once CAC completes."
 	elif [ "$sta_active" = "true" ] && [ "${sta_w:-0}" -ge 160 ] && [ "${ap_w:-0}" -gt 0 ] && [ "${ap_w:-0}" -lt 160 ]; then
-		if [ "$fb_code" = "APSTA_DFS_CAC_GUARD" ] || [ "$he160_en" = "1" ]; then
+		if [ "$fb_code" = "APSTA_DFS_CAC_GUARD" ]; then
 			status_code="APSTA_BACKHAUL_160"
-			status_msg="5 GHz backhaul STA linked at 160 MHz; local Repeater AP operates at ${ap_w} MHz to prevent shared-radio DFS CAC disconnects."
+			case "$sta_ch:$ap_ch" in
+				10[0-9]:*|11[0-9]:*|12[0-8]:*|*:10[0-9]|*:11[0-9]|*:12[0-8])
+					status_msg="5 GHz backhaul STA linked at 160 MHz; local Repeater AP operates at ${ap_w} MHz. Note: DFS still applies on primary Ch 100-128 in single-radio AP+STA; only Ch 36-48/149-161 avoid AP DFS CAC."
+					;;
+				*)
+					status_msg="5 GHz backhaul STA linked at 160 MHz; local Repeater AP operates at ${ap_w} MHz to avoid 160 MHz DFS CAC disconnects (only primary Ch 36-48/149-161 avoid AP DFS CAC in single-radio AP+STA)."
+					;;
+			esac
+		elif [ "$he160_en" = "1" ] && [ "$caps_supp" != "true" ]; then
+			status_code="$caps_code"
+			status_msg="$caps_msg"
+		elif [ "$he160_en" = "1" ]; then
+			status_code="APSTA_BACKHAUL_160"
+			case "$sta_ch:$ap_ch" in
+				10[0-9]:*|11[0-9]:*|12[0-8]:*|*:10[0-9]|*:11[0-9]|*:12[0-8])
+					status_msg="5 GHz backhaul STA linked at 160 MHz; local Repeater AP operates at ${ap_w} MHz. Note: DFS still applies on primary Ch 100-128 in single-radio AP+STA; only Ch 36-48/149-161 avoid AP DFS CAC."
+					;;
+				*)
+					status_msg="5 GHz backhaul STA linked at 160 MHz; local Repeater AP operates at ${ap_w} MHz to avoid 160 MHz DFS CAC disconnects (only primary Ch 36-48/149-161 avoid AP DFS CAC in single-radio AP+STA)."
+					;;
+			esac
 		else
 			status_code="HE160_OFF"
 			status_msg="5 GHz backhaul STA linked at 160 MHz; local Repeater AP operates at ${ap_w} MHz (${base_ht})."
@@ -961,11 +1083,8 @@ read_5g_runtime_diag() {
 		status_code="OPERATING_NARROWER"
 		status_msg="Configured for 160 MHz, currently operating at ${ap_w} MHz."
 	elif [ "$he160_en" = "0" ]; then
-		local caps_supp caps_msg
-		caps_supp=$(printf '%s' "$caps_json" | jq -r '.supports_160' 2>/dev/null || echo "false")
-		caps_msg=$(printf '%s' "$caps_json" | jq -r '.reason_message // ""' 2>/dev/null || true)
 		if [ "$caps_supp" != "true" ]; then
-			status_code=$(printf '%s' "$caps_json" | jq -r '.reason_code // "REG_NO_160_SUPPORT"' 2>/dev/null || echo "REG_NO_160_SUPPORT")
+			status_code="$caps_code"
 			status_msg="$caps_msg"
 		elif [ "$ch" != "auto" ] && [ "$(printf '%s' "$caps_json" | jq -r '.channel_160_ok' 2>/dev/null)" != "true" ]; then
 			status_code=$(printf '%s' "$caps_json" | jq -r '.reason_code // "CHANNEL_NOT_160_CAPABLE"' 2>/dev/null || echo "CHANNEL_NOT_160_CAPABLE")
@@ -988,6 +1107,7 @@ read_5g_runtime_diag() {
 		--arg cfg_ht "$ht" \
 		--arg base_ht "$base_ht" \
 		--argjson cfg_w "$cfg_w_mhz" \
+		--argjson req_w "$req_w_mhz" \
 		--arg actual_ht "$actual_ht" \
 		--argjson actual_w "${ap_w:-0}" \
 		--arg cfg_ch "$ch" \
@@ -1012,6 +1132,7 @@ read_5g_runtime_diag() {
 			configured_htmode: $cfg_ht,
 			base_htmode: $base_ht,
 			configured_width_mhz: $cfg_w,
+			requested_width_mhz: $req_w,
 			actual_htmode: $actual_ht,
 			actual_width_mhz: $actual_w,
 			configured_channel: $cfg_ch,
@@ -1021,6 +1142,8 @@ read_5g_runtime_diag() {
 			center_freq2_mhz: $c2,
 			country: $caps.country,
 			reg_country: (if $caps.self_managed_reg and $caps.active_phy_country != "" then $caps.active_phy_country else $caps.active_global_country end),
+			reg_mismatch: ($caps.reg_mismatch // false),
+			max_eirp_dbm: ($caps.max_eirp_dbm // 0),
 			dfs_region: $caps.dfs_region,
 			driver: $caps.driver,
 			platform: $caps.platform,
@@ -1038,11 +1161,22 @@ read_5g_runtime_diag() {
 			he160_supported: $caps.supports_160,
 			channel_160_ok: $caps.channel_160_ok,
 			apsta_shared: $sta.wwan_active,
+			sta_width_mhz: $sta.width_mhz,
+			sta_channel: $sta.channel,
+			sta_freq_mhz: $sta.freq_mhz,
+			sta_center1_mhz: $sta.center1_mhz,
 			upstream_ssid: $sta.ssid,
 			upstream_width_mhz: $sta.width_mhz,
 			upstream_channel: $sta.channel,
+			upstream_freq_mhz: $sta.freq_mhz,
+			upstream_center1_mhz: $sta.center1_mhz,
 			status_code: $status_code,
-			fallback_reason: (if $fb_msg != "" then $fb_msg else $status_msg end),
+			fallback_reason: (
+				if ($status_code == "OK" or $status_code == "HE160_OFF") then ""
+				elif $status_code == "APSTA_BACKHAUL_160" then $status_msg
+				elif $fb_msg != "" then $fb_msg
+				else $status_msg end
+			),
 			status_message: $status_msg
 		}' 2>/dev/null
 }
@@ -1062,7 +1196,8 @@ clear_5g_fallback_state() {
 
 save_5g_fallback_state() {
 	local code="$1" msg="$2" req_ht="$3" fb_ht="$4" cc="$5" ch="$6"
-	jq -cn \
+	local tmp="${MAXNET_FALLBACK_STATE_FILE}.tmp.$$"
+	if jq -cn \
 		--arg reason_code "$code" \
 		--arg reason_message "$msg" \
 		--arg requested_htmode "$req_ht" \
@@ -1070,13 +1205,59 @@ save_5g_fallback_state() {
 		--arg country "$cc" \
 		--arg channel "$ch" \
 		--argjson ts "$(date +%s 2>/dev/null || echo 0)" \
-		'{reason_code:$reason_code,reason_message:$reason_message,requested_htmode:$requested_htmode,fallback_htmode:$fallback_htmode,country:$country,channel:$channel,timestamp:$ts}' > "${MAXNET_FALLBACK_STATE_FILE}.tmp" 2>/dev/null && \
-		mv -f "${MAXNET_FALLBACK_STATE_FILE}.tmp" "$MAXNET_FALLBACK_STATE_FILE" 2>/dev/null || true
+		'{reason_code:$reason_code,reason_message:$reason_message,requested_htmode:$requested_htmode,fallback_htmode:$fallback_htmode,country:$country,channel:$channel,timestamp:$ts}' > "$tmp" 2>/dev/null; then
+		mv -f "$tmp" "$MAXNET_FALLBACK_STATE_FILE" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+	else
+		rm -f "$tmp" 2>/dev/null || true
+	fi
 }
 
-verify_and_fallback_once() {
+acquire_wifi_verify_lock() {
+	local wait_max="${1:-0}" waited=0 old_pid="" now_s=0 mt_s=0
+	while ! mkdir "$MAXNET_VERIFY_LOCK_DIR" 2>/dev/null; do
+		old_pid=$(cat "$MAXNET_VERIFY_LOCK_DIR/pid" 2>/dev/null | tr -dc '0-9')
+		if [ -n "$old_pid" ] && ! kill -0 "$old_pid" 2>/dev/null; then
+			rm -rf "$MAXNET_VERIFY_LOCK_DIR" 2>/dev/null || true
+			continue
+		fi
+		if [ -z "$old_pid" ]; then
+			now_s=$(date +%s 2>/dev/null || echo 0)
+			mt_s=$(stat -c '%Y' "$MAXNET_VERIFY_LOCK_DIR" 2>/dev/null || date -r "$MAXNET_VERIFY_LOCK_DIR" +%s 2>/dev/null || echo 0)
+			case "$mt_s" in ''|*[!0-9]*) mt_s=0 ;; esac
+			if [ "$now_s" -gt 0 ] && [ "$mt_s" -gt 0 ] && [ $((now_s - mt_s)) -ge 60 ]; then
+				rm -rf "$MAXNET_VERIFY_LOCK_DIR" 2>/dev/null || true
+				continue
+			fi
+		fi
+		[ "$waited" -ge "$wait_max" ] && return 1
+		sleep 1
+		waited=$((waited + 1))
+	done
+	printf '%s\n' "$$" > "$MAXNET_VERIFY_LOCK_DIR/pid" 2>/dev/null || true
+	return 0
+}
+
+release_wifi_verify_lock() {
+	local owner=""
+	owner=$(cat "$MAXNET_VERIFY_LOCK_DIR/pid" 2>/dev/null | tr -dc '0-9')
+	if [ -z "$owner" ] || [ "$owner" = "$$" ]; then
+		rm -rf "$MAXNET_VERIFY_LOCK_DIR" 2>/dev/null || true
+	fi
+}
+
+with_wifi_verify_lock() {
+	local wait_max="${1:-0}" _rc=0
+	shift
+	acquire_wifi_verify_lock "$wait_max" || return 0
+	"$@" || _rc=$?
+	release_wifi_verify_lock
+	return "$_rc"
+}
+
+_verify_and_fallback_locked() {
 	get_wifi_driver_profile
-	local wwan_dev wwan_dis cur_ssid is_apsta="false"
+	[ -n "$R5G_DEV" ] || return 0
+	local ap_disabled cur_ht cur_base cur_cc cur_ch cur_he160 wwan_dev wwan_dis cur_ssid is_apsta="false"
 	ap_disabled=$(maxnet_uci -q get "wireless.default_${R5G_DEV}.disabled" 2>/dev/null || echo "0")
 	cur_ht=$(maxnet_uci -q get "wireless.${R5G_DEV}.htmode" 2>/dev/null || echo "HE80")
 	cur_base=$(maxnet_uci -q get "wireless.${R5G_DEV}.base_htmode" 2>/dev/null || true)
@@ -1094,8 +1275,8 @@ verify_and_fallback_once() {
 		*) write_5g_diag_snapshot; return 0 ;;
 	esac
 
-	local wait_s=0 max_wait="${MAXNET_VERIFY_MAX_WAIT:-22}" diag_json cac_act cac_left st_ap act_w sta_act sta_w bg_rad
-	[ -z "${MAXNET_VERIFY_MAX_WAIT:-}" ] && [ "$is_apsta" = "true" ] && max_wait=14
+	local wait_s=0 max_wait="${MAXNET_VERIFY_MAX_WAIT:-22}" diag_json cac_act cac_left st_ap act_w sta_act sta_w
+	[ -z "${MAXNET_VERIFY_MAX_WAIT:-}" ] && [ "$is_apsta" = "true" ] && max_wait=25
 	while [ "$wait_s" -lt "$max_wait" ]; do
 		write_5g_diag_snapshot
 		diag_json=$(cat "$MAXNET_DIAG_FILE" 2>/dev/null || echo '{}')
@@ -1105,13 +1286,12 @@ verify_and_fallback_once() {
 		act_w=$(printf '%s' "$diag_json" | jq -r '.actual_width_mhz // 0' 2>/dev/null || echo "0")
 		sta_act=$(printf '%s' "$diag_json" | jq -r '.apsta_shared // false' 2>/dev/null || echo "false")
 		sta_w=$(printf '%s' "$diag_json" | jq -r '.upstream_width_mhz // 0' 2>/dev/null || echo "0")
-		bg_rad=$(printf '%s' "$diag_json" | jq -r '.bg_radar_supported // false' 2>/dev/null || echo "false")
 		[ "$is_apsta" = "true" ] && sta_act="true"
 
-		# On shared single-radio AP+STA without RADAR_BACKGROUND, 160 MHz AP DFS CAC halts STA TX and
+		# On shared single-radio AP+STA, 160 MHz AP DFS CAC halts STA TX and
 		# causes an infinite DISASSOC_LOW_ACK loop. Break fast instead of extending wait to 60s-660s.
 		if [ "$cac_act" = "true" ]; then
-			if [ "$sta_act" = "true" ] && [ "$bg_rad" != "true" ]; then
+			if [ "$sta_act" = "true" ]; then
 				[ "$wait_s" -ge 6 ] && break
 				sleep 2
 				wait_s=$((wait_s + 2))
@@ -1120,8 +1300,8 @@ verify_and_fallback_once() {
 			local needed=$((wait_s + cac_left + 20))
 			[ "$needed" -gt "$max_wait" ] && max_wait="$needed"
 			[ "$max_wait" -gt 660 ] && max_wait=660
-			sleep 3
-			wait_s=$((wait_s + 3))
+			sleep 10
+			wait_s=$((wait_s + 10))
 			continue
 		fi
 
@@ -1148,14 +1328,13 @@ verify_and_fallback_once() {
 	cac_act=$(printf '%s' "$diag_json" | jq -r '.dfs_cac_active // false' 2>/dev/null || echo "false")
 	sta_act=$(printf '%s' "$diag_json" | jq -r '.apsta_shared // false' 2>/dev/null || echo "false")
 	sta_w=$(printf '%s' "$diag_json" | jq -r '.upstream_width_mhz // 0' 2>/dev/null || echo "0")
-	bg_rad=$(printf '%s' "$diag_json" | jq -r '.bg_radar_supported // false' 2>/dev/null || echo "false")
 	[ "$is_apsta" = "true" ] && sta_act="true"
 
-	[ "$cac_act" = "true" ] && { [ "$sta_act" != "true" ] || [ "$bg_rad" = "true" ]; } && return 0
+	[ "$cac_act" = "true" ] && [ "$sta_act" != "true" ] && return 0
 	[ "$st_ap" = "ENABLED" ] && [ "${act_w:-0}" -eq 160 ] && { clear_5g_fallback_state; write_5g_diag_snapshot; return 0; }
 
 	local cfg_hash last_hash=""
-	cfg_hash="${cur_cc}|${cur_ch}|${cur_ht}|${cur_he160}|${wwan_dis}|${cur_ssid}|${sta_w:-0}|${act_w:-0}"
+	cfg_hash="${cur_cc}|${cur_ch}|${cur_ht}|${cur_he160}|${wwan_dis}|${cur_ssid}"
 	[ -r "$MAXNET_FALLBACK_LOCK_FILE" ] && last_hash=$(cat "$MAXNET_FALLBACK_LOCK_FILE" 2>/dev/null || true)
 	if [ "$cfg_hash" = "$last_hash" ]; then
 		logger -t maxnet_wifi "HE160 post-apply verify skipped repeat reload for $cfg_hash (status=$st_ap width=$act_w)" 2>/dev/null || true
@@ -1166,10 +1345,12 @@ verify_and_fallback_once() {
 	local safe_ht fb_code fb_msg new_he160="0" pfx="HE"
 	case "$cur_ht" in VHT*) pfx="VHT" ;; esac
 	safe_ht=$(sanitize_base_htmode "${cur_base:-$cur_ht}" "HE80")
-	[ "$pfx" = "VHT" ] && [ "$safe_ht" = "HE80" ] && safe_ht="VHT80"
+	case "$pfx:$safe_ht" in
+		VHT:HE*) safe_ht="VHT${safe_ht#HE}" ;;
+	esac
 
 	local apsta_dfs_trig=0
-	if [ "$sta_act" = "true" ] && [ "$bg_rad" != "true" ]; then
+	if [ "$sta_act" = "true" ]; then
 		if [ "$cac_act" = "true" ]; then
 			apsta_dfs_trig=1
 		elif [ "$st_ap" != "ENABLED" ] && apsta_160_dfs_unsafe "$(probe_5g_reg_caps "$cur_cc" "$cur_ch")" "$cur_ch"; then
@@ -1179,12 +1360,13 @@ verify_and_fallback_once() {
 
 	if [ "$apsta_dfs_trig" -eq 1 ]; then
 		fb_code="APSTA_DFS_CAC_GUARD"
-		fb_msg="5 GHz backhaul STA connects at 160 MHz; local Repeater AP switched to ${safe_ht} to prevent DFS CAC disconnects."
+		fb_msg="5 GHz backhaul STA connects at 160 MHz; local Repeater AP switched to ${safe_ht} to prevent DFS CAC disconnects. Note: DFS still applies on primary Ch 100-128 in single-radio AP+STA; only Ch 36-48/149-161 avoid AP DFS CAC."
 		new_he160="$cur_he160"
 	elif [ "$sta_act" = "true" ] && [ "${sta_w:-0}" -gt 0 ] && [ "${sta_w:-0}" -lt 160 ]; then
 		fb_code="UPSTREAM_CAPPED_${sta_w}"
 		fb_msg="Upstream 5 GHz network operates at ${sta_w} MHz; shared AP+STA radio matched to ${pfx}${sta_w}."
-		new_he160="1"
+		new_he160="$cur_he160"
+		[ "$sta_w" -eq 80 ] && safe_ht="${pfx}80"
 		[ "$sta_w" -eq 40 ] && safe_ht="${pfx}40"
 		[ "$sta_w" -eq 20 ] && safe_ht="${pfx}20"
 	else
@@ -1207,12 +1389,18 @@ verify_and_fallback_once() {
 
 	maxnet_uci set "wireless.${R5G_DEV}.htmode=${safe_ht}" 2>/dev/null || true
 	maxnet_uci set "wireless.${R5G_DEV}.he160_enabled=${new_he160}" 2>/dev/null || true
-	# When falling back from a DFS 160 MHz channel (52..144) on failure/rejection, move to non-DFS Ch 36 (30 dBm)
+	# When falling back from a DFS 160 MHz channel (52..144) on failure/rejection, move to non-DFS Ch 36 with legal EIRP
 	if [ "$apsta_dfs_trig" -eq 0 ] && [ "$sta_act" != "true" ]; then
 		case "$cur_ch" in
 			52|56|60|64|100|104|108|112|116|120|124|128|132|136|140|144)
 				maxnet_uci set "wireless.${R5G_DEV}.channel=36" 2>/dev/null || true
-				maxnet_uci set "wireless.${R5G_DEV}.txpower=30" 2>/dev/null || true
+				local legal_eirp
+				legal_eirp=$(get_reg_eirp_for_channel "$cur_cc" 36)
+				if [ "${legal_eirp:-0}" -gt 0 ] 2>/dev/null; then
+					maxnet_uci set "wireless.${R5G_DEV}.txpower=${legal_eirp}" 2>/dev/null || true
+				else
+					maxnet_uci -q delete "wireless.${R5G_DEV}.txpower" 2>/dev/null || true
+				fi
 				;;
 		esac
 	fi
@@ -1222,45 +1410,82 @@ verify_and_fallback_once() {
 	write_5g_diag_snapshot
 }
 
-# Detect live DFS radar hits / CAC aborts on HE160 and automatically fall back to non-DFS HE80 Ch 36 (30 dBm)
-check_and_fallback_dfs_radar() {
+verify_and_fallback_once() {
+	with_wifi_verify_lock 0 _verify_and_fallback_locked
+}
+
+# Detect live DFS radar hits / CAC aborts on HE160/VHT160 and automatically fall back to non-DFS Ch 36
+_check_and_fallback_dfs_radar_locked() {
 	get_wifi_driver_profile
-	local cur_ht cur_base cur_cc cur_ch cur_he160 ap_disabled wm_file="/tmp/.maxnet_dfs_radar_wm"
+	[ -n "$R5G_DEV" ] || return 0
+	[ -n "${IF_5G:-}" ] || return 0
+	local cur_ht cur_base cur_cc cur_ch ap_disabled wwan_dis wwan_dev wm_file="/tmp/.maxnet_dfs_radar_wm"
+	wwan_dis=$(maxnet_uci -q get wireless.wwan.disabled 2>/dev/null || echo "1")
+	wwan_dev=$(maxnet_uci -q get wireless.wwan.device 2>/dev/null || true)
+	[ "$wwan_dis" = "0" ] && [ "$wwan_dev" = "$R5G_DEV" ] && return 0
 	ap_disabled=$(maxnet_uci -q get "wireless.default_${R5G_DEV}.disabled" 2>/dev/null || echo "0")
 	[ "$ap_disabled" = "1" ] && return 0
 	cur_ht=$(maxnet_uci -q get "wireless.${R5G_DEV}.htmode" 2>/dev/null || echo "HE80")
-	cur_he160=$(maxnet_uci -q get "wireless.${R5G_DEV}.he160_enabled" 2>/dev/null || echo "0")
 	case "$cur_ht" in
 		HE160|VHT160) ;;
-		*) [ "$cur_he160" = "1" ] || return 0 ;;
+		*) return 0 ;;
 	esac
 	cur_ch=$(maxnet_uci -q get "wireless.${R5G_DEV}.channel" 2>/dev/null || echo "auto")
 	cur_cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null || echo "IN")
 	cur_base=$(sanitize_base_htmode "$(maxnet_uci -q get "wireless.${R5G_DEV}.base_htmode" 2>/dev/null)" "HE80")
-	case "$cur_ht" in VHT*) [ "$cur_base" = "HE80" ] && cur_base="VHT80" ;; esac
+	case "$cur_ht:$cur_base" in
+		VHT*:HE*) cur_base="VHT${cur_base#HE}" ;;
+	esac
 
-	local radar_line="" last_wm="" hjson ap_status="UNKNOWN" cac_act="false" radar_nop=""
-	[ -r "$wm_file" ] && IFS= read -r last_wm < "$wm_file" 2>/dev/null || true
-	if command -v logread >/dev/null 2>&1; then
-		radar_line=$(logread 2>/dev/null | grep -E "hostapd.*${IF_5G:-phy1-ap0}:.*(DFS-RADAR-DETECTED|DFS-NOP-STARTED|DFS-CAC-ABORT|radar_detected=1)" | tail -n 1 || true)
+	local radar_line="" last_wm_meta="" last_wm_line="" hjson hglob g_st ap_status="UNKNOWN" cac_act="false"
+	if [ -r "$wm_file" ]; then
+		{
+			IFS= read -r last_wm_meta || true
+			IFS= read -r last_wm_line || true
+		} < "$wm_file" 2>/dev/null || true
+		[ -z "$last_wm_line" ] && last_wm_line="$last_wm_meta"
 	fi
-	if [ -n "$IF_5G" ]; then
-		hjson=$(maxnet_ubus -t 2 call "hostapd.${IF_5G}" get_status 2>/dev/null || true)
+	if command -v logread >/dev/null 2>&1; then
+		radar_line=$(logread 2>/dev/null | grep -E "hostapd.*${IF_5G}:.*(DFS-RADAR-DETECTED|DFS-NOP-STARTED|DFS-CAC-ABORT|radar_detected=1)" | tail -n 1 || true)
+	fi
+	hjson=$(maxnet_ubus -t 2 call "hostapd.${IF_5G}" get_status 2>/dev/null || true)
+	if [ -n "$hjson" ]; then
 		ap_status=$(printf '%s' "$hjson" | jq -r '.status // "UNKNOWN"' 2>/dev/null || echo "UNKNOWN")
 		cac_act=$(printf '%s' "$hjson" | jq -r '.dfs.cac_active // false' 2>/dev/null || echo "false")
-		radar_nop=$(printf '%s' "$hjson" | jq -r '(.dfs.cac_nop // "") | tostring' 2>/dev/null || true)
+	fi
+	if [ "$ap_status" = "UNKNOWN" ] || [ "$cac_act" != "true" ]; then
+		hglob=$(maxnet_ubus -t 2 call hostapd status 2>/dev/null || true)
+		if [ -n "$hglob" ]; then
+			g_st=$(printf '%s' "$hglob" | jq -r --arg ifn "$IF_5G" '.interfaces[$ifn].state // ""' 2>/dev/null || true)
+			[ "$ap_status" = "UNKNOWN" ] && [ -n "$g_st" ] && ap_status="$g_st"
+			if [ "$g_st" = "DFS" ] || [ "$(printf '%s' "$hglob" | jq -r --arg ifn "$IF_5G" '.interfaces[$ifn].cac != null' 2>/dev/null || echo "false")" = "true" ]; then
+				cac_act="true"
+			fi
+		fi
 	fi
 
-	local triggered=0 fb_msg=""
-	if [ -n "$radar_line" ] && [ "$radar_line" != "$last_wm" ]; then
-		printf '%s\n' "$radar_line" > "$wm_file" 2>/dev/null || true
+	local triggered=0 fb_msg="" legal_eirp="0" now_ts
+	now_ts=$(date +%s 2>/dev/null || echo 0)
+	if [ -n "$radar_line" ] && [ "$radar_line" != "$last_wm_line" ]; then
+		printf '%s|%s|%s\n%s\n' "$now_ts" "$cur_ht" "$cur_ch" "$radar_line" > "${wm_file}.tmp.$$" 2>/dev/null && \
+			mv -f "${wm_file}.tmp.$$" "$wm_file" 2>/dev/null || rm -f "${wm_file}.tmp.$$" 2>/dev/null || true
 		triggered=1
-		fb_msg="Radar detected on Channel ${cur_ch} (${cur_cc}) at ${cur_ht}; automatically switched to ${cur_base} on non-DFS Channel 36 (30 dBm)."
+		legal_eirp=$(get_reg_eirp_for_channel "$cur_cc" 36)
+		if [ "${legal_eirp:-0}" -gt 0 ] 2>/dev/null; then
+			fb_msg="Radar detected on Channel ${cur_ch} (${cur_cc}) at ${cur_ht}; automatically switched to ${cur_base} on non-DFS Channel 36 (${legal_eirp} dBm)."
+		else
+			fb_msg="Radar detected on Channel ${cur_ch} (${cur_cc}) at ${cur_ht}; automatically switched to ${cur_base} on non-DFS Channel 36."
+		fi
 	elif [ "$cac_act" != "true" ] && [ "$ap_status" = "DISABLED" ]; then
 		case "$cur_ch" in
 			52|56|60|64|100|104|108|112|116|120|124|128|132|136|140|144)
 				triggered=1
-				fb_msg="DFS Channel ${cur_ch} (${cur_cc}) at ${cur_ht} is unavailable (${ap_status}); automatically switched to ${cur_base} on non-DFS Channel 36 (30 dBm)."
+				legal_eirp=$(get_reg_eirp_for_channel "$cur_cc" 36)
+				if [ "${legal_eirp:-0}" -gt 0 ] 2>/dev/null; then
+					fb_msg="DFS Channel ${cur_ch} (${cur_cc}) at ${cur_ht} is unavailable (${ap_status}); automatically switched to ${cur_base} on non-DFS Channel 36 (${legal_eirp} dBm)."
+				else
+					fb_msg="DFS Channel ${cur_ch} (${cur_cc}) at ${cur_ht} is unavailable (${ap_status}); automatically switched to ${cur_base} on non-DFS Channel 36."
+				fi
 				;;
 		esac
 	fi
@@ -1270,7 +1495,11 @@ check_and_fallback_dfs_radar() {
 	logger -t maxnet_wifi "$fb_msg" 2>/dev/null || true
 	maxnet_uci set "wireless.${R5G_DEV}.htmode=${cur_base}" 2>/dev/null || true
 	maxnet_uci set "wireless.${R5G_DEV}.channel=36" 2>/dev/null || true
-	maxnet_uci set "wireless.${R5G_DEV}.txpower=30" 2>/dev/null || true
+	if [ "${legal_eirp:-0}" -gt 0 ] 2>/dev/null; then
+		maxnet_uci set "wireless.${R5G_DEV}.txpower=${legal_eirp}" 2>/dev/null || true
+	else
+		maxnet_uci -q delete "wireless.${R5G_DEV}.txpower" 2>/dev/null || true
+	fi
 	maxnet_uci set "wireless.${R5G_DEV}.he160_enabled=0" 2>/dev/null || true
 	maxnet_uci commit wireless 2>/dev/null || true
 	maxnet_wifi_reload >/dev/null 2>&1 || true
@@ -1279,24 +1508,36 @@ check_and_fallback_dfs_radar() {
 	return 0
 }
 
+check_and_fallback_dfs_radar() {
+	[ -f /tmp/maxnet_wifi_connect_pending ] && return 0
+	with_wifi_verify_lock 0 _check_and_fallback_dfs_radar_locked
+}
+
 schedule_5g_post_apply_verify() {
 	if [ -r "$MAXNET_VERIFY_PID_FILE" ]; then
 		local old_pid
-		old_pid=$(cat "$MAXNET_VERIFY_PID_FILE" 2>/dev/null || true)
-		[ -n "$old_pid" ] && kill "$old_pid" 2>/dev/null || true
+		old_pid=$(cat "$MAXNET_VERIFY_PID_FILE" 2>/dev/null | tr -dc '0-9')
+		if [ -n "$old_pid" ] && [ "$old_pid" != "$$" ] && kill -0 "$old_pid" 2>/dev/null; then
+			command -v pkill >/dev/null 2>&1 && pkill -TERM -P "$old_pid" 2>/dev/null || true
+			kill "$old_pid" 2>/dev/null || true
+		fi
 	fi
+	local tok="$$_$(date +%s 2>/dev/null || echo 0)"
+	printf '%s\n' "$tok" > "${MAXNET_VERIFY_PID_FILE}.tok" 2>/dev/null || true
 	(
 		for _fd in 3 4 5 6 7 8 9; do eval "exec ${_fd}>&-" 2>/dev/null || true; done
 		sleep 4
+		[ "$(cat "${MAXNET_VERIFY_PID_FILE}.tok" 2>/dev/null || true)" = "$tok" ] || exit 0
 		verify_and_fallback_once
-		rm -f "$MAXNET_VERIFY_PID_FILE" 2>/dev/null || true
+		[ "$(cat "${MAXNET_VERIFY_PID_FILE}.tok" 2>/dev/null || true)" = "$tok" ] && rm -f "$MAXNET_VERIFY_PID_FILE" "${MAXNET_VERIFY_PID_FILE}.tok" 2>/dev/null || true
 	) </dev/null >/dev/null 2>&1 &
 	echo "$!" > "$MAXNET_VERIFY_PID_FILE" 2>/dev/null || true
 }
 
 # Reconcile shared 5 GHz AP+STA radio channel & bandwidth after wwan up/roam/reconnect
-reconcile_apsta_radio_width() {
+_reconcile_apsta_radio_width_locked() {
 	get_wifi_driver_profile
+	[ -n "$R5G_DEV" ] || return 0
 	local wwan_dev wwan_dis cur_cc cur_ch cur_ht cur_base cur_he160
 	wwan_dev=$(maxnet_uci -q get wireless.wwan.device 2>/dev/null || true)
 	wwan_dis=$(maxnet_uci -q get wireless.wwan.disabled 2>/dev/null || echo "1")
@@ -1321,10 +1562,14 @@ reconcile_apsta_radio_width() {
 	[ "$sta_ch" -gt 0 ] || return 0
 
 	# If iw dev reports <=20 temporarily right after assoc, inspect scan dump IE for real upstream BSS width
-	if [ "$sta_w" -eq 0 ] && [ -n "$sta_bssid" ]; then
+	if [ "$sta_w" -le 20 ] && [ -n "$sta_bssid" ]; then
 		local scan_ht
 		scan_ht=$(maxnet_iw dev "$STA_IF_5G" scan dump 2>/dev/null | awk -v b="$sta_bssid" '
-			/^BSS / { matched=(tolower($2) ~ ("^" b)); c1=0; c2=0 }
+			/^BSS / {
+				if (matched && w > best_w) best_w = w
+				matched=(substr(tolower($2), 1, length(b)) == b)
+				c1=0; c2=0; w=0
+			}
 			matched && /VHT operation:/ { c1=0; c2=0 }
 			matched && /\* center freq segment 1:/ { c1=int($NF) }
 			matched && /\* center freq segment 2:/ {
@@ -1333,13 +1578,22 @@ reconcile_apsta_radio_width() {
 			}
 			matched && /channel width: 2/ { w=160 }
 			matched && /channel width: 1/ && w==0 { w=80 }
-			END { print (w+0) }
+			END {
+				if (matched && w > best_w) best_w = w
+				print (best_w+0)
+			}
 		' 2>/dev/null || echo 0)
-		sta_w=$(sanitize_int "$scan_ht" 0)
+		scan_ht=$(sanitize_int "$scan_ht" 0)
+		[ "$scan_ht" -gt "$sta_w" ] && sta_w="$scan_ht"
 	fi
 
-	local caps_json target_ht="$cur_ht" pfx="HE"
+	local caps_json target_ht="$cur_ht" pfx="HE" base_aligned base_w
 	case "$cur_ht" in VHT*) pfx="VHT" ;; esac
+	base_aligned="$cur_base"
+	case "$pfx:$base_aligned" in
+		VHT:HE*) base_aligned="VHT${base_aligned#HE}" ;;
+	esac
+	base_w=$(htmode_to_width_mhz "$base_aligned")
 	caps_json=$(probe_5g_reg_caps "$cur_cc" "$sta_ch")
 
 	if [ "$sta_w" -ge 160 ]; then
@@ -1350,36 +1604,40 @@ reconcile_apsta_radio_width() {
 			target_ht="${pfx}160"
 			clear_5g_fallback_state
 		else
-			target_ht="${pfx}80"
+			target_ht="$base_aligned"
 			if [ "$cur_he160" = "1" ] && apsta_160_dfs_unsafe "$caps_json" "$sta_ch"; then
-				save_5g_fallback_state "APSTA_DFS_CAC_GUARD" "5 GHz backhaul STA linked at 160 MHz; local Repeater AP operates at ${target_ht} to prevent shared-radio DFS CAC disconnects." "HE160" "$target_ht" "$cur_cc" "$sta_ch"
+				save_5g_fallback_state "APSTA_DFS_CAC_GUARD" "5 GHz backhaul STA linked at 160 MHz; local Repeater AP operates at ${target_ht} to prevent shared-radio DFS CAC disconnects. Note: DFS still applies on primary Ch 100-128 in single-radio AP+STA; only Ch 36-48/149-161 avoid AP DFS CAC." "${pfx}160" "$target_ht" "$cur_cc" "$sta_ch"
 			elif [ "$cur_he160" = "1" ]; then
 				local r_code r_msg
 				r_code=$(printf '%s' "$caps_json" | jq -r '.reason_code // "REG_NO_160_SUPPORT"')
 				r_msg=$(printf '%s' "$caps_json" | jq -r '.reason_message // "Upstream AP uses 160 MHz, but active regulatory rules/channel cap AP+STA to 80 MHz."')
-				save_5g_fallback_state "$r_code" "$r_msg" "HE160" "$target_ht" "$cur_cc" "$sta_ch"
+				save_5g_fallback_state "$r_code" "$r_msg" "${pfx}160" "$target_ht" "$cur_cc" "$sta_ch"
 			fi
 		fi
 	elif [ "$sta_w" -eq 80 ]; then
-		target_ht="${pfx}80"
+		if [ "$base_w" -gt 0 ] && [ "$base_w" -lt 80 ]; then
+			target_ht="$base_aligned"
+		else
+			target_ht="${pfx}80"
+		fi
 		if [ "$cur_he160" = "1" ]; then
-			save_5g_fallback_state "UPSTREAM_CAPPED_80" "Upstream 5 GHz network operates at 80 MHz; shared AP+STA radio matched to ${target_ht}." "HE160" "$target_ht" "$cur_cc" "$sta_ch"
+			save_5g_fallback_state "UPSTREAM_CAPPED_80" "Upstream 5 GHz network operates at 80 MHz; shared AP+STA radio matched to ${target_ht}." "${pfx}160" "$target_ht" "$cur_cc" "$sta_ch"
 		fi
 	elif [ "$sta_w" -eq 40 ]; then
 		target_ht="${pfx}40"
-		[ "$cur_he160" = "1" ] && save_5g_fallback_state "UPSTREAM_CAPPED_40" "Upstream 5 GHz network operates at 40 MHz; shared AP+STA radio matched to ${target_ht}." "HE160" "$target_ht" "$cur_cc" "$sta_ch"
+		[ "$cur_he160" = "1" ] && save_5g_fallback_state "UPSTREAM_CAPPED_40" "Upstream 5 GHz network operates at 40 MHz; shared AP+STA radio matched to ${target_ht}." "${pfx}160" "$target_ht" "$cur_cc" "$sta_ch"
 	elif [ "$sta_w" -eq 20 ]; then
 		target_ht="${pfx}20"
-		[ "$cur_he160" = "1" ] && save_5g_fallback_state "UPSTREAM_CAPPED_20" "Upstream 5 GHz network operates at 20 MHz; shared AP+STA radio matched to ${target_ht}." "HE160" "$target_ht" "$cur_cc" "$sta_ch"
+		[ "$cur_he160" = "1" ] && save_5g_fallback_state "UPSTREAM_CAPPED_20" "Upstream 5 GHz network operates at 20 MHz; shared AP+STA radio matched to ${target_ht}." "${pfx}160" "$target_ht" "$cur_cc" "$sta_ch"
 	fi
 
 	# Check live AP state to avoid tearing down active STA link with redundant wifi reloads
-	local ap_status="" ap_ch="0" ap_w="0" ap_cac="false" need_reload=0 uci_changed=0
+	local ap_status="" ap_ch="0" ap_w="0" ap_cac="false" need_reload=0 uci_changed=0 ch_uci_changed=0
 	if [ -n "$IF_5G" ]; then
 		local ap_info hjson
 		ap_info=$(maxnet_iw dev "$IF_5G" info 2>/dev/null || true)
 		ap_ch=$(sanitize_int "$(printf '%s\n' "$ap_info" | awk '/^[ \t]*channel / {print $2; exit}')" 0)
-		ap_w=$(sanitize_int "$(printf '%s\n' "$ap_info" | awk -F'width: ' 'NF>1 {split($2,a,","); gsub(/[^0-9]/,"",a[1]); print a[1]; exit}')" 0)
+		ap_w=$(sanitize_int "$(printf '%s\n' "$ap_info" | awk -F'width: ' 'NF>1 {split($2,a,","); if (a[1] ~ /80\+80|80[Pp]80/) print 160; else if (match(a[1], /[0-9]+/)) print substr(a[1], RSTART, RLENGTH); exit}')" 0)
 		hjson=$(maxnet_ubus -t 2 call "hostapd.${IF_5G}" get_status 2>/dev/null || true)
 		ap_status=$(printf '%s' "$hjson" | jq -r '.status // ""' 2>/dev/null || true)
 		ap_cac=$(printf '%s' "$hjson" | jq -r '.dfs.cac_active // false' 2>/dev/null || echo "false")
@@ -1396,13 +1654,17 @@ reconcile_apsta_radio_width() {
 		fi
 	fi
 
-	[ "$cur_ch" != "$sta_ch" ] && uci_changed=1
+	# Keep channel='auto' in UCI when user configured auto (avoid pinning Router on a DFS channel after leaving repeater).
+	if [ "$cur_ch" != "auto" ] && [ "$cur_ch" != "$sta_ch" ]; then
+		ch_uci_changed=1
+		uci_changed=1
+	fi
 	[ "$cur_ht" != "$target_ht" ] && uci_changed=1
 	local target_w
 	target_w=$(htmode_to_width_mhz "$target_ht")
 	# Only reload if live AP radio is actually mismatched or disabled (not merely because UCI lagged behind channel_follow)
 	if [ "$ap_cac" = "true" ]; then
-		# If AP is stuck in DFS CAC at 160 MHz without RADAR_BACKGROUND, reload down to target_ht; otherwise let CAC finish
+		# If AP is stuck in DFS CAC at 160 MHz, reload down to target_ht; otherwise let CAC finish
 		if [ "$target_w" -lt 160 ] && { [ "$ap_w" -ge 160 ] || [ "$cur_ht" = "HE160" ] || [ "$cur_ht" = "VHT160" ]; }; then
 			need_reload=1
 		fi
@@ -1420,7 +1682,7 @@ reconcile_apsta_radio_width() {
 	fi
 
 	if [ "$uci_changed" -eq 1 ]; then
-		maxnet_uci set "wireless.${R5G_DEV}.channel=${sta_ch}" 2>/dev/null || true
+		[ "$ch_uci_changed" -eq 1 ] && maxnet_uci set "wireless.${R5G_DEV}.channel=${sta_ch}" 2>/dev/null || true
 		maxnet_uci set "wireless.${R5G_DEV}.htmode=${target_ht}" 2>/dev/null || true
 		[ -z "$(maxnet_uci -q get "wireless.${R5G_DEV}.base_htmode" 2>/dev/null)" ] && \
 			maxnet_uci set "wireless.${R5G_DEV}.base_htmode=${cur_base}" 2>/dev/null || true
@@ -1428,7 +1690,7 @@ reconcile_apsta_radio_width() {
 	fi
 
 	if [ "$need_reload" -eq 0 ]; then
-		logger -t maxnet_wifi "Synced AP+STA UCI (${R5G_DEV}) to channel=${sta_ch} htmode=${target_ht} without reloading active link (upstream=${sta_w}MHz)" 2>/dev/null || true
+		logger -t maxnet_wifi "Synced AP+STA UCI (${R5G_DEV}) to htmode=${target_ht} (live_ch=${sta_ch}, cfg_ch=${cur_ch}) without reloading active link (upstream=${sta_w}MHz)" 2>/dev/null || true
 		write_5g_diag_snapshot
 		return 0
 	fi
@@ -1441,24 +1703,32 @@ reconcile_apsta_radio_width() {
 		prev_hash=$(cut -d'|' -f1-4 "$stamp_file" 2>/dev/null || true)
 		prev_ts=$(sanitize_int "$(awk -F'|' '{print $5}' "$stamp_file" 2>/dev/null)" 0)
 	fi
-	if [ "$sync_hash" = "$prev_hash" ] && [ $((now_ts - prev_ts)) -lt 30 ]; then
+	if [ "$sync_hash" = "$prev_hash" ] && [ $((now_ts - prev_ts)) -lt 120 ]; then
 		write_5g_diag_snapshot
 		return 0
 	fi
 	printf '%s|%s\n' "$sync_hash" "$now_ts" > "$stamp_file" 2>/dev/null || true
-	logger -t maxnet_wifi "Reconciled AP+STA 5GHz radio (${R5G_DEV}) to channel=${sta_ch} htmode=${target_ht} (upstream=${sta_w}MHz)" 2>/dev/null || true
+	logger -t maxnet_wifi "Reconciled AP+STA 5GHz radio (${R5G_DEV}) to htmode=${target_ht} (live_ch=${sta_ch}, cfg_ch=${cur_ch}, upstream=${sta_w}MHz)" 2>/dev/null || true
 	maxnet_wifi_reload >/dev/null 2>&1 || true
 	schedule_5g_post_apply_verify
+}
+
+reconcile_apsta_radio_width() {
+	with_wifi_verify_lock 0 _reconcile_apsta_radio_width_locked
 }
 
 # Revalidate 5 GHz radio configuration when leaving Repeater/WISP mode -> Router/AP/Mesh
 reconcile_radio_after_mode_leave() {
 	get_wifi_driver_profile
-	local cur_cc cur_ch cur_ht cur_base cur_he160 target_ht
+	[ -n "$R5G_DEV" ] || return 0
+	local cur_cc cur_ch cur_ht cur_base cur_he160 target_ht changed=0
 	cur_cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null || echo "IN")
 	cur_ch=$(maxnet_uci -q get "wireless.${R5G_DEV}.channel" 2>/dev/null || echo "auto")
 	cur_ht=$(maxnet_uci -q get "wireless.${R5G_DEV}.htmode" 2>/dev/null || echo "HE80")
 	cur_base=$(sanitize_base_htmode "$(maxnet_uci -q get "wireless.${R5G_DEV}.base_htmode" 2>/dev/null)" "HE80")
+	case "$cur_ht:$cur_base" in
+		VHT*:HE*) cur_base="VHT${cur_base#HE}" ;;
+	esac
 	cur_he160=$(maxnet_uci -q get "wireless.${R5G_DEV}.he160_enabled" 2>/dev/null || echo "0")
 
 	target_ht="$cur_base"
@@ -1467,13 +1737,17 @@ reconcile_radio_after_mode_leave() {
 		caps_json=$(probe_5g_reg_caps "$cur_cc" "$cur_ch")
 		if [ "$(printf '%s' "$caps_json" | jq -r '.supports_160')" = "true" ] && \
 		   { [ "$cur_ch" = "auto" ] || [ "$(printf '%s' "$caps_json" | jq -r '.channel_160_ok')" = "true" ]; }; then
-			target_ht=$([ "$cur_base" = "VHT80" ] && echo "VHT160" || echo "HE160")
+			case "$cur_base" in
+				VHT*) target_ht="VHT160" ;;
+				*) target_ht="HE160" ;;
+			esac
 			clear_5g_fallback_state
 		else
-			local r_code r_msg
+			local r_code r_msg req_ht
+			case "$cur_base" in VHT*) req_ht="VHT160" ;; *) req_ht="HE160" ;; esac
 			r_code=$(printf '%s' "$caps_json" | jq -r '.reason_code // "REG_NO_160_SUPPORT"')
 			r_msg=$(printf '%s' "$caps_json" | jq -r '.reason_message // "160 MHz not supported under active regulatory/channel; kept base bandwidth."')
-			save_5g_fallback_state "$r_code" "$r_msg" "HE160" "$cur_base" "$cur_cc" "$cur_ch"
+			save_5g_fallback_state "$r_code" "$r_msg" "$req_ht" "$cur_base" "$cur_cc" "$cur_ch"
 		fi
 	else
 		clear_5g_fallback_state
@@ -1481,8 +1755,14 @@ reconcile_radio_after_mode_leave() {
 
 	if [ "$cur_ht" != "$target_ht" ]; then
 		maxnet_uci set "wireless.${R5G_DEV}.htmode=${target_ht}" 2>/dev/null || true
-		maxnet_uci commit wireless 2>/dev/null || true
+		changed=1
 	fi
+	if [ "$(maxnet_uci -q get "wireless.${R5G_DEV}.he_mu_beamformer" 2>/dev/null)" = "0" ] && \
+	   [ -n "$PHY_5G" ] && maxnet_iw phy "$PHY_5G" info 2>/dev/null | grep -q 'MU Beamformer'; then
+		maxnet_uci set "wireless.${R5G_DEV}.he_mu_beamformer=1" 2>/dev/null || true
+		changed=1
+	fi
+	[ "$changed" -eq 1 ] && maxnet_uci commit wireless 2>/dev/null || true
 }
 
 # CLI dispatcher when invoked directly

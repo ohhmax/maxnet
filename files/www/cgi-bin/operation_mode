@@ -141,12 +141,13 @@ read_wwan_live_json() {
 }
 
 read_local_ap_radios_json() {
-    local wwan_dev wwan_dis ap_secs sec radio band ssid enc dis rdis ifname info_txt chan width clients=0 shared=false
+    local wwan_dev wwan_dis ap_secs sec radio band ssid enc dis rdis ifname phy_name phy_idx _rp info_txt chan width clients=0 shared=false
     wwan_dev=$(uci -q get wireless.wwan.device || echo "")
     wwan_dis=$(uci -q get wireless.wwan.disabled || echo "0")
     [ "$wwan_dis" = "1" ] && wwan_dev=""
-    ap_secs=$(uci -q show wireless 2>/dev/null | awk -F. "/\.mode='?ap'?$/ {print \$2}" | sort -u)
-    [ -n "$ap_secs" ] || ap_secs="default_radio0 default_radio1"
+    ap_secs=$(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p' | while read -r _s; do
+        [ "$(uci -q get "wireless.${_s}.mode" 2>/dev/null || echo ap)" != "sta" ] && printf '%s\n' "$_s"
+    done)
     for sec in $ap_secs; do
         radio=$(uci -q get "wireless.${sec}.device" || echo "")
         [ -n "$radio" ] || continue
@@ -159,11 +160,20 @@ read_local_ap_radios_json() {
         case "$band" in 5g) band="5 GHz" ;; 2g) band="2.4 GHz" ;; *) band="Wi-Fi" ;; esac
         chan=$(uci -q get "wireless.${radio}.channel" || echo "auto")
         width=$(uci -q get "wireless.${radio}.htmode" || echo "")
-        ifname=$(iw dev 2>/dev/null | awk -v p="${radio#radio}" '
-            /^phy#/ { cur=substr($0,5) }
-            /^[ \t]*Interface / { ifn=$2 }
-            /^[ \t]*type AP/ { if (cur == p && ifn != "") { print ifn; exit } }
-        ')
+        phy_name=$(iwinfo nl80211 phyname "$radio" 2>/dev/null || true)
+        if [ -z "$phy_name" ] && [ -r /etc/board.json ]; then
+            _rp=$(uci -q get "wireless.${radio}.path" 2>/dev/null || true)
+            [ -n "$_rp" ] && phy_name=$(jq -r --arg p "$_rp" '.wlan // {} | to_entries[] | select(.value.path == $p) | .key' /etc/board.json 2>/dev/null | head -n 1)
+        fi
+        phy_idx="${phy_name#phy}"
+        ifname=""
+        if [ -n "$phy_idx" ]; then
+            ifname=$(iw dev 2>/dev/null | awk -v p="$phy_idx" '
+                /^phy#/ { cur=substr($0,5); ifn="" }
+                /^[ \t]*Interface / { ifn=$2 }
+                /^[ \t]*type AP/ { if (cur == p && ifn != "") { print ifn; exit } }
+            ')
+        fi
         clients=0
         if [ -n "$ifname" ]; then
             info_txt=$(iw dev "$ifname" info 2>/dev/null || true)
@@ -618,11 +628,23 @@ EOF_HELLO
 
     ap_sync_all|ap_sync_wifi)
         [ "${REQUEST_METHOD:-}" = "POST" ] || json_err "POST required for state-changing action"
-        RESP=$(curl -sS --max-time 12 -X POST "${WSD_URL}/mesh/local/sync_all" 2>/dev/null)
+        AP_ID=$(printf '%s' "$BODY" | jq -r '.ap_id // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9:_-')
+        FORCE_SYNC=$(printf '%s' "$BODY" | jq -r 'if .force == true or .force == 1 or .force == "1" then "1" else "0" end' 2>/dev/null)
+        if [ -n "$AP_ID" ]; then
+            SYNC_QS="?ap_id=${AP_ID}"
+            [ "$FORCE_SYNC" = "1" ] && SYNC_QS="${SYNC_QS}&force=1"
+            RESP=$(curl -sS --max-time 12 -X POST "${WSD_URL}/mesh/local/resync${SYNC_QS}" 2>/dev/null)
+        else
+            SYNC_QS=""
+            [ "$FORCE_SYNC" = "1" ] && SYNC_QS="?force=1"
+            RESP=$(curl -sS --max-time 12 -X POST "${WSD_URL}/mesh/local/sync_all${SYNC_QS}" 2>/dev/null)
+        fi
         if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e '.status == "ok"' >/dev/null 2>&1; then
-            CNT=$(printf '%s' "$RESP" | jq -r '.synced_count // 0' 2>/dev/null)
+            CNT=$(printf '%s' "$RESP" | jq -r 'if has("synced_count") then .synced_count elif .synced == true then 1 else 0 end' 2>/dev/null)
+            WARN=$(printf '%s' "$RESP" | jq -r '.warning // .sync_warning // ""' 2>/dev/null)
             case "$CNT" in ''|*[!0-9]*) CNT=0 ;; esac
-            jq -cn --argjson cnt "$CNT" '{status:"ok",synced_count:$cnt,message:("Synced Wi-Fi & Roaming to " + ($cnt|tostring) + " Mesh Node(s)")}'
+            jq -cn --argjson cnt "$CNT" --arg warn "$WARN" \
+                '{status:"ok",synced_count:$cnt,message:("Synced Wi-Fi & Roaming to " + ($cnt|tostring) + " Mesh Node(s)")} + (if $warn != "" then {sync_warning:$warn} else {} end)'
         else
             json_err "Unable to sync Main Router Wi-Fi to Mesh Nodes"
         fi

@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -978,6 +979,29 @@ func outputCmdTimeout(timeout time.Duration, name string, args ...string) ([]byt
 	return exec.CommandContext(ctx, name, args...).Output()
 }
 
+func isPort7682UnauthUtilityPath(rawPath string) bool {
+	p := path.Clean("/" + strings.TrimSpace(rawPath))
+	switch p {
+	case "/health", "/maxnet-root-ca.crt", "/daypart-ca.crt", "/api/daypart/ca.crt", "/favicon.ico", "/portal", "/s":
+		return true
+	}
+	return strings.HasPrefix(p, "/portal/") || strings.HasPrefix(p, "/s/")
+}
+
+func gatePort7682Handler(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isPort7682UnauthUtilityPath(r.URL.Path) {
+			if !isLoopbackRequest(r) && !isTokenValid(extractAuthTokenFromRequest(r)) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"status":"error","message":"Forbidden"}`))
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func main() {
 	// Clamp OOM score to -100 (matches rc.local & watchdog) to avoid kernel OOM deadlock on 512 MB routers
 	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("-100"), 0644)
@@ -1071,10 +1095,10 @@ func main() {
 		fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS, WSS ready on cert)\n", wsPort)
 	}
 
-	// :7682 remains LAN-bound for peer-to-peer mesh RPC (10.0.0.1 <-> 10.0.0.229); fw4 blocks untrusted wwan/non-RFC1918 input.
+	// :7682 remains LAN-bound for peer-to-peer mesh RPC (10.0.0.1 <-> 10.0.0.229); gate unauthenticated non-/mesh/* utility routes to loopback/auth.
 	secWrap := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		applyWebSecurityHeaders(w, r)
-		withGoAPICSRFGuard(http.DefaultServeMux).ServeHTTP(w, r)
+		gatePort7682Handler(withGoAPICSRFGuard(http.DefaultServeMux)).ServeHTTP(w, r)
 	})
 	srv := &http.Server{
 		Handler:           secWrap,

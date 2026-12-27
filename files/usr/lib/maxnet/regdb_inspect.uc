@@ -13,12 +13,12 @@ let list_mode = (ARGV[0] == '--list');
 
 let buf = fs.readfile(db_path);
 if (!buf || length(buf) < 12) {
-	printf('{"found":false,"error":"cannot read %s"}\n', db_path);
+	printf('{"found":false,"error":%J}\n', 'cannot read ' + db_path);
 	exit(1);
 }
 
 function u16(o) {
-	return (ord(buf, o) << 8) | ord(buf, o + 1);
+	return ((ord(buf, o) & 0xff) << 8) | (ord(buf, o + 1) & 0xff);
 }
 
 function u32(o) {
@@ -30,6 +30,10 @@ let magic = u32(0);
 let ver = u32(4);
 if (magic != 0x52474442) {
 	printf('{"found":false,"error":"invalid regulatory.db magic"}\n');
+	exit(1);
+}
+if (ver != 19 && ver != 20) {
+	printf('{"found":false,"db_version":%d,"error":"unsupported regulatory.db version"}\n', ver);
 	exit(1);
 }
 
@@ -65,9 +69,17 @@ for (let p = 8; p + 4 <= blen; p += 4) {
 	}
 
 	let clen = ord(buf, co);
+	if (clen < 3 || co + clen > blen) {
+		printf('{"found":false,"country":%J,"error":"corrupt collection header"}\n', cc);
+		exit(1);
+	}
 	let nr = ord(buf, co + 1);
-	let dfs_idx = ord(buf, co + 2);
+	let dfs_idx = ord(buf, co + 2) & 0x03;
 	let ro = co + clen + (clen & 1);
+	if (ro > blen) {
+		printf('{"found":false,"country":%J,"error":"corrupt rule list offset"}\n', cc);
+		exit(1);
+	}
 	let rules = [];
 
 	for (let i = 0; i < nr; i++) {
@@ -75,7 +87,10 @@ for (let p = 8; p + 4 <= blen; p += 4) {
 		if (ptr_off + 2 > blen)
 			break;
 		let rp = u16(ptr_off) << 2;
-		if (rp + 16 > blen)
+		if (rp + 1 > blen)
+			continue;
+		let rlen = ord(buf, rp);
+		if (rlen < 16 || rp + rlen > blen)
 			continue;
 
 		let flags = ord(buf, rp + 1);
@@ -83,6 +98,7 @@ for (let p = 8; p + 4 <= blen; p += 4) {
 		let s_khz = u32(rp + 4);
 		let e_khz = u32(rp + 8);
 		let bw_khz = u32(rp + 12);
+		let cac_timeout = (rlen >= 18) ? u16(rp + 16) : 0;
 
 		push(rules, {
 			start_khz: s_khz,
@@ -93,14 +109,14 @@ for (let p = 8; p + 4 <= blen; p += 4) {
 			max_bw_mhz: int(bw_khz / 1000),
 			max_eirp_cbm: eirp,
 			max_eirp_dbm: int(eirp / 100),
+			cac_timeout: cac_timeout,
 			flags: flags,
 			flags_hex: sprintf('0x%02x', flags),
 			no_ofdm: (flags & 1) != 0,
 			no_outdoor: (flags & 2) != 0,
 			dfs: (flags & 4) != 0,
 			no_ir: (flags & 8) != 0,
-			auto_bw: (flags & 16) != 0,
-			ir_concurrent: (flags & 32) != 0
+			auto_bw: (flags & 16) != 0
 		});
 	}
 

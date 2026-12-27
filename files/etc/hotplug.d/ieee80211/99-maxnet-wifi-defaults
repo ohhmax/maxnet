@@ -1,7 +1,43 @@
 #!/bin/sh
-# Configure late-probing PCIe radios (e.g., QCN9074 5 GHz radio1) as soon as ieee80211 initializes.
+# Configure late-probing radios (e.g., QCN9074 5 GHz PCIe radio0/radio1 or WCSS 2.4 GHz)
+# only after /etc/config/wireless contains the newly added phy's .path.
 [ "${ACTION}" = "add" ] || exit 0
+[ -s /etc/config/wireless ] || exit 0
 [ -f /usr/lib/maxnet/wifi_defaults.sh ] || exit 0
+
+PHY="${DEVICENAME:-}"
+[ -z "$PHY" ] && [ -n "${DEVPATH:-}" ] && PHY="${DEVPATH##*/}"
+if [ -n "$PHY" ] && [ -e "/sys/class/ieee80211/${PHY}/device" ]; then
+    _devp=$(readlink -f "/sys/class/ieee80211/${PHY}/device" 2>/dev/null || true)
+    [ -n "$_devp" ] || exit 0
+    _devp="${_devp#/sys/devices/}"
+    _devp_nopfx="$_devp"
+    case "$_devp" in
+        platform/*/pci*) _devp_nopfx="${_devp#platform/}" ;;
+    esac
+    _idx_sfx=""
+    _my_idx=$(cat "/sys/class/ieee80211/${PHY}/index" 2>/dev/null || echo "")
+    if [ -n "$_my_idx" ]; then
+        _ofs=0
+        for _pidx in $(for _pdir in "/sys/class/ieee80211/${PHY}/device/ieee80211"/*; do
+            [ -r "$_pdir/index" ] && cat "$_pdir/index"
+        done 2>/dev/null | sort -n); do
+            [ "$_pidx" = "$_my_idx" ] && break
+            _ofs=$((_ofs + 1))
+        done
+        [ "$_ofs" -gt 0 ] && _idx_sfx="+${_ofs}"
+    fi
+    _found=0
+    for _r in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+        _rp=$(uci -q get "wireless.${_r}.path" 2>/dev/null || true)
+        [ -n "$_rp" ] || continue
+        if [ "$_rp" = "${_devp}${_idx_sfx}" ] || [ "$_rp" = "${_devp_nopfx}${_idx_sfx}" ]; then
+            _found=1
+            break
+        fi
+    done
+    [ "$_found" -eq 1 ] || exit 0
+fi
 
 . /usr/lib/maxnet/wifi_defaults.sh
 apply_maxnet_wifi_defaults reload

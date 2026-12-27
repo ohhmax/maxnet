@@ -1690,7 +1690,7 @@ export function openSettingModal(key, extra = null) {
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Pre-Shared Key (Password)</label>
             <div style="position:relative;">
-              <input type="password" id="modalInput_wifi24_key" class="mh-input" value="${escapeHtml(cur)}" placeholder="Minimum 8 characters" style="width:100%; padding:9px 40px 9px 12px; font-size:13px; font-family:var(--font-mono);">
+              <input type="password" id="modalInput_wifi24_key" class="mh-input" value="${escapeHtml(cur)}" maxlength="64" placeholder="8-63 chars or 64 hex" style="width:100%; padding:9px 40px 9px 12px; font-size:13px; font-family:var(--font-mono);">
               <button type="button" onclick="const p=document.getElementById('modalInput_wifi24_key'); p.type=p.type==='password'?'text':'password';" style="position:absolute; right:8px; top:50%; transform:translateY(-50%); background:none; border:none; color:var(--text-dim); cursor:pointer; padding:4px;">
                 <svg viewBox="0 0 24 24" style="width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
               </button>
@@ -1782,7 +1782,7 @@ export function openSettingModal(key, extra = null) {
           <div>
             <label style="font-size:11px; font-weight:700; color:var(--text-dim); margin-bottom:5px; display:block; font-family:var(--font-mono);">Pre-Shared Key (Password)</label>
             <div style="position:relative;">
-              <input type="password" id="modalInput_wifi5_key" class="mh-input" value="${escapeHtml(cur)}" placeholder="Minimum 8 characters" style="width:100%; padding:9px 40px 9px 12px; font-size:13px; font-family:var(--font-mono);">
+              <input type="password" id="modalInput_wifi5_key" class="mh-input" value="${escapeHtml(cur)}" maxlength="64" placeholder="8-63 chars or 64 hex" style="width:100%; padding:9px 40px 9px 12px; font-size:13px; font-family:var(--font-mono);">
               <button type="button" onclick="const p=document.getElementById('modalInput_wifi5_key'); p.type=p.type==='password'?'text':'password';" style="position:absolute; right:8px; top:50%; transform:translateY(-50%); background:none; border:none; color:var(--text-dim); cursor:pointer; padding:4px;">
                 <svg viewBox="0 0 24 24" style="width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
               </button>
@@ -1854,7 +1854,10 @@ export function openSettingModal(key, extra = null) {
         const can160Reg = !!(eff.hwSupports160 && eff.supports160);
         const can160Show = eff.hwSupports160 !== false;
         const bwOpts = build5gBandwidthOptions(eff, curCh, curCC, can160Show);
-        const curSel = (he160On && can160Show) ? (curBase.startsWith('VHT') ? 'VHT160' : 'HE160') : curBase;
+        const curHt = (document.getElementById('wifi5gHtmode')?.value || '');
+        const curSel = (he160On && can160Show)
+          ? ((curHt === 'VHT160' || curBase.startsWith('VHT')) ? 'VHT160' : 'HE160')
+          : curBase;
         descEl.textContent = can160Reg
           ? `Select 5 GHz channel bandwidth for region ${curCC} (160 MHz supported).`
           : `Select 5 GHz channel bandwidth for region ${curCC} (160 MHz requires risk confirmation).`;
@@ -2977,12 +2980,21 @@ export async function saveSettingModal() {
         if (!applied) return;
       } else if (S.currentModalKey === 'repeater_password') {
         const keyVal = (document.getElementById('modalInput_rep_key')?.value || '').trim();
-        const ww = (S._opModeState && S._opModeState.wwan) || {};
+        const st = S._opModeState || {};
+        const ww = st.wwan || {};
         if (!ww.ssid) { showToast('Select a Wi-Fi Uplink SSID first', 'error'); return; }
-        if ((ww.encryption || 'psk2') !== 'none' && (keyVal.length < 8 || keyVal.length > 63)) {
-          showToast('Wi-Fi password must be 8-63 characters', 'error');
+        const encLow = String(ww.encryption || 'psk2').toLowerCase();
+        const isOpen = encLow === 'none' || encLow.includes('open');
+        const validRepKey = (keyVal.length >= 8 && keyVal.length <= 63) || /^[0-9a-fA-F]{64}$/.test(keyVal);
+        if (!isOpen && !validRepKey) {
+          showToast('Wi-Fi password must be 8-63 characters (or 64 hex)', 'error');
           return;
         }
+        const mirrorSsid = (ww.mirror_ssid === true || ww.mirror_ssid === 1 || ww.mirror_ssid === '1')
+          ? true
+          : ((ww.mirror_ssid === false || ww.mirror_ssid === 0 || ww.mirror_ssid === '0')
+            ? false
+            : (st.mode === 'repeater'));
         try {
           const res = await apiFetch('/cgi-bin/wifi_connect', {
             method: 'POST',
@@ -2997,6 +3009,8 @@ export async function saveSettingModal() {
               band: ww.band || '',
               channel: ww.channel || '',
               htmode: ww.htmode || '',
+              mirror_ssid: mirrorSsid,
+              mirror_band: ww.mirror_band || 'all',
               bssid: ww.bssid || undefined
             })
           });
@@ -3567,6 +3581,12 @@ export async function saveSettingModal() {
         stageSettingChange('wifi');
       } else if (S.currentModalKey === 'wifi24_enc') {
         const val = document.getElementById('modalSelect_wifi24_enc')?.value || 'sae-mixed';
+        const curKey = (document.getElementById('wifi2gKey')?.value || '').trim();
+        const validKey = (curKey.length >= 8 && curKey.length <= 63) || /^[0-9a-fA-F]{64}$/.test(curKey);
+        if (val !== 'none' && !validKey) {
+          showToast('Set an 8-63 character (or 64 hex) password before enabling WPA2/WPA3', 'error');
+          return;
+        }
         const el = document.getElementById('wifi2gEnc');
         if (el) el.value = val;
         updateWifiDisplayLabels();
@@ -3574,8 +3594,13 @@ export async function saveSettingModal() {
       } else if (S.currentModalKey === 'wifi24_key') {
         const val = (document.getElementById('modalInput_wifi24_key')?.value || '').trim();
         const enc = document.getElementById('wifi2gEnc')?.value || 'sae-mixed';
-        if (enc !== 'none' && val.length < 8) {
-          showToast('Wi-Fi password must be at least 8 characters', 'error');
+        const validKey = (val.length >= 8 && val.length <= 63) || /^[0-9a-fA-F]{64}$/.test(val);
+        if (enc !== 'none' && !validKey) {
+          showToast('Wi-Fi password must be 8-63 characters (or 64 hex)', 'error');
+          return;
+        }
+        if (enc === 'none' && val.length > 0 && !validKey) {
+          showToast('Wi-Fi password must be 8-63 characters (or 64 hex)', 'error');
           return;
         }
         const el = document.getElementById('wifi2gKey');
@@ -3606,6 +3631,12 @@ export async function saveSettingModal() {
         stageSettingChange('wifi');
       } else if (S.currentModalKey === 'wifi5_enc') {
         const val = document.getElementById('modalSelect_wifi5_enc')?.value || 'sae-mixed';
+        const curKey = (document.getElementById('wifi5gKey')?.value || '').trim();
+        const validKey = (curKey.length >= 8 && curKey.length <= 63) || /^[0-9a-fA-F]{64}$/.test(curKey);
+        if (val !== 'none' && !validKey) {
+          showToast('Set an 8-63 character (or 64 hex) password before enabling WPA2/WPA3', 'error');
+          return;
+        }
         const el = document.getElementById('wifi5gEnc');
         if (el) el.value = val;
         updateWifiDisplayLabels();
@@ -3613,8 +3644,13 @@ export async function saveSettingModal() {
       } else if (S.currentModalKey === 'wifi5_key') {
         const val = (document.getElementById('modalInput_wifi5_key')?.value || '').trim();
         const enc = document.getElementById('wifi5gEnc')?.value || 'sae-mixed';
-        if (enc !== 'none' && val.length < 8) {
-          showToast('Wi-Fi password must be at least 8 characters', 'error');
+        const validKey = (val.length >= 8 && val.length <= 63) || /^[0-9a-fA-F]{64}$/.test(val);
+        if (enc !== 'none' && !validKey) {
+          showToast('Wi-Fi password must be 8-63 characters (or 64 hex)', 'error');
+          return;
+        }
+        if (enc === 'none' && val.length > 0 && !validKey) {
+          showToast('Wi-Fi password must be 8-63 characters (or 64 hex)', 'error');
           return;
         }
         const el = document.getElementById('wifi5gKey');

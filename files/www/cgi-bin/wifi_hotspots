@@ -23,6 +23,36 @@ json_error() {
     exit 0
 }
 
+normalize_hotspot_enc() {
+    local e
+    e=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+    case "$e" in
+        none|open|"") printf 'none' ;;
+        *sae-mixed*|*wpa2/wpa3*|*mixed*sae*|*psk/sae*|*sae/psk*|*psk*sae*|*sae*psk*) printf 'sae-mixed' ;;
+        *sae*|*wpa3*|*psk3*) printf 'sae' ;;
+        *mixed*|*wpa/*) printf 'psk-mixed' ;;
+        *) printf 'psk2' ;;
+    esac
+}
+
+enc_to_ieee80211w() {
+    case "$1" in
+        sae) printf '2' ;;
+        sae-mixed) printf '1' ;;
+        *) printf '0' ;;
+    esac
+}
+
+clear_ft_options() {
+    local sec="$1"
+    [ -n "$sec" ] || return 0
+    uci -q set "wireless.${sec}.ieee80211r=0"
+    uci -q delete "wireless.${sec}.ft_psk_generate_local"
+    uci -q delete "wireless.${sec}.mobility_domain"
+    uci -q delete "wireless.${sec}.ft_over_ds"
+    uci -q delete "wireless.${sec}.reassociation_deadline"
+}
+
 read_store() {
     if [ -s "$CONF_FILE" ] && jq -e 'type == "object" and (.profiles | type == "array")' "$CONF_FILE" >/dev/null 2>&1; then
         cat "$CONF_FILE" 2>/dev/null
@@ -188,12 +218,8 @@ auto_sync_current_sta() {
     [ -n "$cur_band" ] || cur_band="auto"
     cur_hid="false"
     [ "$cur_scan" = "1" ] && cur_hid="true"
-    case "$cur_enc" in
-        none|open|"") cur_enc="none"; cur_key="" ;;
-        *sae*|*wpa3*) cur_enc="sae-mixed" ;;
-        *mixed*) cur_enc="psk-mixed" ;;
-        *) cur_enc="psk2" ;;
-    esac
+    cur_enc=$(normalize_hotspot_enc "$cur_enc")
+    [ "$cur_enc" = "none" ] && cur_key=""
 
     now=$(date +%s 2>/dev/null || echo 0)
     case "$now" in ''|*[!0-9]*) now=0 ;; esac
@@ -332,12 +358,8 @@ case "$ACTION" in
         SSID_LEN=$(printf '%s' "$SSID" | wc -c)
         [ "$SSID_LEN" -ge 1 ] && [ "$SSID_LEN" -le 32 ] || json_error "SSID must be between 1 and 32 bytes"
 
-        case "$ENC" in
-            none|open) ENC="none"; KEY="" ;;
-            *sae*|*wpa3*) ENC="sae-mixed" ;;
-            *mixed*) ENC="psk-mixed" ;;
-            *) ENC="psk2" ;;
-        esac
+        ENC=$(normalize_hotspot_enc "$ENC")
+        [ "$ENC" = "none" ] && KEY=""
 
         case "$BAND" in
             2.4GHz|2g|2.4g) BAND="2.4GHz" ;;
@@ -439,6 +461,51 @@ case "$ACTION" in
         fi
 
         write_store "$UPDATED" || json_error "Failed to save hotspot profile"
+
+        # If editing the currently active repeater SSID's credentials, update wwan and repeater_mirror APs too
+        CUR_WWAN_SSID=$(uci -q get wireless.wwan.ssid 2>/dev/null || echo "")
+        if [ -n "$CUR_WWAN_SSID" ] && [ "$SSID" = "$CUR_WWAN_SSID" ]; then
+            _NEW_W11=$(enc_to_ieee80211w "$ENC")
+            _OLD_WWAN_ENC=$(uci -q get wireless.wwan.encryption 2>/dev/null || echo "")
+            _W_MOD=0
+            if [ "$ENC" = "none" ]; then
+                uci -q set "wireless.wwan.encryption=none"
+                uci -q set "wireless.wwan.ieee80211w=0"
+                uci -q delete wireless.wwan.key
+                _W_MOD=1
+            elif [ "$KEY_PRESENT" = "1" ] && [ -n "$KEY" ]; then
+                uci -q set "wireless.wwan.encryption=$ENC"
+                uci -q set "wireless.wwan.ieee80211w=$_NEW_W11"
+                uci -q set "wireless.wwan.key=$KEY"
+                _W_MOD=1
+            elif [ "$_OLD_WWAN_ENC" != "$ENC" ] && [ -n "$(uci -q get wireless.wwan.key 2>/dev/null || echo "")" ]; then
+                uci -q set "wireless.wwan.encryption=$ENC"
+                uci -q set "wireless.wwan.ieee80211w=$_NEW_W11"
+                _W_MOD=1
+            fi
+            if [ "$_W_MOD" -eq 1 ]; then
+                _EFF_KEY=$(uci -q get wireless.wwan.key 2>/dev/null || echo "")
+                for _ap in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+                    [ "$(uci -q get "wireless.${_ap}.mode" 2>/dev/null || echo ap)" = "sta" ] && continue
+                    [ "$(uci -q get "wireless.${_ap}.ssid_source" 2>/dev/null || echo "")" = "repeater_mirror" ] || continue
+                    uci -q set "wireless.${_ap}.encryption=$ENC"
+                    uci -q set "wireless.${_ap}.ieee80211w=$_NEW_W11"
+                    if [ "$ENC" = "none" ]; then
+                        uci -q delete "wireless.${_ap}.key"
+                        clear_ft_options "$_ap"
+                    else
+                        [ -n "$_EFF_KEY" ] && uci -q set "wireless.${_ap}.key=$_EFF_KEY"
+                        [ "$ENC" = "sae" ] && clear_ft_options "$_ap"
+                    fi
+                done
+                uci -q commit wireless
+                (
+                    for _fd in 3 4 5 6 7 8 9; do eval "exec ${_fd}>&-" 2>/dev/null || true; done
+                    sleep 1
+                    /sbin/wifi reload >/dev/null 2>&1 || true
+                ) </dev/null >/dev/null 2>&1 &
+            fi
+        fi
         emit_list
         ;;
 
@@ -459,12 +526,8 @@ case "$ACTION" in
         esac
         CUR_HIDDEN="false"
         [ "$CUR_SCAN" = "1" ] && CUR_HIDDEN="true"
-        case "$CUR_ENC" in
-            none|open|"") CUR_ENC="none"; CUR_KEY="" ;;
-            *sae*|*wpa3*) CUR_ENC="sae-mixed" ;;
-            *mixed*) CUR_ENC="psk-mixed" ;;
-            *) CUR_ENC="psk2" ;;
-        esac
+        CUR_ENC=$(normalize_hotspot_enc "$CUR_ENC")
+        [ "$CUR_ENC" = "none" ] && CUR_KEY=""
 
         STORE=$(read_store)
         EXISTING_IDX=$(printf '%s' "$STORE" | jq -r --arg ssid "$CUR_SSID" '

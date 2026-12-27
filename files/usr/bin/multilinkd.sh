@@ -229,7 +229,8 @@ get_tbl_id() {
             [ -n "$_ph" ] && _pv=$(( (0x$_ph % 9) + 111 )) || _pv=111
             echo "$_pv"
             ;;
-        *) echo 106 ;;
+        wwan*|phy*-sta*|wlan*) echo 120 ;;
+        *) echo 121 ;;
     esac
 }
 

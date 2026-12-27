@@ -299,7 +299,7 @@
             <div class="editorial-entry">
               <h3 class="entry-title">Board DTS &amp; Platform Offload Paths</h3>
               <p class="entry-text">
-                Adds DTS profiles for Qualcomm IPQ95xx (<code>QCA8075</code> switch, WCSS 2.4G + PCIe <code>QCN9074</code> 5G, EDMA/<code>nf_flow_table</code> + <code>shortcut-fe</code>) and MediaTek <code>MT7986A</code> (<code>MT7531</code>, <code>mt7915e</code> WED, hardware PPE flow offload) alongside upstream <code>JIDU6101</code>.
+                Adds DTS profiles for Qualcomm IPQ95xx (<code>QCA8075</code> switch, WCSS 2.4G + PCIe <code>QCN9074</code> 5G, EDMA/software <code>nf_flow_table</code>) and MediaTek <code>MT7986A</code> (<code>MT7531</code>, <code>mt7915e</code> WED, hardware PPE flow offload) alongside upstream <code>JIDU6101</code>.
               </p>
             </div>
 
@@ -667,7 +667,7 @@
             <div class="qa-entry">
               <div class="qa-q">Q: What Ethernet ports and packet offload paths are configured?</div>
               <div class="qa-a">
-                Supported boards expose 5x 1 GbE RJ45 ports (<code>wan</code> + <code>lan1</code>..<code>lan4</code>) via Qualcomm <code>QCA8075</code> or MediaTek <code>MT7531</code>. MediaTek <code>MT7986A</code> enables hardware PPE + <code>mt7915e</code> WED flow offloading; Qualcomm <code>IPQ95xx</code> uses software <code>nf_flow_table</code> + <code>shortcut-fe</code> with EDMA mitigation.
+                Supported boards expose 5x 1 GbE RJ45 ports (<code>wan</code> + <code>lan1</code>..<code>lan4</code>) via Qualcomm <code>QCA8075</code> or MediaTek <code>MT7531</code>. MediaTek <code>MT7986A</code> enables hardware PPE + <code>mt7915e</code> WED flow offloading; Qualcomm <code>IPQ95xx</code> uses software <code>nf_flow_table</code> flow offloading with EDMA mitigation.
               </div>
             </div>
 

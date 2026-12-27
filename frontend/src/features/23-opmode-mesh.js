@@ -871,7 +871,10 @@ export async function refreshOperationModeBadge() {
             const pc = data.paired_controller || {};
             apCardDesc.textContent = pc.ip ? `Main Router: ${pc.ip}` : '0 Online';
           } else {
-            apCardDesc.textContent = `${onlineNodes.length} Online`;
+            const pairedCount = meshNodes.filter(d => !!d.paired_to_self).length;
+            apCardDesc.textContent = (meshNodes.length > 0 && pairedCount < meshNodes.length)
+              ? `${onlineNodes.length} Online · ${pairedCount} Paired`
+              : `${onlineNodes.length} Online`;
           }
         }
         applyRoleRestrictions(role, data);
@@ -1291,11 +1294,32 @@ export function renderOpModeApLists(devices) {
         return;
       }
 
+      const roleLabels = {
+        mesh_node: 'Mesh Node',
+        repeater: 'Repeater',
+        ap: 'AP',
+        bridge: 'Bridge',
+        wisp: 'WISP',
+        router: 'Router'
+      };
+      const roleColors = {
+        mesh_node: { bg: 'rgba(168,85,247,0.14)', fg: '#c084fc', bd: 'rgba(168,85,247,0.28)' },
+        repeater: { bg: 'rgba(245,158,11,0.14)', fg: '#fbbf24', bd: 'rgba(245,158,11,0.28)' },
+        ap: { bg: 'rgba(56,189,248,0.14)', fg: '#38bdf8', bd: 'rgba(56,189,248,0.28)' },
+        bridge: { bg: 'rgba(148,163,184,0.14)', fg: '#cbd5e1', bd: 'rgba(148,163,184,0.28)' }
+      };
       const slice = filtered.slice(0, S._apListVisibleLimit);
       let html = slice.map(d => {
         const t = d.telemetry || {};
         const safeId = escapeHtml(d.device_id);
         const isOnline = !!d.online;
+        const isPaired = !!d.paired_to_self;
+        const modeKey = String(d.mode || t.mode || '').toLowerCase();
+        const roleLabel = roleLabels[modeKey] || (isPaired ? 'Mesh Node' : 'Node');
+        const rCol = roleColors[modeKey] || { bg: 'rgba(148,163,184,0.14)', fg: 'var(--text-dim)', bd: 'rgba(148,163,184,0.25)' };
+        const pairBg = isPaired ? 'rgba(16,185,129,0.14)' : 'rgba(245,158,11,0.14)';
+        const pairFg = isPaired ? '#10b981' : '#f59e0b';
+        const pairBd = isPaired ? 'rgba(16,185,129,0.28)' : 'rgba(245,158,11,0.28)';
         const ipShow = t.lan_ip || d.ip || '--';
         const clientsCount = Array.isArray(t.wifi_stations) ? t.wifi_stations.length : (t.clients_online ?? 0);
         const bhLabel = formatBackhaulLabel(t.backhaul || d.backhaul);
@@ -1305,9 +1329,11 @@ export function renderOpModeApLists(devices) {
         return `
           <div class="setting-row-item setting-clickable-row" data-ap-id="${safeId}" onclick="openApDetailPage(this.dataset.apId)">
             <div class="setting-label-col" style="min-width:0;">
-              <div style="display:flex; align-items:center; gap:8px;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 <span class="opmode-status-dot ${isOnline ? 'online' : 'offline'}"></span>
                 <span class="setting-label-bold">${escapeHtml(t.hostname || d.hostname || 'Mesh Node')}</span>
+                <span style="font-size:9px; font-weight:700; padding:1px 6px; border-radius:999px; background:${pairBg}; color:${pairFg}; border:1px solid ${pairBd}; line-height:1.4;">${isPaired ? 'Paired' : 'Unpaired'}</span>
+                <span style="font-size:9px; font-weight:700; padding:1px 6px; border-radius:999px; background:${rCol.bg}; color:${rCol.fg}; border:1px solid ${rCol.bd}; line-height:1.4;">${escapeHtml(roleLabel)}</span>
               </div>
               <span class="setting-label-sub">${subLine}</span>
             </div>
@@ -1390,11 +1416,18 @@ export function formatRemSecurityLabel(enc) {
     }
 
 export function formatRemHtmodeLabel(ht) {
-      if (ht === 'HE160') return '160 MHz (Ultra-Wide)';
-      if (ht === 'HE80') return '80 MHz (Recommended)';
-      if (ht === 'HE40') return '40 MHz';
-      if (ht === 'HT20') return '20 MHz Legacy';
-      return '20 MHz (Best Range)';
+      const m = String(ht || '').toUpperCase();
+      if (m === 'HE160') return '160 MHz (Ultra-Wide)';
+      if (m === 'VHT160') return '160 MHz (Wi-Fi 5)';
+      if (m === 'HE80') return '80 MHz (Recommended)';
+      if (m === 'VHT80') return '80 MHz (Wi-Fi 5)';
+      if (m === 'HE40') return '40 MHz';
+      if (m === 'VHT40') return '40 MHz (Wi-Fi 5)';
+      if (m === 'HT40') return '40 MHz Legacy';
+      if (m === 'HE20') return '20 MHz (Best Range)';
+      if (m === 'VHT20') return '20 MHz (Wi-Fi 5)';
+      if (m === 'HT20') return '20 MHz Legacy';
+      return m || '20 MHz (Best Range)';
     }
 
 export function formatRemChannelLabel(ch) {
@@ -1434,7 +1467,28 @@ export function refreshRemApDetailDisplay() {
       const w5 = st.wifi?.radio_5g || {};
       const ch2Label = w2.enabled === false ? 'Off' : formatRemChannelLabel(w2.channel);
       const ch5Label = w5.enabled === false ? 'Off' : formatRemChannelLabel(w5.channel);
-      setTxt('remApChannelsInfo', `2.4 GHz: ${ch2Label} · 5 GHz: ${ch5Label} (Non-Overlapping Mesh)`);
+      const nodeMode = String(st.mode || cachedAp?.mode || 'mesh_node').toLowerCase();
+      const isMeshOrAp = nodeMode === 'mesh_node' || nodeMode === 'ap';
+      const chSuffix = (!customWifi && isMeshOrAp) ? ' (Non-Overlapping Mesh)' : '';
+      setTxt('remApChannelsInfo', `2.4 GHz: ${ch2Label} · 5 GHz: ${ch5Label}${chSuffix}`);
+
+      const isPaired = !!(cachedAp?.paired_to_self ?? st.paired_to_self);
+      const syncTitleEl = document.getElementById('remApSyncActionTitle');
+      const syncSubEl = document.getElementById('remApSyncActionSub');
+      if (syncTitleEl && syncSubEl) {
+        if (!isPaired) {
+          syncTitleEl.textContent = 'Pair Node';
+          syncSubEl.textContent = nodeMode === 'repeater'
+            ? 'Pair this repeater and sync Wi-Fi password safely'
+            : 'Pair this node and sync Main Router Wi-Fi';
+        } else if (nodeMode === 'repeater') {
+          syncTitleEl.textContent = 'Sync Wi-Fi Password';
+          syncSubEl.textContent = 'Credentials-only sync (safe for repeater uplink)';
+        } else {
+          syncTitleEl.textContent = 'Sync Main Wi-Fi';
+          syncSubEl.textContent = 'Sync Main Router SSID, password & channels';
+        }
+      }
 
       renderApDetailClients(st);
 
@@ -1476,8 +1530,8 @@ export function refreshRemApDetailDisplay() {
       if (staticBox) staticBox.style.display = ipMode === 'static' ? 'flex' : 'none';
       setTxt('disp_rem_static_ip', st.lan_ip || cachedAp?.ip || '--');
       setTxt('disp_rem_static_mask', st.netmask || '255.255.255.0');
-      setTxt('disp_rem_static_gw', st.gateway || '10.0.0.1');
-      setTxt('disp_rem_static_dns', st.dns || '10.0.0.1 1.1.1.1');
+      setTxt('disp_rem_static_gw', st.gateway || 'Auto');
+      setTxt('disp_rem_static_dns', st.dns || st.gateway || cachedAp?.ip || 'Auto');
       setChk('remApLedAuto', st.led_auto !== false);
     }
 
@@ -1639,12 +1693,29 @@ export async function toggleRemCustomWifi(customEnabled) {
         refreshRemApDetailDisplay();
 
         if (!enabled) {
-          showToast('Synced with Main Router & optimizing channels...', 'success');
-          await apiFetch('/cgi-bin/operation_mode', {
+          const syncRes = await apiFetch('/cgi-bin/operation_mode', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'ap_sync_wifi' })
-          }).catch(() => {});
+            body: JSON.stringify({ action: 'ap_sync_wifi', ap_id: apId, force: true })
+          });
+          let syncData = null;
+          try {
+            syncData = await syncRes.json();
+          } catch (parseErr) {
+            syncData = null;
+          }
+          if (!syncRes.ok || !syncData || syncData.status !== 'ok') {
+            if (S._currentRemApData) S._currentRemApData.customWifi = true;
+            if (cached) cached.custom_wifi = true;
+            refreshRemApDetailDisplay();
+            showToast(syncData?.message || 'Failed to sync Main Router Wi-Fi; Custom Wi-Fi restored', 'error');
+            return;
+          }
+          if (syncData.sync_warning) {
+            showToast(`Synced with warning: ${syncData.sync_warning}`, 'warning');
+          } else {
+            showToast(syncData.message || 'Synced with Main Router & optimizing channels...', 'success');
+          }
           setTimeout(() => {
             if (window._currentApDetail === apId) openApDetailPage(apId, false);
           }, 1200);
@@ -1653,6 +1724,12 @@ export async function toggleRemCustomWifi(customEnabled) {
         }
         setTimeout(() => refreshOpModeDiscovery(false), 1500);
       } catch (e) {
+        if (!enabled) {
+          if (S._currentRemApData) S._currentRemApData.customWifi = true;
+          const cached = S._apDevicesCache.find(d => d.device_id && d.device_id.toLowerCase() === String(apId).toLowerCase());
+          if (cached) cached.custom_wifi = true;
+        }
+        refreshRemApDetailDisplay();
         showToast('Error: ' + e.message, 'error');
       }
     }
@@ -2050,12 +2127,34 @@ export async function saveRemNodeFieldModal(key) {
 
 export async function syncMainWifiToSingleAp(apId) {
       if (!apId) return;
-      showToast('Syncing Main Router Wi-Fi & Roaming to Mesh Node...', 'info');
+      const cachedBefore = (S._apDevicesCache || []).find(x => String(x?.device_id || '').toLowerCase() === String(apId).toLowerCase());
+      const ctx = S._currentRemApData && String(S._currentRemApData.apId || '').toLowerCase() === String(apId).toLowerCase()
+        ? S._currentRemApData
+        : null;
+      const nodeMode = String(ctx?.st?.mode || cachedBefore?.mode || 'mesh_node').toLowerCase();
+      const isRepeater = nodeMode === 'repeater';
+      const isPaired = !!(cachedBefore?.paired_to_self ?? ctx?.st?.paired_to_self);
+      const isCustomWifi = !!(ctx?.customWifi ?? cachedBefore?.custom_wifi);
+      if (isCustomWifi && typeof customConfirm === 'function') {
+        const msg = isRepeater
+          ? 'This repeater uses Custom Wi-Fi settings. Force-syncing Wi-Fi password credentials will update it to match the Main Router.'
+          : 'This node uses Custom Wi-Fi settings. Force-syncing will overwrite them with the Main Router Wi-Fi settings.';
+        const ok = await customConfirm(msg, 'Overwrite Custom Wi-Fi?', isRepeater ? 'Sync Password' : 'Sync Anyway', true);
+        if (!ok) return;
+      }
+      showToast(
+        !isPaired
+          ? 'Pairing & syncing node with Main Router...'
+          : (isRepeater ? 'Syncing Wi-Fi password credentials to Repeater...' : 'Syncing Main Router Wi-Fi & Roaming to Mesh Node...'),
+        'info'
+      );
       try {
+        const reqBody = { action: 'resync', ap_id: apId, force: true };
+        if (isRepeater) reqBody.credentials_only = true;
         const res = await apiFetch('/cgi-bin/operation_mode', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'resync', ap_id: apId, force: true })
+          body: JSON.stringify(reqBody)
         });
         const data = await res.json();
         if (data && data.status === 'ok') {
@@ -2072,8 +2171,16 @@ export async function syncMainWifiToSingleAp(apId) {
             showToast('Mesh Node was not synced — check pairing link', 'warning');
           } else {
             const cached = (S._apDevicesCache || []).find(x => String(x?.device_id || '').toLowerCase() === String(apId).toLowerCase());
-            if (cached) cached.custom_wifi = false;
-            showToast(data.message || 'Main Wi-Fi & password synced to Mesh Node', 'success');
+            if (cached) {
+              cached.custom_wifi = false;
+              if (data.paired === true) cached.paired_to_self = true;
+            }
+            if (S._currentRemApData && String(S._currentRemApData.apId || '').toLowerCase() === String(apId).toLowerCase()) {
+              S._currentRemApData.customWifi = false;
+              if (cached) S._currentRemApData.cachedAp = cached;
+              refreshRemApDetailDisplay();
+            }
+            showToast(data.message || (isRepeater ? 'Wi-Fi password synced to Repeater' : 'Main Wi-Fi & password synced to Mesh Node'), 'success');
           }
         } else {
           showToast(data?.message || 'Mesh Node sync failed: check RPC link', 'error');

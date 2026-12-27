@@ -7,7 +7,7 @@ config interface 'loopback'
 
 config globals 'globals'
 	option ula_prefix 'fd00::/48'
-	option packet_steering '2'
+	option packet_steering '0'
 	option steering_flows '4096'
 
 config device

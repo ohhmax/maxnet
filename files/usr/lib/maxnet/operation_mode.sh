@@ -124,10 +124,11 @@ apply_mode_default_ssids() {
         fi
         cur_ssid=$(uci -q get "wireless.${sec}.ssid" 2>/dev/null || echo "")
         cur_enc=$(uci -q get "wireless.${sec}.encryption" 2>/dev/null || echo "none")
+        reset_creds=0
         if [ "$cur_src" = "mesh_sync" ] && [ "$prev_mode" = "mesh_node" ] && [ "$tgt_mode" != "mesh_node" ]; then
-            :
+            reset_creds=1
         elif [ "$cur_src" = "repeater_mirror" ] && [ "$prev_mode" = "repeater" ] && [ "$tgt_mode" != "repeater" ]; then
-            :
+            reset_creds=1
         elif ! is_maxnet_default_ssid "$cur_ssid"; then
             continue
         elif [ "$cur_enc" != "none" ] && [ -n "$cur_enc" ] && [ "$PRESET_SSID" != "1" ]; then
@@ -142,10 +143,20 @@ apply_mode_default_ssids() {
             *) continue ;;
         esac
         target_ssid=$(get_maxnet_mode_ssid "$band" "$tgt_mode" "$mac4")
-        if [ -n "$target_ssid" ] && [ "$cur_ssid" != "$target_ssid" ]; then
+        if [ -n "$target_ssid" ] && { [ "$cur_ssid" != "$target_ssid" ] || [ "$reset_creds" -eq 1 ]; }; then
             uci -q set "wireless.${sec}.ssid=$target_ssid"
             uci -q set "wireless.${sec}.ssid_source=mode_preset"
             uci -q set "wireless.${sec}.user_configured=0"
+            if [ "$reset_creds" -eq 1 ]; then
+                uci -q set "wireless.${sec}.encryption=none"
+                uci -q delete "wireless.${sec}.key"
+                uci -q delete "wireless.${sec}.ieee80211w"
+                uci -q set "wireless.${sec}.ieee80211r=0"
+                uci -q delete "wireless.${sec}.ft_psk_generate_local"
+                uci -q delete "wireless.${sec}.ft_over_ds"
+                uci -q delete "wireless.${sec}.reassociation_deadline"
+                uci -q delete "wireless.${sec}.mobility_domain"
+            fi
             changed=1
         fi
     done
@@ -444,15 +455,24 @@ set_local_roaming_state() {
         band=$(uci -q get "wireless.${rdev}.band" 2>/dev/null || echo "")
         case "$band" in 2g|2G|2.4g|24g|5g|5G|5ghz) ;; *) continue ;; esac
         enc=$(uci -q get "wireless.${sec}.encryption" || echo "none")
+        uci -q set "wireless.${sec}.disassoc_low_ack=0"
         if [ "$enable" = "1" ]; then
-            if [ "$enc" != "none" ] && [ -n "$enc" ]; then
-                uci -q set "wireless.${sec}.ieee80211r=1"
-                uci -q set "wireless.${sec}.ft_over_ds=1"
-                uci -q set "wireless.${sec}.ft_psk_generate_local=1"
-                uci -q set "wireless.${sec}.mobility_domain=$mob_dom"
-            else
-                uci -q set "wireless.${sec}.ieee80211r=0"
-            fi
+            case "$enc" in
+                none|""|sae|sae+*)
+                    uci -q set "wireless.${sec}.ieee80211r=0"
+                    uci -q delete "wireless.${sec}.ft_over_ds"
+                    uci -q delete "wireless.${sec}.ft_psk_generate_local"
+                    uci -q delete "wireless.${sec}.reassociation_deadline"
+                    uci -q delete "wireless.${sec}.mobility_domain"
+                    ;;
+                *)
+                    uci -q set "wireless.${sec}.ieee80211r=1"
+                    uci -q set "wireless.${sec}.ft_over_ds=0"
+                    uci -q set "wireless.${sec}.reassociation_deadline=20000"
+                    uci -q set "wireless.${sec}.ft_psk_generate_local=1"
+                    uci -q set "wireless.${sec}.mobility_domain=$mob_dom"
+                    ;;
+            esac
             uci -q set "wireless.${sec}.ieee80211k=1"
             uci -q set "wireless.${sec}.rrm_neighbor_report=1"
             uci -q set "wireless.${sec}.rrm_beacon_report=1"
@@ -463,6 +483,10 @@ set_local_roaming_state() {
             fi
         else
             uci -q set "wireless.${sec}.ieee80211r=0"
+            uci -q delete "wireless.${sec}.ft_over_ds"
+            uci -q delete "wireless.${sec}.ft_psk_generate_local"
+            uci -q delete "wireless.${sec}.reassociation_deadline"
+            uci -q delete "wireless.${sec}.mobility_domain"
         fi
     done
     uci -q commit wireless
@@ -481,7 +505,6 @@ clear_repeater_relay() {
     for _rd in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
         [ "$(uci -q get "wireless.${_rd}.band" 2>/dev/null || true)" = "5g" ] || continue
         [ "$(uci -q get "wireless.${_rd}.he_mu_beamformer")" = "0" ] && uci -q set "wireless.${_rd}.he_mu_beamformer=1"
-        [ "$(uci -q get "wireless.${_rd}.he_bss_color")" = "42" ] && uci -q delete "wireless.${_rd}.he_bss_color"
     done
     uci -q commit wireless
 }
@@ -668,6 +691,8 @@ case "$TARGET_MODE" in
         uci -q delete "${CFG}.local.paired_controller_id"
         uci -q delete "${CFG}.local.paired_controller_name"
         uci -q delete "${CFG}.local.paired_controller_ip"
+        uci -q delete "${CFG}.local.pairing_secret"
+        uci -q delete "${CFG}.local.key_fp"
         uci -q set "${CFG}.local.auto_sync_wifi=0"
 
         apply_upstream_ip_config "$AP_IP_MODE" "$STATIC_IP" "$STATIC_MASK" "$STATIC_GW" "$STATIC_DNS" "ap"
@@ -713,6 +738,8 @@ case "$TARGET_MODE" in
         uci -q delete "${CFG}.local.paired_controller_id"
         uci -q delete "${CFG}.local.paired_controller_name"
         uci -q delete "${CFG}.local.paired_controller_ip"
+        uci -q delete "${CFG}.local.pairing_secret"
+        uci -q delete "${CFG}.local.key_fp"
 
         apply_upstream_ip_config "$AP_IP_MODE" "$STATIC_IP" "$STATIC_MASK" "$STATIC_GW" "$STATIC_DNS" "bridge"
         uci -q commit "$CFG"
@@ -758,6 +785,8 @@ case "$TARGET_MODE" in
         uci -q delete "${CFG}.local.paired_controller_id"
         uci -q delete "${CFG}.local.paired_controller_name"
         uci -q delete "${CFG}.local.paired_controller_ip"
+        uci -q delete "${CFG}.local.pairing_secret"
+        uci -q delete "${CFG}.local.key_fp"
         uci -q set "${CFG}.local=settings"
         uci -q set "${CFG}.local.mode=repeater"
         uci -q commit "$CFG"
@@ -841,6 +870,8 @@ case "$TARGET_MODE" in
         uci -q delete "${CFG}.local.paired_controller_id"
         uci -q delete "${CFG}.local.paired_controller_name"
         uci -q delete "${CFG}.local.paired_controller_ip"
+        uci -q delete "${CFG}.local.pairing_secret"
+        uci -q delete "${CFG}.local.key_fp"
 
         uci -q commit "$CFG"
         uci -q commit network
@@ -897,6 +928,8 @@ case "$TARGET_MODE" in
         uci -q delete "${CFG}.local.paired_controller_id"
         uci -q delete "${CFG}.local.paired_controller_name"
         uci -q delete "${CFG}.local.paired_controller_ip"
+        uci -q delete "${CFG}.local.pairing_secret"
+        uci -q delete "${CFG}.local.key_fp"
 
         uci -q commit "$CFG"
         uci -q commit network

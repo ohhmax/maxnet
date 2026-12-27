@@ -97,6 +97,9 @@ if [ "$TARGET_ARCH" = "qualcommbe" ]; then
         for cfg in CONFIG_PSTORE=y CONFIG_PSTORE_COMPRESS=y CONFIG_PSTORE_CONSOLE=y CONFIG_PSTORE_DEFLATE_COMPRESS=y CONFIG_PSTORE_PMSG=y CONFIG_PSTORE_RAM=y CONFIG_REED_SOLOMON=y CONFIG_REED_SOLOMON_DEC8=y CONFIG_REED_SOLOMON_ENC8=y; do
             grep -q "^${cfg}$" "${BUILD_DIR}/target/linux/qualcommbe/config-6.18" || echo "$cfg" >> "${BUILD_DIR}/target/linux/qualcommbe/config-6.18"
         done
+        # Ensure non-secure qcom_q6v5_wcss driver stays enabled for jio/jiorouter qcom,ipq9574-wcss-pil (2.4GHz Wi-Fi)
+        sed -i 's/^# CONFIG_QCOM_Q6V5_WCSS is not set$/CONFIG_QCOM_Q6V5_WCSS=y/' "${BUILD_DIR}/target/linux/qualcommbe/config-6.18"
+        grep -q '^CONFIG_QCOM_Q6V5_WCSS=y$' "${BUILD_DIR}/target/linux/qualcommbe/config-6.18" || echo 'CONFIG_QCOM_Q6V5_WCSS=y' >> "${BUILD_DIR}/target/linux/qualcommbe/config-6.18"
         if [ ! -f "${BUILD_DIR}/target/linux/qualcommbe/dts/ipq9554-jiorouter-ax6000-jidu6j11.dtsi" ]; then
             cp -r "${CUSTOM_DIR}/target/linux/qualcommbe/dts/"* "${BUILD_DIR}/target/linux/qualcommbe/dts/"
             cp -r "${CUSTOM_DIR}/target/linux/qualcommbe/ipq95xx/"* "${BUILD_DIR}/target/linux/qualcommbe/ipq95xx/"
@@ -108,6 +111,10 @@ if [ "$TARGET_ARCH" = "qualcommbe" ]; then
         fi
     else
         cp -r "${CUSTOM_DIR}/target/linux/qualcommbe/"* "${BUILD_DIR}/target/linux/qualcommbe/"
+        if [ -f "${BUILD_DIR}/target/linux/qualcommbe/config-6.18" ]; then
+            sed -i 's/^# CONFIG_QCOM_Q6V5_WCSS is not set$/CONFIG_QCOM_Q6V5_WCSS=y/' "${BUILD_DIR}/target/linux/qualcommbe/config-6.18"
+            grep -q '^CONFIG_QCOM_Q6V5_WCSS=y$' "${BUILD_DIR}/target/linux/qualcommbe/config-6.18" || echo 'CONFIG_QCOM_Q6V5_WCSS=y' >> "${BUILD_DIR}/target/linux/qualcommbe/config-6.18"
+        fi
     fi
 
     echo "[*] Stripping debug symbols in target config-6.18..."
@@ -157,12 +164,24 @@ python3 "${CUSTOM_DIR}/.github/scripts/write_config.py" .config --target "$TARGE
 make defconfig
 python3 "${CUSTOM_DIR}/.github/scripts/write_config.py" .config --target "$TARGET_ARCH"
 make defconfig
+if [ "$TARGET_ARCH" = "qualcommbe" ]; then
+    grep -q '^CONFIG_QCOM_Q6V5_WCSS=y$' target/linux/qualcommbe/config-6.18 || {
+        echo "[!] ERROR: CONFIG_QCOM_Q6V5_WCSS=y missing from target/linux/qualcommbe/config-6.18; 2.4GHz Wi-Fi would fail!" >&2
+        exit 1
+    }
+fi
 
 echo "[*] Downloading sources..."
 make download -j$(nproc)
 
 echo "[*] Compiling OpenWrt Firmware for ${TARGET_NAME}..."
 make -j$(nproc) || make -j1 V=s
+if [ "$TARGET_ARCH" = "qualcommbe" ]; then
+    grep -q '^CONFIG_QCOM_Q6V5_WCSS=y$' build_dir/target-*/linux-qualcommbe_ipq95xx/linux-6.18.*/.config || {
+        echo "[!] ERROR: CONFIG_QCOM_Q6V5_WCSS=y missing from IPQ95xx kernel .config; 2.4GHz Wi-Fi would fail!" >&2
+        exit 1
+    }
+fi
 
 echo "========================================================"
 echo " [+] BUILD COMPLETE! Binaries located in:"

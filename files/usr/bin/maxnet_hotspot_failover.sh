@@ -275,9 +275,16 @@ switch_to_profile() {
         fi
     fi
 
+    if [ -z "$target_dev" ] || ! uci -q get "wireless.${target_dev}" >/dev/null 2>&1; then
+        log_msg "No matching wireless radio for hotspot='$ssid' band=$band dev=$dev"
+        release_switch_lock
+        trap - EXIT INT TERM
+        return 1
+    fi
+
     log_msg "Switching wwan to hotspot='$ssid' dev=$target_dev enc=$enc ip_mode=$ip_mode (freq=${hint_freq})"
 
-    local mesh_role phy_name base_mac sta_mac mapped_enc bl_seen ap_sec own_bssid w_ap live_bssid pend_tok
+    local mesh_role phy_name _rpath base_mac sta_mac ap_mac mapped_enc pmf_mode enc_lc bl_seen ap_sec own_bssid w_ap live_bssid pend_tok _rap _m_ap
     mesh_role=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
     if [ "$req_mode" = "repeater" ] || [ "$req_mode" = "wisp" ]; then
         if [ "$mesh_role" != "$req_mode" ]; then
@@ -334,12 +341,20 @@ switch_to_profile() {
     fi
     uci commit network
 
-    # Distinct local STA MAC
+    # Distinct local STA MAC & AP MAC (resolve phy dynamically; never fall back to hardcoded radio0/radio1 or phy0)
     phy_name=$(iwinfo nl80211 phyname "$target_dev" 2>/dev/null || true)
-    [ -z "$phy_name" ] && phy_name="phy$(printf '%s' "$target_dev" | sed 's/^radio//')"
-    base_mac=$(cat "/sys/class/ieee80211/${phy_name}/macaddress" 2>/dev/null || cat "/sys/class/ieee80211/phy0/macaddress" 2>/dev/null || true)
+    if [ -z "$phy_name" ] && [ -r /etc/board.json ]; then
+        _rpath=$(uci -q get "wireless.${target_dev}.path" 2>/dev/null || true)
+        [ -n "$_rpath" ] && phy_name=$(jq -r --arg p "$_rpath" '.wlan // {} | to_entries[] | select(.value.path == $p) | .key' /etc/board.json 2>/dev/null | head -n 1)
+    fi
+    base_mac=""
+    [ -n "$phy_name" ] && [ -r "/sys/class/ieee80211/${phy_name}/macaddress" ] && base_mac=$(cat "/sys/class/ieee80211/${phy_name}/macaddress" 2>/dev/null || true)
     if [ -n "$base_mac" ]; then
         sta_mac=$(derive_local_mac "$base_mac" 64 || true)
+        if uci -q get "wireless.default_${target_dev}" >/dev/null 2>&1 && [ -z "$(uci -q get "wireless.default_${target_dev}.macaddr" 2>/dev/null || true)" ]; then
+            ap_mac=$(derive_local_mac "$base_mac" 16 || true)
+            [ -n "${ap_mac:-}" ] && uci set "wireless.default_${target_dev}.macaddr=$ap_mac"
+        fi
     fi
 
     uci set wireless.wwan=wifi-iface
@@ -358,6 +373,17 @@ switch_to_profile() {
 
     # Allow auto channel follow on hotspot switch so phone hotspot channel changes never block association
     uci set wireless."$target_dev".channel='auto'
+
+    # Apply shared AP+STA tuning matching wifi_connect
+    for _rap in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+        [ "$(uci -q get "wireless.${_rap}.mode" 2>/dev/null || echo ap)" = "sta" ] && continue
+        uci -q set "wireless.${_rap}.disassoc_low_ack=0"
+        uci -q set "wireless.${_rap}.multicast_to_unicast=0"
+        uci -q set "wireless.${_rap}.isolate=0"
+    done
+    if [ "$(uci -q get "wireless.${target_dev}.band" 2>/dev/null || true)" = "5g" ]; then
+        uci -q set "wireless.${target_dev}.he_mu_beamformer=0"
+    fi
 
     # Blacklist own AP BSSID(s)
     uci -q delete wireless.wwan.bssid_blacklist
@@ -378,18 +404,55 @@ switch_to_profile() {
     done
 
     mapped_enc="none"
-    if [ -n "$key" ] && [ "$enc" != "none" ]; then
-        case "$enc" in
-            *sae*|*wpa3*) mapped_enc="sae-mixed" ;;
-            *mixed*) mapped_enc="psk-mixed" ;;
-            *) mapped_enc="psk2" ;;
+    pmf_mode="0"
+    enc_lc=$(printf '%s' "$enc" | tr 'A-Z' 'a-z')
+    if [ -n "$key" ] && [ "$enc_lc" != "none" ]; then
+        case "$enc_lc" in
+            *sae-mixed*|*wpa2/wpa3*|*mixed*sae*|*sae*mixed*)
+                mapped_enc="sae-mixed"
+                pmf_mode="1"
+                ;;
+            *sae*|*wpa3*|*psk3*)
+                mapped_enc="sae"
+                pmf_mode="2"
+                ;;
+            *mixed*|*wpa/*)
+                mapped_enc="psk-mixed"
+                pmf_mode="0"
+                ;;
+            *)
+                mapped_enc="psk2"
+                pmf_mode="0"
+                ;;
         esac
         uci set wireless.wwan.encryption="$mapped_enc"
         uci set wireless.wwan.key="$key"
+        uci set wireless.wwan.ieee80211w="$pmf_mode"
     else
         uci set wireless.wwan.encryption='none'
+        uci set wireless.wwan.ieee80211w='0'
         uci -q delete wireless.wwan.key
     fi
+
+    # Keep any local APs configured with ssid_source=repeater_mirror in sync with active hotspot profile
+    for _m_ap in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+        [ "$(uci -q get "wireless.${_m_ap}.mode" 2>/dev/null || echo ap)" = "sta" ] && continue
+        [ "$(uci -q get "wireless.${_m_ap}.ssid_source" 2>/dev/null || true)" = "repeater_mirror" ] || continue
+        uci set "wireless.${_m_ap}.ssid=$ssid"
+        uci set "wireless.${_m_ap}.encryption=$mapped_enc"
+        uci set "wireless.${_m_ap}.ieee80211w=$pmf_mode"
+        if [ "$mapped_enc" = "none" ]; then
+            uci -q delete "wireless.${_m_ap}.key"
+        else
+            uci set "wireless.${_m_ap}.key=$key"
+        fi
+        if [ "$mapped_enc" = "none" ] || [ "$mapped_enc" = "sae" ]; then
+            uci -q delete "wireless.${_m_ap}.ieee80211r"
+            uci -q delete "wireless.${_m_ap}.ft_psk_generate_local"
+            uci -q delete "wireless.${_m_ap}.ft_over_ds"
+            uci -q delete "wireless.${_m_ap}.mobility_domain"
+        fi
+    done
 
     uci commit wireless
 

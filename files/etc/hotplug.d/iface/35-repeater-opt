@@ -154,6 +154,18 @@ pin_irq_by_pattern() {
     done
 }
 
+pin_irq_rr_by_pattern() {
+    local pat="$1" masks="$2" exclude="${3:-}" idx=0 count=0 mask="" irq _m
+    for _m in $masks; do count=$((count + 1)); done
+    [ "$count" -gt 0 ] || return 0
+    for irq in $(awk -v re="$pat" -v ex="$exclude" '$0 ~ re && (ex == "" || $0 !~ ex) { gsub(/:/, "", $1); if ($1 ~ /^[0-9]+$/) print $1 }' /proc/interrupts 2>/dev/null); do
+        [ -w "/proc/irq/$irq/smp_affinity" ] || continue
+        mask=$(printf '%s\n' "$masks" | awk -v i="$(( (idx % count) + 1 ))" '{print $i}')
+        echo "$mask" > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
+        idx=$((idx + 1))
+    done
+}
+
 if [ -n "$DEV" ] && [ -d "/sys/class/net/$DEV" ]; then
     iw dev "$DEV" set power_save off 2>/dev/null || true
     tune_netdev "$DEV"
@@ -189,7 +201,7 @@ sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
 if [ "${NCPU:-1}" -ge 4 ]; then
     # Keep AHB ath11k CE/REO GIC Edge IRQs together on CPU0 (avoids CE_HOST_IE_ADDRESS RMW loss)
     pin_irq_by_pattern 'mt7915e|mt7996|mt76' '3' 'ce[0-9]|reo2host|ppdu-end|wbm2host'
-    pin_irq_by_pattern 'qcn9074.*DP_EXT_IRQ|DP_EXT_IRQ.*qcn9074' '2'
+    pin_irq_rr_by_pattern 'qcn9074.*DP_EXT_IRQ|DP_EXT_IRQ.*qcn9074' '2 4 8'
     pin_irq_by_pattern 'mtk_eth|15100000\.ethernet' '1-2' 'ce[0-9]|reo2host|ppdu-end'
 fi
 
@@ -200,14 +212,14 @@ for mtk_dir in /sys/kernel/debug/ieee80211/phy*/mt76; do
     [ -w "$mtk_dir/vow_atf" ] && echo 0 > "$mtk_dir/vow_atf" 2>/dev/null || true
 done
 
-# Balance single-radio AP+STA airtime alternation on shared phy* so download/upload never starve ACKs
+# Balance single-radio AP+STA airtime alternation on shared phy* using healthy Wi-Fi 6 mac80211 AQL limits
 for phy_dbg in /sys/kernel/debug/ieee80211/phy*; do
     [ -w "$phy_dbg/aql_txq_limit" ] || continue
-    echo "0 1500 3500" > "$phy_dbg/aql_txq_limit" 2>/dev/null || true
-    echo "1 2000 4500" > "$phy_dbg/aql_txq_limit" 2>/dev/null || true
-    echo "2 2000 5000" > "$phy_dbg/aql_txq_limit" 2>/dev/null || true
-    echo "3 2000 5000" > "$phy_dbg/aql_txq_limit" 2>/dev/null || true
-    [ -w "$phy_dbg/aql_threshold" ] && echo 2400 > "$phy_dbg/aql_threshold" 2>/dev/null || true
+    echo "0 2000 5000" > "$phy_dbg/aql_txq_limit" 2>/dev/null || true
+    echo "1 5000 12000" > "$phy_dbg/aql_txq_limit" 2>/dev/null || true
+    echo "2 5000 12000" > "$phy_dbg/aql_txq_limit" 2>/dev/null || true
+    echo "3 5000 12000" > "$phy_dbg/aql_txq_limit" 2>/dev/null || true
+    [ -w "$phy_dbg/aql_threshold" ] && echo 24000 > "$phy_dbg/aql_threshold" 2>/dev/null || true
 done
 
 # Bind repeater l3_device into fw4 lan zone rules and apply repeater input guards immediately after wwan gets an IP

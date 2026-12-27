@@ -245,7 +245,7 @@ EOF
             printf '%s\n%s\n' "$LAST_DMESG_TS" "$LAST_DMESG_LINE" > "${DMESG_WM_FILE}.tmp.$$" 2>/dev/null && mv -f "${DMESG_WM_FILE}.tmp.$$" "$DMESG_WM_FILE" 2>/dev/null || rm -f "${DMESG_WM_FILE}.tmp.$$" 2>/dev/null
         fi
     fi
-    DMESG_ERRS=$(printf '%s\n' "$NEW_DMESG" | grep -iE 'kernel panic|fatal|oom-killer|segmentation fault|out of memory|\boops\b|\bBUG:|call trace:|watchdog reset|wdt reset|xhci.*(died|host controller not responding)|ath11k.*(crash|fw assert|failed to|reset)|brownout|over-current' | tail -n 3)
+    DMESG_ERRS=$(printf '%s\n' "$NEW_DMESG" | grep -iE 'kernel panic|fatal|oom-killer|segmentation fault|out of memory|\boops\b|\bBUG:|call trace:|watchdog reset|wdt reset|xhci.*(died|host controller not responding)|ath11k.*(crash|fw assert|failed to|reset)|(mt7915e|mt7996e|mt76).*(timeout|mcu|hang|hung|crash|reset)|brownout|over-current' | tail -n 3)
     DMESG_ALLOC_WARN=$(printf '%s\n' "$NEW_DMESG" | grep -iE 'page allocation failure|order:[3-9].*failed|DMA.*alloc.*fail' | tail -n 2)
     DMESG_WARNS=$(printf '%s\n' "$NEW_DMESG" | grep -iE 'warn|error|fail|downshift|check cabling|under-voltage|thermal.*throttl|bad block|ecc.*error|crc.*error' | grep -v -iE 'loop|link|page allocation failure' | tail -n 3)
 

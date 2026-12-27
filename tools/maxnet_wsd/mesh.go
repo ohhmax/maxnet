@@ -25,11 +25,13 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -94,10 +96,23 @@ var (
 	meshHTTPClient      = &http.Client{Timeout: 5 * time.Second, Transport: meshTransport}
 	meshProbeClient     = &http.Client{Timeout: 1500 * time.Millisecond, Transport: meshProbeTransport}
 	meshChClient        = &http.Client{Timeout: 3 * time.Second, Transport: meshTransport}
-	lastFallbackProbeAt    time.Time
-	fallbackProbeMu        sync.Mutex
-	meshAutoJoinWindowMu   sync.Mutex
+	lastFallbackProbeAt     time.Time
+	fallbackProbeMu         sync.Mutex
+	meshAutoJoinWindowMu    sync.Mutex
 	meshAutoJoinWindowUntil time.Time
+	repeaterCredRollbackPath = "/tmp/maxnet_repeater_cred_rollback.json"
+	wifiHotspotsPath         = "/etc/maxnet_wifi_hotspots.json"
+	repeaterUpstreamGatewayFn = readRepeaterUpstreamGateways
+	uciGetFn                  = uciGetExec
+	uciBatchFn                = uciBatchExec
+	uciShowWirelessFn         = uciShowWirelessExec
+	meshSyncSeq               int64
+	pendingSyncMu             sync.Mutex
+	pendingSyncLastAt         = make(map[string]time.Time)
+	pendingSyncMeta           = make(map[string]MeshSyncOptions)
+	mainWifiSSIDMu            sync.Mutex
+	lastMainWifiSSID2g        string
+	lastMainWifiSSID5g        string
 )
 
 func openMeshAutoJoinWindow(d time.Duration) {
@@ -145,7 +160,9 @@ func updateMeshPeerFields(apID string, fn func(*MeshPeer)) error {
 		prev.KeyFP == cur.KeyFP &&
 		prev.PairedAt == cur.PairedAt &&
 		prev.CustomWifi == cur.CustomWifi &&
-		prev.LastSyncAt == cur.LastSyncAt
+		prev.LastSyncAt == cur.LastSyncAt &&
+		prev.PendingSyncVer == cur.PendingSyncVer &&
+		prev.PendingSyncSrc == cur.PendingSyncSrc
 	if unchanged {
 		peerStoreMu.Unlock()
 		return nil
@@ -447,17 +464,19 @@ func pushPeerWanReportToController(ctrlIP, secret, ctrlID string) {
 }
 
 type MeshPeer struct {
-	ApID       string `json:"ap_id"`
-	Section    string `json:"section"`
-	Name       string `json:"name"`
-	Model      string `json:"model,omitempty"`
-	Mode       string `json:"mode,omitempty"`
-	IP         string `json:"ip"`
-	SharedKey  string `json:"-"`
-	KeyFP      string `json:"key_fp,omitempty"`
-	PairedAt   int64  `json:"paired_at"`
-	CustomWifi bool   `json:"custom_wifi"`
-	LastSyncAt int64  `json:"last_sync_at,omitempty"`
+	ApID           string `json:"ap_id"`
+	Section        string `json:"section"`
+	Name           string `json:"name"`
+	Model          string `json:"model,omitempty"`
+	Mode           string `json:"mode,omitempty"`
+	IP             string `json:"ip"`
+	SharedKey      string `json:"-"`
+	KeyFP          string `json:"key_fp,omitempty"`
+	PairedAt       int64  `json:"paired_at"`
+	CustomWifi     bool   `json:"custom_wifi"`
+	LastSyncAt     int64  `json:"last_sync_at,omitempty"`
+	PendingSyncVer int64  `json:"pending_sync_ver,omitempty"`
+	PendingSyncSrc string `json:"pending_sync_src,omitempty"`
 }
 
 type MeshChallengeEntry struct {
@@ -672,7 +691,13 @@ func ensureMeshConfigExists() {
 	_ = os.WriteFile(meshConfigPath, []byte(content), 0600)
 }
 
-func uciGet(key string) string {
+type uciOp struct {
+	del bool
+	key string
+	val string
+}
+
+func uciGetExec(key string) string {
 	out, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", key)
 	if err != nil {
 		return ""
@@ -680,36 +705,72 @@ func uciGet(key string) string {
 	return strings.TrimSpace(string(out))
 }
 
+func uciGet(key string) string {
+	return uciGetFn(key)
+}
+
+func uciShowWirelessExec() (string, error) {
+	out, err := outputCmdTimeout(5*time.Second, "uci", "-q", "show", "wireless")
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func uciBatchExec(cfg string, ops []uciOp) error {
+	if len(ops) == 0 {
+		return nil
+	}
+	var batchBuf strings.Builder
+	for _, op := range ops {
+		if strings.ContainsAny(op.key+op.val, "\r\n") {
+			return errors.New("UCI batch rejected control newline in value")
+		}
+		if op.del {
+			batchBuf.WriteString("delete ")
+			batchBuf.WriteString(op.key)
+			batchBuf.WriteByte('\n')
+		} else {
+			batchBuf.WriteString("set ")
+			batchBuf.WriteString(op.key)
+			batchBuf.WriteString("='")
+			batchBuf.WriteString(strings.ReplaceAll(op.val, "'", "'\\''"))
+			batchBuf.WriteString("'\n")
+		}
+	}
+	batchBuf.WriteString("commit ")
+	batchBuf.WriteString(cfg)
+	batchBuf.WriteByte('\n')
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	cmd := exec.CommandContext(ctx, "uci", "-q", "batch")
+	cmd.Stdin = strings.NewReader(batchBuf.String())
+	err := cmd.Run()
+	cancel()
+	if err == nil && cfg == "maxnet_mesh" {
+		_ = os.Chmod(meshConfigPath, 0600)
+	}
+	return err
+}
+
+func uciBatch(cfg string, ops []uciOp) error {
+	return uciBatchFn(cfg, ops)
+}
+
 func uciSet(cfg string, pairs [][2]string) error {
 	if len(pairs) == 0 {
 		return nil
 	}
 	canBatch := true
-	var batchBuf strings.Builder
+	ops := make([]uciOp, 0, len(pairs))
 	for _, p := range pairs {
 		if strings.ContainsAny(p[0]+p[1], "\r\n") {
 			canBatch = false
 			break
 		}
-		batchBuf.WriteString("set ")
-		batchBuf.WriteString(p[0])
-		batchBuf.WriteString("='")
-		batchBuf.WriteString(strings.ReplaceAll(p[1], "'", "'\\''"))
-		batchBuf.WriteString("'\n")
+		ops = append(ops, uciOp{key: p[0], val: p[1]})
 	}
 	if canBatch {
-		batchBuf.WriteString("commit ")
-		batchBuf.WriteString(cfg)
-		batchBuf.WriteByte('\n')
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		cmd := exec.CommandContext(ctx, "uci", "-q", "batch")
-		cmd.Stdin = strings.NewReader(batchBuf.String())
-		err := cmd.Run()
-		cancel()
-		if err == nil {
-			if cfg == "maxnet_mesh" {
-				_ = os.Chmod(meshConfigPath, 0600)
-			}
+		if err := uciBatch(cfg, ops); err == nil {
 			return nil
 		}
 	}
@@ -836,6 +897,110 @@ func getLocalFirmware() string {
 	return fw
 }
 
+func isRepeaterStaIface(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(n, "-sta") || strings.HasPrefix(n, "wwan")
+}
+
+func discoverActiveStaIfaces() []string {
+	entries, err := os.ReadDir("/sys/class/net")
+	if err != nil {
+		return nil
+	}
+	var active []string
+	var fallback []string
+	for _, e := range entries {
+		name := e.Name()
+		if !isRepeaterStaIface(name) {
+			continue
+		}
+		iface, ierr := net.InterfaceByName(name)
+		if ierr != nil {
+			continue
+		}
+		if iface.Flags&net.FlagUp != 0 {
+			active = append(active, name)
+		} else {
+			fallback = append(fallback, name)
+		}
+	}
+	sort.Strings(active)
+	if len(active) > 0 {
+		return active
+	}
+	sort.Strings(fallback)
+	return fallback
+}
+
+func readRepeaterUpstreamGateways() []string {
+	seen := make(map[string]bool)
+	var gws []string
+	addGW := func(ip string) {
+		ip = strings.TrimSpace(ip)
+		if i := strings.IndexByte(ip, '%'); i > 0 {
+			ip = ip[:i]
+		}
+		parsed := net.ParseIP(ip)
+		if parsed == nil || parsed.IsUnspecified() || parsed.IsLoopback() || seen[ip] {
+			return
+		}
+		seen[ip] = true
+		gws = append(gws, ip)
+	}
+	if data, err := os.ReadFile("/proc/net/route"); err == nil {
+		for idx, line := range strings.Split(string(data), "\n") {
+			if idx == 0 {
+				continue
+			}
+			f := strings.Fields(line)
+			if len(f) < 4 || f[1] != "00000000" || len(f[2]) != 8 || !isRepeaterStaIface(f[0]) {
+				continue
+			}
+			flags, ferr := strconv.ParseUint(f[3], 16, 64)
+			if ferr != nil || (flags&0x3) != 0x3 {
+				continue
+			}
+			if b, derr := hex.DecodeString(f[2]); derr == nil && len(b) == 4 {
+				addGW(net.IPv4(b[3], b[2], b[1], b[0]).String())
+			}
+		}
+	}
+	if out, err := outputCmdTimeout(3*time.Second, "ip", "-6", "route", "show", "default"); err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			f := strings.Fields(line)
+			var gw, dev string
+			for i := 0; i < len(f)-1; i++ {
+				if f[i] == "via" {
+					gw = f[i+1]
+				} else if f[i] == "dev" {
+					dev = f[i+1]
+				}
+			}
+			if gw != "" && isRepeaterStaIface(dev) {
+				addGW(gw)
+			}
+		}
+	}
+	return gws
+}
+
+func isRepeaterUpstreamGateway(callerIP string) bool {
+	ip := strings.TrimSpace(callerIP)
+	if i := strings.IndexByte(ip, '%'); i > 0 {
+		ip = ip[:i]
+	}
+	parsed := net.ParseIP(ip)
+	if parsed == nil || parsed.IsLoopback() || parsed.IsUnspecified() {
+		return false
+	}
+	for _, gw := range repeaterUpstreamGatewayFn() {
+		if strings.EqualFold(gw, ip) {
+			return true
+		}
+	}
+	return false
+}
+
 func getLocalLanIP() string {
 	if uciGet("maxnet_mesh.local.mode") == "repeater" && uciGet("network.repeater_bridge.proto") == "relay" {
 		if b, err := os.ReadFile("/tmp/maxnet_repeater_active_ip"); err == nil {
@@ -843,7 +1008,7 @@ func getLocalLanIP() string {
 				return repIP
 			}
 		}
-		for _, ifName := range []string{"phy1-sta0", "phy0-sta0"} {
+		for _, ifName := range discoverActiveStaIfaces() {
 			if iface, err := net.InterfaceByName(ifName); err == nil {
 				if addrs, err := iface.Addrs(); err == nil {
 					for _, addr := range addrs {
@@ -1143,7 +1308,7 @@ func getLocalMeshHello() MeshDiscoveryMsg {
 		IP:           getLocalLanIP(),
 		HttpPort:     80,
 		WsdPort:      7682,
-		Paired:       ctrlID != "" && secret != "" && isMeshSatelliteNode(mode, ctrlID),
+		Paired:       ctrlID != "" && secret != "" && isManageableMeshNode(mode, ctrlID),
 		ControllerID: ctrlID,
 		KeyFP:        fp,
 		StaMACs:      readLocalWifiStaMACs(),
@@ -1233,6 +1398,10 @@ func ensurePeerStoreLoadedLocked() {
 				p.CustomWifi = rhs == "1" || rhs == "true"
 			case "last_sync_at":
 				p.LastSyncAt, _ = strconv.ParseInt(rhs, 10, 64)
+			case "pending_sync_ver":
+				p.PendingSyncVer, _ = strconv.ParseInt(rhs, 10, 64)
+			case "pending_sync_src":
+				p.PendingSyncSrc = rhs
 			}
 		}
 	}
@@ -1314,6 +1483,8 @@ func appendPeerUCIPairs(pairs [][2]string, p MeshPeer) [][2]string {
 		[2]string{"maxnet_mesh." + sec + ".paired_at", strconv.FormatInt(p.PairedAt, 10)},
 		[2]string{"maxnet_mesh." + sec + ".custom_wifi", customStr},
 		[2]string{"maxnet_mesh." + sec + ".last_sync_at", strconv.FormatInt(p.LastSyncAt, 10)},
+		[2]string{"maxnet_mesh." + sec + ".pending_sync_ver", strconv.FormatInt(p.PendingSyncVer, 10)},
+		[2]string{"maxnet_mesh." + sec + ".pending_sync_src", p.PendingSyncSrc},
 	)
 }
 
@@ -1398,7 +1569,9 @@ func saveMeshPeerMode(p MeshPeer, deferred bool) error {
 		prev.KeyFP == p.KeyFP &&
 		prev.PairedAt == p.PairedAt &&
 		prev.CustomWifi == p.CustomWifi &&
-		prev.LastSyncAt == p.LastSyncAt
+		prev.LastSyncAt == p.LastSyncAt &&
+		prev.PendingSyncVer == p.PendingSyncVer &&
+		prev.PendingSyncSrc == p.PendingSyncSrc
 	peerStoreMap[p.ApID] = p
 	if unchanged {
 		peerStoreMu.Unlock()
@@ -1627,6 +1800,19 @@ func readLanBroadcastAddrs(selfIP string) []string {
 			}
 		}
 	}
+	if uciGet("maxnet_mesh.local.mode") == "repeater" || len(out) == 1 {
+		for _, ifName := range discoverActiveStaIfaces() {
+			if iface, err := net.InterfaceByName(ifName); err == nil {
+				if addrs, aerr := iface.Addrs(); aerr == nil {
+					for _, a := range addrs {
+						if ipNet, ok := a.(*net.IPNet); ok {
+							addBcast(ipNet.IP, ipNet.Mask)
+						}
+					}
+				}
+			}
+		}
+	}
 	if len(out) == 1 {
 		if ip := net.ParseIP(selfIP).To4(); ip != nil {
 			s := fmt.Sprintf("%d.%d.%d.255", ip[0], ip[1], ip[2])
@@ -1750,8 +1936,19 @@ func discoverLANMaxnetNodes() []MeshDiscoveryMsg {
 		_ = pc.Close()
 	}
 	if pc6, err := net.ListenPacket("udp6", ":0"); err == nil {
-		if ua6, uerr := net.ResolveUDPAddr("udp6", fmt.Sprintf("[ff02::1%%br-lan]:%d", meshDiscoveryPort)); uerr == nil {
-			_, _ = pc6.WriteTo(reqBytes, ua6)
+		mcastIfaces := []string{"br-lan"}
+		if uciGet("maxnet_mesh.local.mode") == "repeater" {
+			mcastIfaces = append(mcastIfaces, discoverActiveStaIfaces()...)
+		}
+		sent6 := false
+		for _, ifName := range mcastIfaces {
+			if ua6, uerr := net.ResolveUDPAddr("udp6", fmt.Sprintf("[ff02::1%%%s]:%d", ifName, meshDiscoveryPort)); uerr == nil {
+				if _, werr := pc6.WriteTo(reqBytes, ua6); werr == nil {
+					sent6 = true
+				}
+			}
+		}
+		if sent6 {
 			_ = pc6.SetReadDeadline(time.Now().Add(350 * time.Millisecond))
 			buf := make([]byte, 2048)
 			for {
@@ -1884,9 +2081,9 @@ func callEncryptedAPEndpoint(apIP, path, rawKey, apID string, inner interface{})
 var allowLoopbackAutoBondForTest bool
 
 func findRadioByBand(band string) string {
-	out, err := outputCmdTimeout(5*time.Second, "uci", "-q", "show", "wireless")
+	out, err := uciShowWirelessFn()
 	if err == nil {
-		for _, line := range strings.Split(string(out), "\n") {
+		for _, line := range strings.Split(out, "\n") {
 			line = strings.TrimSpace(line)
 			if !strings.HasSuffix(line, "=wifi-device") {
 				continue
@@ -1897,10 +2094,7 @@ func findRadioByBand(band string) string {
 			}
 		}
 	}
-	if band == "5g" {
-		return "radio1"
-	}
-	return "radio0"
+	return ""
 }
 
 func findAPSection(radio string) string {
@@ -2234,33 +2428,73 @@ func hostapdSupportsBssTransition() bool {
 	return hostapdHasBssTm
 }
 
-func applyBandRoamingUCI(apSec, enc, mobDomain string, enable bool) bool {
-	if uciGet("wireless."+apSec) == "" {
-		return false
+func computeBandFTPolicy(enc string, hasR0R1 bool) (ftEnabled bool, ftPSKLocal bool) {
+	e := strings.ToLower(strings.TrimSpace(enc))
+	switch {
+	case e == "" || e == "none":
+		return false, false
+	case strings.HasPrefix(e, "psk"):
+		return true, true
+	case strings.HasPrefix(e, "sae-mixed"):
+		return true, true
+	case strings.HasPrefix(e, "sae"):
+		// Pure WPA3-SAE cannot use ft_psk_generate_local without explicit r0kh/r1kh keys.
+		if hasR0R1 {
+			return true, false
+		}
+		return false, false
+	default:
+		return false, false
 	}
-	changed := false
+}
+
+func ieee80211wForEnc(enc string) (val string, shouldDelete bool) {
+	e := strings.ToLower(strings.TrimSpace(enc))
+	switch {
+	case strings.HasPrefix(e, "sae-mixed"):
+		return "1", false
+	case strings.HasPrefix(e, "sae"):
+		return "2", false
+	case e == "" || e == "none":
+		return "", true
+	default:
+		return "0", false
+	}
+}
+
+func buildBandRoamingUCIOps(apSec, enc, mobDomain string, enable bool) []uciOp {
+	if apSec == "" || uciGet("wireless."+apSec) == "" {
+		return nil
+	}
+	var ops []uciOp
 	setIf := func(opt, val string) {
-		if uciGet("wireless."+apSec+"."+opt) != val {
-			_ = runCmdTimeout(5*time.Second, "uci", "-q", "set", "wireless."+apSec+"."+opt+"="+val)
-			changed = true
+		key := "wireless." + apSec + "." + opt
+		if uciGet(key) != val {
+			ops = append(ops, uciOp{key: key, val: val})
 		}
 	}
 	delIf := func(opt string) {
-		if uciGet("wireless."+apSec+"."+opt) != "" {
-			_ = runCmdTimeout(5*time.Second, "uci", "-q", "delete", "wireless."+apSec+"."+opt)
-			changed = true
+		key := "wireless." + apSec + "." + opt
+		if uciGet(key) != "" {
+			ops = append(ops, uciOp{del: true, key: key})
 		}
 	}
 	if enable {
-		ftEn := "1"
-		if enc == "" || enc == "none" {
-			ftEn = "0"
-		}
-		setIf("ieee80211r", ftEn)
-		if ftEn == "1" {
-			setIf("ft_over_ds", "1")
-			setIf("ft_psk_generate_local", "1")
+		hasR0R1 := uciGet("wireless."+apSec+".r0kh") != "" && uciGet("wireless."+apSec+".r1kh") != ""
+		ftEn, ftPSKLocal := computeBandFTPolicy(enc, hasR0R1)
+		if ftEn {
+			setIf("ieee80211r", "1")
+			setIf("ft_over_ds", "0")
+			setIf("reassociation_deadline", "20000")
+			if ftPSKLocal {
+				setIf("ft_psk_generate_local", "1")
+			} else {
+				delIf("ft_psk_generate_local")
+			}
 			setIf("mobility_domain", mobDomain)
+		} else {
+			setIf("ieee80211r", "0")
+			delIf("ft_psk_generate_local")
 		}
 		setIf("ieee80211k", "1")
 		setIf("rrm_neighbor_report", "1")
@@ -2270,7 +2504,8 @@ func applyBandRoamingUCI(apSec, enc, mobDomain string, enable bool) bool {
 		if uciGet("wireless."+apSec+".isolate") == "" {
 			setIf("isolate", "0")
 		}
-		setIf("disassoc_low_ack", "1")
+		// Avoid kicking sleeping mobile clients on low ack counts.
+		setIf("disassoc_low_ack", "0")
 		if hostapdSupportsBssTransition() {
 			setIf("bss_transition", "1")
 		} else {
@@ -2278,39 +2513,52 @@ func applyBandRoamingUCI(apSec, enc, mobDomain string, enable bool) bool {
 		}
 	} else {
 		setIf("ieee80211r", "0")
+		delIf("ft_psk_generate_local")
+		setIf("disassoc_low_ack", "0")
 	}
-	return changed
+	return ops
+}
+
+func applyBandRoamingUCI(apSec, enc, mobDomain string, enable bool) bool {
+	ops := buildBandRoamingUCIOps(apSec, enc, mobDomain, enable)
+	if len(ops) == 0 {
+		return false
+	}
+	_ = uciBatch("wireless", ops)
+	return true
 }
 
 func syncControllerLocalRoaming(mobDomain string, enable bool) {
-	changed := false
+	var ops []uciOp
 	for _, band := range []string{"2g", "5g"} {
 		radio := findRadioByBand(band)
-		if uciGet("wireless."+radio) == "" {
+		if radio == "" || uciGet("wireless."+radio) == "" {
 			continue
 		}
 		apSec := findAPSection(radio)
 		enc := uciGet("wireless." + apSec + ".encryption")
-		if applyBandRoamingUCI(apSec, enc, mobDomain, enable) {
-			changed = true
-		}
+		ops = append(ops, buildBandRoamingUCIOps(apSec, enc, mobDomain, enable)...)
 	}
-	if changed {
-		_ = runCmdTimeout(10*time.Second, "uci", "-q", "commit", "wireless")
-		go func() {
-			time.Sleep(150 * time.Millisecond)
-			_ = runCmdTimeout(20*time.Second, "/sbin/wifi", "reload")
-		}()
+	if len(ops) > 0 {
+		if err := uciBatch("wireless", ops); err == nil {
+			go func() {
+				time.Sleep(150 * time.Millisecond)
+				_ = runCmdTimeout(20*time.Second, "/sbin/wifi", "reload")
+			}()
+		}
 	}
 }
 
 func readMainWifiSyncParams() map[string]interface{} {
 	bandSnap := func(band string) (bool, string, string, string, bool, string, string) {
 		radio := findRadioByBand(band)
+		if radio == "" || uciGet("wireless."+radio) == "" {
+			return false, "", "none", "", false, "", ""
+		}
 		apSec := findAPSection(radio)
 		rDis := uciGet("wireless." + radio + ".disabled")
 		iDis := uciGet("wireless." + apSec + ".disabled")
-		en := uciGet("wireless."+radio) != "" && rDis != "1" && iDis != "1"
+		en := rDis != "1" && iDis != "1"
 		ssid := uciGet("wireless." + apSec + ".ssid")
 		enc := uciGet("wireless." + apSec + ".encryption")
 		if enc == "" {
@@ -2337,7 +2585,12 @@ func readMainWifiSyncParams() map[string]interface{} {
 		"mobility_domain": mobDomain,
 	}
 	r5 := findRadioByBand("5g")
-	he160Raw := strings.TrimSpace(uciGet("wireless." + r5 + ".he160_enabled"))
+	he160Raw := ""
+	baseHt5 := ""
+	if r5 != "" {
+		he160Raw = strings.TrimSpace(uciGet("wireless." + r5 + ".he160_enabled"))
+		baseHt5 = strings.TrimSpace(uciGet("wireless." + r5 + ".base_htmode"))
+	}
 	if he160Raw == "" {
 		if strings.Contains(strings.ToUpper(ht5), "160") {
 			he160Raw = "1"
@@ -2345,7 +2598,7 @@ func readMainWifiSyncParams() map[string]interface{} {
 			he160Raw = "0"
 		}
 	}
-	baseHt5 := strings.TrimSpace(uciGet("wireless." + r5 + ".base_htmode"))
+	baseHt5 = strings.TrimSpace(baseHt5)
 	if baseHt5 == "" {
 		if strings.EqualFold(ht5, "VHT160") {
 			baseHt5 = "VHT80"
@@ -2423,7 +2676,7 @@ func readControllerRadioContext() (ctrl2g, ctrl5g, ht2g, ht5g, country string) {
 	iwLoaded := false
 	readBand := func(band string) (string, string, string) {
 		radio := findRadioByBand(band)
-		if uciGet("wireless."+radio) == "" {
+		if radio == "" || uciGet("wireless."+radio) == "" {
 			return "", "", ""
 		}
 		ch := strings.TrimSpace(uciGet("wireless." + radio + ".channel"))
@@ -2462,7 +2715,8 @@ func channels2gOverlap(a, b int, wide bool) bool {
 	}
 	sep := 5
 	if wide {
-		sep = 8
+		// 40 MHz bonded channels span ~40 MHz (need 9-channel / 45 MHz center separation; 1 and 11 have diff=10).
+		sep = 9
 	}
 	return diff < sep
 }
@@ -2561,7 +2815,8 @@ func fiveGigPoolForCountry(country string) []string {
 	c := strings.ToUpper(strings.TrimSpace(country))
 	switch c {
 	case "IN":
-		return []string{"36", "149"}
+		// Prefer non-DFS 36 first, then 149 for HE80; DFS 100 is preferred ahead of 149 when HE160 is enabled (score +3 penalty on non-160).
+		return []string{"36", "149", "100", "116", "132"}
 	case "JP", "DE", "FR", "IT", "ES", "NL", "BE", "AT", "CH", "SE", "NO", "DK", "FI", "PL", "CZ", "PT", "GR", "IE", "GB", "UK", "HU", "RO":
 		return []string{"36", "52", "100", "132"}
 	default:
@@ -2836,7 +3091,12 @@ func buildMainWifiSyncParamsForPeer(baseParams map[string]interface{}, plan *Mes
 			if ht5, _ := out["htmode_5g"].(string); strings.Contains(strings.ToUpper(ht5), "160") {
 				cc5, _ := out["country_5g"].(string)
 				if cc5 == "" {
-					cc5 = "US"
+					if r5 := findRadioByBand("5g"); r5 != "" {
+						cc5 = strings.ToUpper(strings.TrimSpace(uciGet("wireless." + r5 + ".country")))
+					}
+					if cc5 == "" {
+						cc5 = "IN"
+					}
 				}
 				if !countryCan160Channel(cc5, plan.Ch5g) {
 					if strings.EqualFold(ht5, "VHT160") {
@@ -2854,19 +3114,73 @@ func buildMainWifiSyncParamsForPeer(baseParams map[string]interface{}, plan *Mes
 	return out
 }
 
-var errPeerCustomWifi = errors.New("custom Wi-Fi enabled on peer")
+type MeshSyncOptions struct {
+	Source    string
+	OldSSID2g string
+	OldSSID5g string
+	OldSSID   string
+}
 
-func syncMainWifiToPeerWithPlan(peer MeshPeer, baseParams map[string]interface{}, plan *MeshChannelPlan, multiNode bool, forceSync bool) error {
+type MeshSyncSummary struct {
+	Synced  int
+	Skipped int
+	Failed  int
+	Pending int
+	Warning string
+}
+
+var (
+	errPeerCustomWifi  = errors.New("custom Wi-Fi enabled on peer")
+	errPeerSyncSkipped = errors.New("sync skipped by peer")
+)
+
+func prepareSyncParamsForPeer(peer MeshPeer, baseParams map[string]interface{}, plan *MeshChannelPlan, multiNode bool, forceSync bool, opts MeshSyncOptions) map[string]interface{} {
+	isRepeater := normalizeOperationMode(peer.Mode) == "repeater"
+	if isRepeater {
+		// Repeaters share a physical radio with their upstream STA; never send channel/htmode/country/disabled overrides.
+		plan = nil
+		multiNode = false
+	}
+	params := buildMainWifiSyncParamsForPeer(baseParams, plan, multiNode)
+	if isRepeater {
+		for _, k := range []string{
+			"channel_2g", "channel_5g",
+			"htmode_2g", "htmode_5g",
+			"base_htmode_5g", "he160_enabled",
+			"country_2g", "country_5g", "country",
+			"enable_2g", "enable_5g",
+		} {
+			delete(params, k)
+		}
+		params["preserve_radio"] = true
+	}
+	if opts.Source != "" {
+		params["sync_source"] = opts.Source
+	}
+	if opts.OldSSID2g != "" {
+		params["old_ssid_2g"] = opts.OldSSID2g
+	}
+	if opts.OldSSID5g != "" {
+		params["old_ssid_5g"] = opts.OldSSID5g
+	}
+	if opts.OldSSID != "" {
+		params["old_ssid"] = opts.OldSSID
+	}
+	if forceSync {
+		params["force_sync"] = true
+	}
+	return params
+}
+
+func syncMainWifiToPeerWithOpts(peer MeshPeer, baseParams map[string]interface{}, plan *MeshChannelPlan, multiNode bool, forceSync bool, opts MeshSyncOptions) error {
 	if peer.SharedKey == "" || peer.IP == "" {
 		return errors.New("peer missing pairing key or IP")
 	}
 	if peer.CustomWifi && !forceSync {
 		return errPeerCustomWifi
 	}
-	params := buildMainWifiSyncParamsForPeer(baseParams, plan, multiNode)
-	if forceSync {
-		params["force_sync"] = true
-	}
+	attemptedVer := peer.PendingSyncVer
+	params := prepareSyncParamsForPeer(peer, baseParams, plan, multiNode, forceSync, opts)
 	dec, err := callEncryptedAPEndpoint(peer.IP, "/mesh/rpc", peer.SharedKey, peer.ApID, map[string]interface{}{
 		"action": "set_wifi",
 		"params": params,
@@ -2875,8 +3189,10 @@ func syncMainWifiToPeerWithPlan(peer MeshPeer, baseParams map[string]interface{}
 		return err
 	}
 	var out struct {
-		Status  string `json:"status"`
-		Message string `json:"message"`
+		Status     string `json:"status"`
+		Message    string `json:"message"`
+		Skipped    bool   `json:"skipped"`
+		SkipReason string `json:"skip_reason"`
 	}
 	if err := json.Unmarshal(dec, &out); err != nil {
 		return fmt.Errorf("invalid set_wifi RPC reply: %w", err)
@@ -2884,14 +3200,46 @@ func syncMainWifiToPeerWithPlan(peer MeshPeer, baseParams map[string]interface{}
 	if out.Status == "error" {
 		return errors.New(out.Message)
 	}
+	if out.Skipped {
+		reason := strings.TrimSpace(out.SkipReason)
+		if reason == "" {
+			reason = strings.TrimSpace(out.Message)
+		}
+		if reason == "" {
+			reason = "user-configured Wi-Fi protected"
+		}
+		if attemptedVer > 0 {
+			_ = updateMeshPeerFields(peer.ApID, func(cur *MeshPeer) {
+				if cur.PendingSyncVer <= attemptedVer {
+					cur.PendingSyncVer = 0
+					cur.PendingSyncSrc = ""
+				}
+			})
+			pendingSyncMu.Lock()
+			delete(pendingSyncMeta, strings.ToLower(peer.ApID))
+			pendingSyncMu.Unlock()
+		}
+		return fmt.Errorf("%w: %s", errPeerSyncSkipped, reason)
+	}
 	nowTS := time.Now().Unix()
 	_ = updateMeshPeerFields(peer.ApID, func(cur *MeshPeer) {
 		cur.LastSyncAt = nowTS
 		if forceSync {
 			cur.CustomWifi = false
 		}
+		if cur.PendingSyncVer <= attemptedVer {
+			cur.PendingSyncVer = 0
+			cur.PendingSyncSrc = ""
+		}
 	})
+	pendingSyncMu.Lock()
+	delete(pendingSyncMeta, strings.ToLower(peer.ApID))
+	pendingSyncMu.Unlock()
 	return nil
+}
+
+func syncMainWifiToPeerWithPlan(peer MeshPeer, baseParams map[string]interface{}, plan *MeshChannelPlan, multiNode bool, forceSync bool) error {
+	return syncMainWifiToPeerWithOpts(peer, baseParams, plan, multiNode, forceSync, MeshSyncOptions{})
 }
 
 func syncMainWifiToPeer(peer MeshPeer, forceSync ...bool) error {
@@ -2905,16 +3253,42 @@ func syncMainWifiToPeer(peer MeshPeer, forceSync ...bool) error {
 	peers := loadMeshPeers()
 	plans := buildActiveMeshChannelPlan(peers)
 	var planPtr *MeshChannelPlan
-	if pl, ok := plans[strings.ToLower(peer.ApID)]; ok {
-		planPtr = &pl
+	if normalizeOperationMode(peer.Mode) != "repeater" {
+		if pl, ok := plans[strings.ToLower(peer.ApID)]; ok {
+			planPtr = &pl
+		}
 	}
-	return syncMainWifiToPeerWithPlan(peer, readMainWifiSyncParams(), planPtr, len(peers) >= 2, force)
+	opts := MeshSyncOptions{}
+	if peer.PendingSyncSrc != "" {
+		opts.Source = peer.PendingSyncSrc
+		pendingSyncMu.Lock()
+		if meta, ok := pendingSyncMeta[strings.ToLower(peer.ApID)]; ok {
+			opts = meta
+		}
+		pendingSyncMu.Unlock()
+	}
+	return syncMainWifiToPeerWithOpts(peer, readMainWifiSyncParams(), planPtr, len(peers) >= 2, force, opts)
 }
 
-func syncMainWifiToAllPeers(forceSync ...bool) (int, error) {
-	force := len(forceSync) > 0 && forceSync[0]
+func triggerPendingPeerSync(peer MeshPeer) {
+	id := strings.ToLower(strings.TrimSpace(peer.ApID))
+	if id == "" || peer.PendingSyncVer <= 0 || peer.CustomWifi || peer.SharedKey == "" || peer.IP == "" {
+		return
+	}
+	pendingSyncMu.Lock()
+	if last, ok := pendingSyncLastAt[id]; ok && time.Since(last) < 15*time.Second {
+		pendingSyncMu.Unlock()
+		return
+	}
+	pendingSyncLastAt[id] = time.Now()
+	pendingSyncMu.Unlock()
+	_ = syncMainWifiToPeer(peer, false)
+}
+
+func syncMainWifiToAllPeersOpts(forceSync bool, opts MeshSyncOptions) (MeshSyncSummary, error) {
+	var sum MeshSyncSummary
 	if normalizeOperationMode(uciGet("maxnet_mesh.local.mode")) != "router" {
-		return 0, nil
+		return sum, nil
 	}
 	peers := loadMeshPeers()
 	if len(peers) > 0 {
@@ -2922,45 +3296,122 @@ func syncMainWifiToAllPeers(forceSync ...bool) (int, error) {
 		syncControllerLocalRoaming(computeMobilityDomain(getLocalDeviceID()), roamEn)
 	}
 	baseParams := readMainWifiSyncParams()
-	plans := buildActiveMeshChannelPlan(peers)
-	multiNode := len(peers) >= 2
+	cur2, _ := baseParams["ssid_2g"].(string)
+	cur5, _ := baseParams["ssid_5g"].(string)
+	mainWifiSSIDMu.Lock()
+	if opts.OldSSID2g == "" && lastMainWifiSSID2g != "" && lastMainWifiSSID2g != cur2 {
+		opts.OldSSID2g = lastMainWifiSSID2g
+	}
+	if opts.OldSSID5g == "" && lastMainWifiSSID5g != "" && lastMainWifiSSID5g != cur5 {
+		opts.OldSSID5g = lastMainWifiSSID5g
+	}
+	if cur2 != "" {
+		lastMainWifiSSID2g = cur2
+	}
+	if cur5 != "" {
+		lastMainWifiSSID5g = cur5
+	}
+	mainWifiSSIDMu.Unlock()
 
-	var synced int
+	var syncVer int64
+	if opts.Source == "main_router_cred_update" {
+		syncVer = atomic.AddInt64(&meshSyncSeq, time.Now().UnixNano()%1000+1)
+		if syncVer <= 0 {
+			syncVer = time.Now().UnixNano()
+		}
+		for i := range peers {
+			if peers[i].CustomWifi && !forceSync {
+				continue
+			}
+			peers[i].PendingSyncVer = syncVer
+			peers[i].PendingSyncSrc = opts.Source
+			pid := strings.ToLower(peers[i].ApID)
+			_ = updateMeshPeerFields(pid, func(cur *MeshPeer) {
+				cur.PendingSyncVer = syncVer
+				cur.PendingSyncSrc = opts.Source
+			})
+			pendingSyncMu.Lock()
+			pendingSyncMeta[pid] = opts
+			pendingSyncMu.Unlock()
+		}
+	}
+
+	plans := buildActiveMeshChannelPlan(peers)
+	nonRepeaterCount := 0
+	for _, p := range peers {
+		if normalizeOperationMode(p.Mode) != "repeater" {
+			nonRepeaterCount++
+		}
+	}
+	multiNode := nonRepeaterCount >= 2
+
+	var warnings []string
 	var lastErr error
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, meshWorkerPoolSize)
 
 	for _, peer := range peers {
-		if (peer.CustomWifi && !force) || peer.SharedKey == "" || peer.IP == "" {
+		if peer.CustomWifi && !forceSync {
+			sum.Skipped++
+			continue
+		}
+		if peer.SharedKey == "" || peer.IP == "" {
+			sum.Failed++
+			if opts.Source == "main_router_cred_update" {
+				sum.Pending++
+			}
+			warnings = append(warnings, fmt.Sprintf("%s: missing key or IP", peer.Name))
 			continue
 		}
 		p := peer
 		var planPtr *MeshChannelPlan
-		if pl, ok := plans[strings.ToLower(p.ApID)]; ok {
-			cp := pl
-			planPtr = &cp
+		if normalizeOperationMode(p.Mode) != "repeater" {
+			if pl, ok := plans[strings.ToLower(p.ApID)]; ok {
+				cp := pl
+				planPtr = &cp
+			}
 		}
 		wg.Add(1)
 		go func(target MeshPeer, pl *MeshChannelPlan) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if err := syncMainWifiToPeerWithPlan(target, baseParams, pl, multiNode, force); err != nil {
-				if !errors.Is(err, errPeerCustomWifi) {
-					mu.Lock()
+			if err := syncMainWifiToPeerWithOpts(target, baseParams, pl, multiNode, forceSync, opts); err != nil {
+				mu.Lock()
+				if errors.Is(err, errPeerSyncSkipped) {
+					sum.Skipped++
+					warnings = append(warnings, fmt.Sprintf("%s: %s", target.Name, err.Error()))
+				} else if !errors.Is(err, errPeerCustomWifi) {
+					sum.Failed++
+					if opts.Source == "main_router_cred_update" {
+						sum.Pending++
+					}
 					lastErr = err
-					mu.Unlock()
+					warnings = append(warnings, fmt.Sprintf("%s: %s", target.Name, err.Error()))
 				}
+				mu.Unlock()
 			} else {
 				mu.Lock()
-				synced++
+				sum.Synced++
 				mu.Unlock()
 			}
 		}(p, planPtr)
 	}
 	wg.Wait()
-	return synced, lastErr
+	if len(warnings) > 0 {
+		sum.Warning = strings.Join(warnings, "; ")
+		if lastErr == nil {
+			lastErr = errors.New(sum.Warning)
+		}
+	}
+	return sum, lastErr
+}
+
+func syncMainWifiToAllPeers(forceSync ...bool) (int, error) {
+	force := len(forceSync) > 0 && forceSync[0]
+	sum, err := syncMainWifiToAllPeersOpts(force, MeshSyncOptions{})
+	return sum.Synced, err
 }
 
 func autoBondAPNode(ann MeshDiscoveryMsg, bypassCooldown bool, skipAutoSyncOpt ...bool) (*MeshPeer, error) {
@@ -3085,32 +3536,44 @@ func autoBondAPNode(ann MeshDiscoveryMsg, bypassCooldown bool, skipAutoSyncOpt .
 		updatePeerCache(apID, true, nil)
 	}
 
-	customWifi := ann.Mode == "repeater"
+	customWifi := false
 	var prevSyncAt int64
+	var prevPendingVer int64
+	var prevPendingSrc string
 	if old, ok := findMeshPeer(apID); ok && normalizeOperationMode(old.Mode) == normalizeOperationMode(ann.Mode) {
-		customWifi = old.CustomWifi || ann.Mode == "repeater"
+		customWifi = old.CustomWifi
 		prevSyncAt = old.LastSyncAt
+		prevPendingVer = old.PendingSyncVer
+		prevPendingSrc = old.PendingSyncSrc
 	}
 	peer := MeshPeer{
-		ApID:       apID,
-		Name:       ann.Hostname,
-		Model:      ann.Model,
-		Mode:       ann.Mode,
-		IP:         ann.IP,
-		SharedKey:  sharedHex,
-		KeyFP:      keyFingerprint(sharedHex),
-		PairedAt:   time.Now().Unix(),
-		LastSyncAt: prevSyncAt,
-		CustomWifi: customWifi,
+		ApID:           apID,
+		Name:           ann.Hostname,
+		Model:          ann.Model,
+		Mode:           ann.Mode,
+		IP:             ann.IP,
+		SharedKey:      sharedHex,
+		KeyFP:          keyFingerprint(sharedHex),
+		PairedAt:       time.Now().Unix(),
+		LastSyncAt:     prevSyncAt,
+		CustomWifi:     customWifi,
+		PendingSyncVer: prevPendingVer,
+		PendingSyncSrc: prevPendingSrc,
 	}
 	if err := saveMeshPeer(peer); err != nil {
 		return nil, err
 	}
-	// Never overwrite a Repeater Node's SSID/channel/uplink on management bond
-	if !skipAutoSync && peer.Mode != "repeater" && uciGet("maxnet_mesh.local.auto_sync_wifi") != "0" && !peer.CustomWifi {
-		roamEn := uciGet("maxnet_mesh.local.roaming_enabled") != "0"
-		syncControllerLocalRoaming(computeMobilityDomain(ctrlID), roamEn)
-		_ = syncMainWifiToPeer(peer)
+	// Never overwrite a Repeater Node's SSID/channel/uplink on management bond; only retry queued credential updates.
+	if !skipAutoSync && uciGet("maxnet_mesh.local.auto_sync_wifi") != "0" && !peer.CustomWifi {
+		if peer.Mode == "repeater" {
+			if peer.PendingSyncVer > 0 {
+				go triggerPendingPeerSync(peer)
+			}
+		} else {
+			roamEn := uciGet("maxnet_mesh.local.roaming_enabled") != "0"
+			syncControllerLocalRoaming(computeMobilityDomain(ctrlID), roamEn)
+			_ = syncMainWifiToPeer(peer)
+		}
 	}
 	return &peer, nil
 }
@@ -3226,7 +3689,7 @@ func findControllerCandidateIPs() []string {
 func triggerMeshNodeJoinOnce() {
 	mode := normalizeOperationMode(uciGet("maxnet_mesh.local.mode"))
 	ctrlID := strings.ToLower(uciGet("maxnet_mesh.local.paired_controller_id"))
-	if !isMeshSatelliteNode(mode, ctrlID) {
+	if !isManageableMeshNode(mode, ctrlID) {
 		return
 	}
 	for _, ip := range findControllerCandidateIPs() {
@@ -3420,7 +3883,7 @@ func startMeshAutoDiscoveryLoop() {
 				var wgBond sync.WaitGroup
 				bondSem := make(chan struct{}, 16)
 				for _, n := range nodes {
-					if isMeshSatelliteNode(n.Mode, n.ControllerID) {
+					if isManageableMeshNode(n.Mode, n.ControllerID) {
 						_, alreadyPaired := findMeshPeer(n.DeviceID)
 						if !alreadyPaired && !isMeshAutoJoinWindowOpen() && uciGet("maxnet_mesh.local.auto_join_open") != "1" {
 							continue
@@ -3436,6 +3899,14 @@ func startMeshAutoDiscoveryLoop() {
 					}
 				}
 				wgBond.Wait()
+			} else if mode == "repeater" {
+				secret := uciGet("maxnet_mesh.local.pairing_secret")
+				ctrlIP := uciGet("maxnet_mesh.local.paired_controller_ip")
+				if secret != "" && ctrlID != "" && ctrlIP != "" {
+					if err := sendHeartbeatToController(ctrlIP, secret, ctrlID); err != nil {
+						triggerMeshNodeJoinOnce()
+					}
+				}
 			}
 			pollStaleMeshPeersConcurrent(nodeByID, loadMeshPeers())
 			pollDiscoveredPeersConcurrent(nodes)
@@ -3462,13 +3933,22 @@ func startMeshAutoDiscoveryLoop() {
 func readAPWifiSnapshot() map[string]interface{} {
 	radioGet := func(band string) map[string]interface{} {
 		radio := findRadioByBand(band)
+		if radio == "" || uciGet("wireless."+radio) == "" {
+			return map[string]interface{}{
+				"enabled":    false,
+				"ssid":       "",
+				"key":        "",
+				"encryption": "none",
+				"channel":    "",
+				"htmode":     "",
+				"country":    "",
+				"hidden":     false,
+			}
+		}
 		apSec := findAPSection(radio)
 		rDis := uciGet("wireless." + radio + ".disabled")
 		iDis := uciGet("wireless." + apSec + ".disabled")
 		enabled := (rDis != "1" && iDis != "1")
-		if uciGet("wireless."+radio) == "" {
-			enabled = false
-		}
 		enc := uciGet("wireless." + apSec + ".encryption")
 		if enc == "" {
 			enc = "none"
@@ -3512,12 +3992,18 @@ func readAPFullStatus() map[string]interface{} {
 	}
 	hello := getLocalMeshHello()
 	rRadio := findRadioByBand("5g")
-	if uciGet("wireless."+rRadio) == "" {
+	if rRadio == "" || uciGet("wireless."+rRadio) == "" {
 		rRadio = findRadioByBand("2g")
 	}
-	rSec := findAPSection(rRadio)
-	roamEn := uciGet("maxnet_mesh.local.roaming_enabled") != "0" && uciGet("wireless."+rSec+".ieee80211r") == "1"
-	mobDomain := uciGet("wireless." + rSec + ".mobility_domain")
+	rSec := ""
+	if rRadio != "" && uciGet("wireless."+rRadio) != "" {
+		rSec = findAPSection(rRadio)
+	}
+	roamEn := rSec != "" && uciGet("maxnet_mesh.local.roaming_enabled") != "0" && uciGet("wireless."+rSec+".ieee80211r") == "1"
+	mobDomain := ""
+	if rSec != "" {
+		mobDomain = uciGet("wireless." + rSec + ".mobility_domain")
+	}
 	if mobDomain == "" {
 		ctrlID := uciGet("maxnet_mesh.local.paired_controller_id")
 		if ctrlID == "" {
@@ -3562,9 +4048,9 @@ func readAPFullStatus() map[string]interface{} {
 		"roaming": map[string]interface{}{
 			"enabled":         roamEn,
 			"mobility_domain": mobDomain,
-			"ieee80211r":      uciGet("wireless."+rSec+".ieee80211r") == "1",
-			"ieee80211k":      uciGet("wireless."+rSec+".ieee80211k") == "1",
-			"bss_transition":  uciGet("wireless."+rSec+".bss_transition") == "1",
+			"ieee80211r":      rSec != "" && uciGet("wireless."+rSec+".ieee80211r") == "1",
+			"ieee80211k":      rSec != "" && uciGet("wireless."+rSec+".ieee80211k") == "1",
+			"bss_transition":  rSec != "" && uciGet("wireless."+rSec+".bss_transition") == "1",
 		},
 		"wifi":           wifiCfg,
 		"wifi_stations":  stations,
@@ -3725,141 +4211,593 @@ func normalizeAndValidateDNSList(raw string) (string, error) {
 	return strings.Join(out, " "), nil
 }
 
-func applyRemoteWifiSettings(params map[string]interface{}) error {
-	anyChanged := false
-	applyBand := func(band, prefix, defCh, defHt string) error {
-		radio := findRadioByBand(band)
-		if uciGet("wireless."+radio) == "" {
-			return nil
+type wifiApplyResult struct {
+	Changed        bool
+	Skipped        bool
+	SkipReason     string
+	UpdatedWWAN    bool
+	DeferredReload bool
+	postAckReload  func()
+}
+
+type repeaterSectionCredBackup struct {
+	Section    string `json:"section"`
+	SSID       string `json:"ssid"`
+	Encryption string `json:"encryption"`
+	Key        string `json:"key"`
+	IEEE80211w string `json:"ieee80211w"`
+	HasKey     bool   `json:"has_key"`
+	HasW       bool   `json:"has_w"`
+}
+
+type repeaterCredRollback struct {
+	CreatedAt    int64                       `json:"created_at"`
+	WWAN         *repeaterSectionCredBackup  `json:"wwan,omitempty"`
+	MirroredAPs  []repeaterSectionCredBackup `json:"mirrored_aps,omitempty"`
+	HotspotsJSON string                      `json:"hotspots_json,omitempty"`
+}
+
+func snapshotSectionCreds(sec string) repeaterSectionCredBackup {
+	rawKey := uciGet("wireless." + sec + ".key")
+	rawW := uciGet("wireless." + sec + ".ieee80211w")
+	return repeaterSectionCredBackup{
+		Section:    sec,
+		SSID:       uciGet("wireless." + sec + ".ssid"),
+		Encryption: uciGet("wireless." + sec + ".encryption"),
+		Key:        rawKey,
+		IEEE80211w: rawW,
+		HasKey:     rawKey != "",
+		HasW:       rawW != "",
+	}
+}
+
+func appendRestoreSectionOps(ops []uciOp, bk repeaterSectionCredBackup) []uciOp {
+	if bk.Section == "" {
+		return ops
+	}
+	ops = append(ops, uciOp{key: "wireless." + bk.Section + ".ssid", val: bk.SSID})
+	if bk.Encryption != "" {
+		ops = append(ops, uciOp{key: "wireless." + bk.Section + ".encryption", val: bk.Encryption})
+	}
+	if bk.HasKey {
+		ops = append(ops, uciOp{key: "wireless." + bk.Section + ".key", val: bk.Key})
+	} else {
+		ops = append(ops, uciOp{del: true, key: "wireless." + bk.Section + ".key"})
+	}
+	if bk.HasW {
+		ops = append(ops, uciOp{key: "wireless." + bk.Section + ".ieee80211w", val: bk.IEEE80211w})
+	} else {
+		ops = append(ops, uciOp{del: true, key: "wireless." + bk.Section + ".ieee80211w"})
+	}
+	return ops
+}
+
+func writeFileAtomic0600(target string, data []byte) error {
+	dir := filepath.Dir(target)
+	tmp := filepath.Join(dir, fmt.Sprintf(".%s.tmp.%d.%d", filepath.Base(target), os.Getpid(), time.Now().UnixNano()))
+	if err := os.WriteFile(tmp, data, 0600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func updateHotspotsProfileCreds(path, oldSSID, newSSID, newEnc, newKey string) (origRaw string, updated bool, err error) {
+	raw, rerr := os.ReadFile(path)
+	if rerr != nil {
+		if os.IsNotExist(rerr) {
+			return "", false, nil
 		}
-		apSec := findAPSection(radio)
-		var pairs [][2]string
-		setIfDiff := func(key, val string) {
-			if uciGet(key) != val {
-				pairs = append(pairs, [2]string{key, val})
-				anyChanged = true
+		return "", false, rerr
+	}
+	var doc map[string]interface{}
+	if jerr := json.Unmarshal(raw, &doc); jerr != nil {
+		return "", false, jerr
+	}
+	profiles, ok := doc["profiles"].([]interface{})
+	if !ok || len(profiles) == 0 {
+		return "", false, nil
+	}
+	for _, item := range profiles {
+		pm, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		ps, _ := pm["ssid"].(string)
+		if ps != oldSSID {
+			continue
+		}
+		pm["ssid"] = newSSID
+		if newEnc != "" {
+			pm["encryption"] = newEnc
+		}
+		if newEnc == "none" {
+			pm["key"] = ""
+		} else if newKey != "" {
+			pm["key"] = newKey
+		}
+		updated = true
+	}
+	if !updated {
+		return "", false, nil
+	}
+	encoded, merr := json.Marshal(doc)
+	if merr != nil {
+		return "", false, merr
+	}
+	encoded = append(encoded, '\n')
+	if werr := writeFileAtomic0600(path, encoded); werr != nil {
+		return "", false, werr
+	}
+	return string(raw), true, nil
+}
+
+func listWirelessAPSections() []string {
+	out, err := uciShowWirelessFn()
+	if err != nil {
+		return nil
+	}
+	var secs []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasSuffix(line, "=wifi-iface") {
+			sec := strings.TrimPrefix(strings.SplitN(line, "=", 2)[0], "wireless.")
+			if sec != "" && uciGet("wireless."+sec+".mode") != "sta" {
+				secs = append(secs, sec)
+			}
+		}
+	}
+	return secs
+}
+
+func isRepeaterSTAAssociated() bool {
+	for _, ifName := range discoverActiveStaIfaces() {
+		out, err := outputCmdTimeout(3*time.Second, "iw", "dev", ifName, "link")
+		if err == nil && strings.Contains(string(out), "Connected to ") {
+			return true
+		}
+	}
+	return false
+}
+
+func restoreRepeaterCredRollback(rbPath string) error {
+	raw, err := os.ReadFile(rbPath)
+	if err != nil {
+		return err
+	}
+	var rb repeaterCredRollback
+	if err := json.Unmarshal(raw, &rb); err != nil {
+		return err
+	}
+	var ops []uciOp
+	if rb.WWAN != nil {
+		ops = appendRestoreSectionOps(ops, *rb.WWAN)
+	}
+	for _, m := range rb.MirroredAPs {
+		ops = appendRestoreSectionOps(ops, m)
+	}
+	if len(ops) > 0 {
+		if err := uciBatch("wireless", ops); err != nil {
+			return err
+		}
+	}
+	if rb.HotspotsJSON != "" {
+		_ = writeFileAtomic0600(wifiHotspotsPath, []byte(rb.HotspotsJSON))
+	}
+	_ = runCmdTimeout(20*time.Second, "/sbin/wifi", "reload")
+	_ = os.Remove(rbPath)
+	return nil
+}
+
+func watchRepeaterCredRollback(rbPath string) {
+	deadline := time.Now().Add(35 * time.Second)
+	time.Sleep(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if isRepeaterSTAAssociated() {
+			_ = os.Remove(rbPath)
+			return
+		}
+		time.Sleep(3 * time.Second)
+	}
+	if isRepeaterSTAAssociated() {
+		_ = os.Remove(rbPath)
+		return
+	}
+	log.Printf("[MAXNET-MESH] Repeater STA failed to associate after credential update; rolling back via %s", rbPath)
+	_ = restoreRepeaterCredRollback(rbPath)
+}
+
+func parseParamBool(v interface{}) bool {
+	if b, ok := v.(bool); ok {
+		return b
+	}
+	s := strings.ToLower(strings.TrimSpace(fmt.Sprintf("%v", v)))
+	return s == "true" || s == "1"
+}
+
+func validateCredKey(prefix, keyVal string) error {
+	if strings.ContainsAny(keyVal, "\r\n") {
+		return fmt.Errorf("%s password contains invalid control character", prefix)
+	}
+	if len(keyVal) < 8 || len(keyVal) > 64 {
+		return fmt.Errorf("%s password must be 8-64 characters", prefix)
+	}
+	return nil
+}
+
+func applyRemoteWifiSettingsDetailed(params map[string]interface{}) (wifiApplyResult, error) {
+	var res wifiApplyResult
+	if params == nil {
+		return res, nil
+	}
+	localMode := normalizeOperationMode(uciGet("maxnet_mesh.local.mode"))
+	syncSource, _ := params["sync_source"].(string)
+	syncSource = strings.TrimSpace(syncSource)
+	preserveRadio := parseParamBool(params["preserve_radio"])
+	forceSync := parseParamBool(params["force_sync"])
+	wwanDev := uciGet("wireless.wwan.device")
+	wwanSSID := uciGet("wireless.wwan.ssid")
+	wwanActive := uciGet("wireless.wwan") != "" && uciGet("wireless.wwan.disabled") != "1" && strings.TrimSpace(wwanSSID) != ""
+	wwanBand := ""
+	if wwanDev != "" {
+		wwanBand = strings.ToLower(strings.TrimSpace(uciGet("wireless." + wwanDev + ".band")))
+	}
+	globalUserCfg := uciGet("system.maxnet_settings.user_configured") == "1"
+
+	var ops []uciOp
+	var skipReasons []string
+	bandEncOverride := make(map[string]string)
+
+	setIfDiff := func(key, val string) {
+		if uciGet(key) != val {
+			ops = append(ops, uciOp{key: key, val: val})
+			res.Changed = true
+		}
+	}
+	delIfPresent := func(key string) {
+		if uciGet(key) != "" {
+			ops = append(ops, uciOp{del: true, key: key})
+			res.Changed = true
+		}
+	}
+
+	readBandCreds := func(prefix string) (ssid string, hasSSID bool, enc string, hasEnc bool, key string, hasKey bool, err error) {
+		if s, ok := params["ssid_"+prefix].(string); ok && s != "" {
+			if !isValidWifiSSID(s) {
+				return "", false, "", false, "", false, fmt.Errorf("invalid %s SSID", prefix)
+			}
+			ssid, hasSSID = s, true
+		}
+		if e, ok := params["enc_"+prefix].(string); ok && e != "" {
+			if !isValidWifiEnc(e) {
+				return "", false, "", false, "", false, fmt.Errorf("invalid %s encryption", prefix)
+			}
+			enc, hasEnc = e, true
+		}
+		if k, ok := params["key_"+prefix].(string); ok && k != "" && (!hasEnc || enc != "none") {
+			if verr := validateCredKey(prefix, k); verr != nil {
+				return "", false, "", false, "", false, verr
+			}
+			key, hasKey = k, true
+		}
+		return ssid, hasSSID, enc, hasEnc, key, hasKey, nil
+	}
+
+	// Repeater atomic upstream + mirrored AP credential update path
+	if localMode == "repeater" && syncSource == "main_router_cred_update" {
+		s2, hasS2, e2, hasE2, k2, hasK2, err := readBandCreds("2g")
+		if err != nil {
+			return res, err
+		}
+		s5, hasS5, e5, hasE5, k5, hasK5, err := readBandCreds("5g")
+		if err != nil {
+			return res, err
+		}
+		oldAny, _ := params["old_ssid"].(string)
+		old2, _ := params["old_ssid_2g"].(string)
+		old5, _ := params["old_ssid_5g"].(string)
+		mirroredSecs := make([]string, 0)
+		hasMirroredOnWWAN := false
+		for _, sec := range listWirelessAPSections() {
+			if uciGet("wireless."+sec+".ssid_source") == "repeater_mirror" {
+				mirroredSecs = append(mirroredSecs, sec)
+				if wwanActive && uciGet("wireless."+sec+".ssid") == wwanSSID {
+					hasMirroredOnWWAN = true
+				}
+			}
+		}
+		pickBandCreds := func(band string) (string, bool, string, bool, string, bool) {
+			if band == "5g" {
+				return s5, hasS5, e5, hasE5, k5, hasK5
+			}
+			if band == "2g" {
+				return s2, hasS2, e2, hasE2, k2, hasK2
+			}
+			return "", false, "", false, "", false
+		}
+		wwanBandOld := oldAny
+		if wwanBand == "5g" && old5 != "" {
+			wwanBandOld = old5
+		} else if wwanBand == "2g" && old2 != "" {
+			wwanBandOld = old2
+		}
+		ws, hasWS, we, hasWE, wk, hasWK := pickBandCreds(wwanBand)
+		if !hasWS && !hasWE && !hasWK {
+			if hasS5 || hasE5 || hasK5 {
+				ws, hasWS, we, hasWE, wk, hasWK = s5, hasS5, e5, hasE5, k5, hasK5
+			} else {
+				ws, hasWS, we, hasWE, wk, hasWK = s2, hasS2, e2, hasE2, k2, hasK2
+			}
+		}
+		wwanMatches := wwanActive && (hasMirroredOnWWAN ||
+			(wwanBandOld != "" && wwanSSID == wwanBandOld) ||
+			(oldAny != "" && wwanSSID == oldAny) ||
+			(old2 != "" && wwanSSID == old2) ||
+			(old5 != "" && wwanSSID == old5) ||
+			(hasWS && wwanSSID == ws))
+
+		if !wwanMatches && len(mirroredSecs) == 0 {
+			res.Skipped = true
+			res.SkipReason = "repeater upstream does not match controller SSID"
+			return res, nil
+		}
+
+		var rb repeaterCredRollback
+		rb.CreatedAt = time.Now().Unix()
+		applySecCreds := func(sec string, ssid string, hasSSID bool, enc string, hasEnc bool, key string, hasKey bool, keepMirrorSource bool) bool {
+			before := len(ops)
+			if hasSSID {
+				setIfDiff("wireless."+sec+".ssid", ssid)
+				if keepMirrorSource {
+					setIfDiff("wireless."+sec+".ssid_source", "repeater_mirror")
+				}
+			}
+			effEnc := uciGet("wireless." + sec + ".encryption")
+			if hasEnc {
+				setIfDiff("wireless."+sec+".encryption", enc)
+				effEnc = enc
+				if enc == "none" {
+					delIfPresent("wireless." + sec + ".key")
+				}
+				wVal, delW := ieee80211wForEnc(enc)
+				if delW {
+					delIfPresent("wireless." + sec + ".ieee80211w")
+				} else {
+					setIfDiff("wireless."+sec+".ieee80211w", wVal)
+				}
+			}
+			if hasKey && (!hasEnc || enc != "none") {
+				setIfDiff("wireless."+sec+".key", key)
+			}
+			if sec != "wwan" {
+				setIfDiff("wireless."+sec+".disassoc_low_ack", "0")
+				if effEnc != "" {
+					bandEncOverride[sec] = effEnc
+				}
+			}
+			return len(ops) > before
+		}
+
+		newWWANSSID := wwanSSID
+		newWWANEnc := uciGet("wireless.wwan.encryption")
+		newWWANKey := ""
+		if wwanMatches {
+			bk := snapshotSectionCreds("wwan")
+			if applySecCreds("wwan", ws, hasWS, we, hasWE, wk, hasWK, false) {
+				rb.WWAN = &bk
+				res.UpdatedWWAN = true
+				if hasWS {
+					newWWANSSID = ws
+				}
+				if hasWE {
+					newWWANEnc = we
+				}
+				if hasWK && (!hasWE || we != "none") {
+					newWWANKey = wk
+				} else if hasWE && we == "none" {
+					newWWANKey = ""
+				}
 			}
 		}
 
-		if enRaw, ok := params["enable_"+prefix]; ok {
-			en := fmt.Sprintf("%v", enRaw) == "true" || fmt.Sprintf("%v", enRaw) == "1"
-			if en {
-				setIfDiff("wireless."+radio+".disabled", "0")
-				setIfDiff("wireless."+apSec+".disabled", "0")
-			} else {
-				setIfDiff("wireless."+radio+".disabled", "1")
-				setIfDiff("wireless."+apSec+".disabled", "1")
+		for _, sec := range mirroredSecs {
+			dev := uciGet("wireless." + sec + ".device")
+			apBand := strings.ToLower(strings.TrimSpace(uciGet("wireless." + dev + ".band")))
+			ms, hasMS, me, hasME, mk, hasMK := pickBandCreds(apBand)
+			if !hasMS && !hasME && !hasMK && wwanActive && uciGet("wireless."+sec+".ssid") == wwanSSID {
+				ms, hasMS, me, hasME, mk, hasMK = ws, hasWS, we, hasWE, wk, hasWK
+			}
+			if !hasMS && !hasME && !hasMK {
+				continue
+			}
+			bk := snapshotSectionCreds(sec)
+			if applySecCreds(sec, ms, hasMS, me, hasME, mk, hasMK, true) {
+				rb.MirroredAPs = append(rb.MirroredAPs, bk)
+			}
+			if effEnc, ok := bandEncOverride[sec]; ok {
+				roamEn := uciGet("maxnet_mesh.local.roaming_enabled") != "0"
+				if rRaw, hasR := params["roaming_enabled"]; hasR {
+					roamEn = parseParamBool(rRaw)
+				}
+				mobDomain, _ := params["mobility_domain"].(string)
+				if mobDomain == "" {
+					mobDomain = computeMobilityDomain(uciGet("maxnet_mesh.local.paired_controller_id"))
+				}
+				if rOps := buildBandRoamingUCIOps(sec, effEnc, mobDomain, roamEn); len(rOps) > 0 {
+					ops = append(ops, rOps...)
+					res.Changed = true
+				}
 			}
 		}
-		forceSync := false
-		if fs, ok := params["force_sync"].(bool); ok && fs {
-			forceSync = true
-		} else if fmt.Sprintf("%v", params["force_sync"]) == "1" {
-			forceSync = true
+
+		if !res.Changed {
+			return res, nil
 		}
-		globalUserCfg := uciGet("system.maxnet_settings.user_configured") == "1"
+
+		if res.UpdatedWWAN {
+			if rawRB, merr := json.Marshal(rb); merr == nil {
+				_ = writeFileAtomic0600(repeaterCredRollbackPath, rawRB)
+			}
+		}
+		if err := uciBatch("wireless", ops); err != nil {
+			if res.UpdatedWWAN {
+				_ = os.Remove(repeaterCredRollbackPath)
+			}
+			return res, err
+		}
+		if res.UpdatedWWAN && wwanActive {
+			if origHS, updatedHS, hsErr := updateHotspotsProfileCreds(wifiHotspotsPath, wwanSSID, newWWANSSID, newWWANEnc, newWWANKey); hsErr == nil && updatedHS {
+				rb.HotspotsJSON = origHS
+				if rawRB, merr := json.Marshal(rb); merr == nil {
+					_ = writeFileAtomic0600(repeaterCredRollbackPath, rawRB)
+				}
+			}
+		}
+		res.DeferredReload = true
+		rbPathCopy := repeaterCredRollbackPath
+		updatedWWANCopy := res.UpdatedWWAN
+		res.postAckReload = func() {
+			time.Sleep(1 * time.Second)
+			_ = runCmdTimeout(20*time.Second, "/sbin/wifi", "reload")
+			if updatedWWANCopy {
+				watchRepeaterCredRollback(rbPathCopy)
+			}
+		}
+		return res, nil
+	}
+
+	validateAndCollectBand := func(band, prefix, defCh, defHt string) error {
+		radio := findRadioByBand(band)
+		if radio == "" || uciGet("wireless."+radio) == "" {
+			return nil
+		}
+		apSec := findAPSection(radio)
+		isSharedRadio := preserveRadio || localMode == "repeater" || (wwanActive && wwanDev != "" && wwanDev == radio)
+
+		if !isSharedRadio {
+			if enRaw, ok := params["enable_"+prefix]; ok {
+				if parseParamBool(enRaw) {
+					setIfDiff("wireless."+radio+".disabled", "0")
+					setIfDiff("wireless."+apSec+".disabled", "0")
+				} else {
+					setIfDiff("wireless."+radio+".disabled", "1")
+					setIfDiff("wireless."+apSec+".disabled", "1")
+				}
+			}
+		}
+
 		bandUserCfg := !forceSync && (uciGet("wireless."+apSec+".user_configured") == "1" || uciGet("wireless."+apSec+".ssid_source") == "user" || globalUserCfg)
-		if ssidRaw, ok := params["ssid_"+prefix].(string); ok && ssidRaw != "" {
-			if !isValidWifiSSID(ssidRaw) {
-				return fmt.Errorf("invalid %s SSID", prefix)
-			}
-			if !bandUserCfg {
-				setIfDiff("wireless."+apSec+".ssid", ssidRaw)
-				setIfDiff("wireless."+apSec+".ssid_source", "mesh_sync")
-				setIfDiff("wireless."+apSec+".user_configured", "0")
-			}
+		ssidRaw, hasSSID, encVal, hasEnc, keyVal, hasKey, err := readBandCreds(prefix)
+		if err != nil {
+			return err
 		}
-		encVal, hasEnc := params["enc_"+prefix].(string)
-		keyVal, hasKey := params["key_"+prefix].(string)
-		if hasEnc && !bandUserCfg {
-			if !isValidWifiEnc(encVal) {
-				return fmt.Errorf("invalid %s encryption", prefix)
-			}
-			setIfDiff("wireless."+apSec+".encryption", encVal)
-			if encVal == "none" && uciGet("wireless."+apSec+".key") != "" {
-				_ = runCmdTimeout(5*time.Second, "uci", "-q", "delete", "wireless."+apSec+".key")
-				anyChanged = true
-			}
-		}
-		if hasKey && keyVal != "" && !bandUserCfg && (!hasEnc || encVal != "none") {
-			if len(keyVal) < 8 || len(keyVal) > 64 {
-				return fmt.Errorf("%s password must be 8-64 characters", prefix)
-			}
-			setIfDiff("wireless."+apSec+".key", keyVal)
-		}
-		if chRaw, ok := params["channel_"+prefix].(string); ok && chRaw != "" {
-			if !chanRe.MatchString(chRaw) {
-				return fmt.Errorf("invalid %s channel", prefix)
-			}
-			setIfDiff("wireless."+radio+".channel", chRaw)
-		} else if uciGet("wireless."+radio+".channel") == "" {
-			setIfDiff("wireless."+radio+".channel", defCh)
-		}
-		if ccRaw, ok := params["country_"+prefix].(string); ok && strings.TrimSpace(ccRaw) != "" {
-			normCC, valid := isValidCountryCode(ccRaw)
-			if !valid {
-				return fmt.Errorf("invalid %s country code", prefix)
-			}
-			setIfDiff("wireless."+radio+".country", normCC)
-		} else if cRaw, ok := params["country"].(string); ok && strings.TrimSpace(cRaw) != "" {
-			normCC, valid := isValidCountryCode(cRaw)
-			if !valid {
-				return fmt.Errorf("invalid %s country code", prefix)
-			}
-			setIfDiff("wireless."+radio+".country", normCC)
-		}
-		if prefix == "5g" {
-			if baseRaw, ok := params["base_htmode_5g"].(string); ok && isValidHtmode(baseRaw) && !strings.Contains(strings.ToUpper(baseRaw), "160") {
-				setIfDiff("wireless."+radio+".base_htmode", baseRaw)
-			}
-			if heRaw, hasHe := params["he160_enabled"]; hasHe {
-				heFlag := "0"
-				if fmt.Sprintf("%v", heRaw) == "true" || fmt.Sprintf("%v", heRaw) == "1" {
-					heFlag = "1"
-				}
-				setIfDiff("wireless."+radio+".he160_enabled", heFlag)
-			}
-		}
-		if htRaw, ok := params["htmode_"+prefix].(string); ok && htRaw != "" {
-			if !isValidHtmode(htRaw) {
-				return fmt.Errorf("invalid %s htmode", prefix)
-			}
-			if prefix == "5g" && (htRaw == "HE160" || htRaw == "VHT160") {
-				chCheck, _ := params["channel_5g"].(string)
-				if chCheck == "" {
-					chCheck = uciGet("wireless." + radio + ".channel")
-				}
-				ccCheck, _ := params["country_5g"].(string)
-				if ccCheck == "" {
-					ccCheck, _ = params["country"].(string)
-				}
-				if ccCheck == "" {
-					ccCheck = uciGet("wireless." + radio + ".country")
-				}
-				if ccCheck == "" {
-					ccCheck = "IN"
-				}
-				heOptDisabled := false
-				if heRaw, hasHe := params["he160_enabled"]; hasHe && fmt.Sprintf("%v", heRaw) != "true" && fmt.Sprintf("%v", heRaw) != "1" {
-					heOptDisabled = true
-				}
-				if heOptDisabled || !countryCan160Channel(ccCheck, chCheck) {
-					if htRaw == "VHT160" {
-						htRaw = "VHT80"
-					} else {
-						htRaw = "HE80"
+		if hasSSID || hasEnc || hasKey {
+			if bandUserCfg {
+				skipReasons = append(skipReasons, fmt.Sprintf("%s protected by user_configured=1", prefix))
+			} else {
+				if hasSSID {
+					setIfDiff("wireless."+apSec+".ssid", ssidRaw)
+					if uciGet("wireless."+apSec+".ssid_source") != "repeater_mirror" {
+						setIfDiff("wireless."+apSec+".ssid_source", "mesh_sync")
 					}
-				} else if _, hasHe := params["he160_enabled"]; !hasHe {
-					setIfDiff("wireless."+radio+".he160_enabled", "1")
+					setIfDiff("wireless."+apSec+".user_configured", "0")
+				}
+				if hasEnc {
+					setIfDiff("wireless."+apSec+".encryption", encVal)
+					bandEncOverride[apSec] = encVal
+					if encVal == "none" {
+						delIfPresent("wireless." + apSec + ".key")
+					}
+				}
+				if hasKey && (!hasEnc || encVal != "none") {
+					setIfDiff("wireless."+apSec+".key", keyVal)
 				}
 			}
-			setIfDiff("wireless."+radio+".htmode", htRaw)
-		} else if uciGet("wireless."+radio+".htmode") == "" {
-			setIfDiff("wireless."+radio+".htmode", defHt)
 		}
-		if hidRaw, ok := params["hidden_"+prefix]; ok {
+
+		if !isSharedRadio {
+			if chRaw, ok := params["channel_"+prefix].(string); ok && chRaw != "" {
+				if !chanRe.MatchString(chRaw) {
+					return fmt.Errorf("invalid %s channel", prefix)
+				}
+				setIfDiff("wireless."+radio+".channel", chRaw)
+			} else if uciGet("wireless."+radio+".channel") == "" {
+				setIfDiff("wireless."+radio+".channel", defCh)
+			}
+			if ccRaw, ok := params["country_"+prefix].(string); ok && strings.TrimSpace(ccRaw) != "" {
+				normCC, valid := isValidCountryCode(ccRaw)
+				if !valid {
+					return fmt.Errorf("invalid %s country code", prefix)
+				}
+				setIfDiff("wireless."+radio+".country", normCC)
+			} else if cRaw, ok := params["country"].(string); ok && strings.TrimSpace(cRaw) != "" {
+				normCC, valid := isValidCountryCode(cRaw)
+				if !valid {
+					return fmt.Errorf("invalid %s country code", prefix)
+				}
+				setIfDiff("wireless."+radio+".country", normCC)
+			}
+			if prefix == "5g" {
+				if baseRaw, ok := params["base_htmode_5g"].(string); ok && isValidHtmode(baseRaw) && !strings.Contains(strings.ToUpper(baseRaw), "160") {
+					setIfDiff("wireless."+radio+".base_htmode", baseRaw)
+				}
+				if heRaw, hasHe := params["he160_enabled"]; hasHe {
+					heFlag := "0"
+					if parseParamBool(heRaw) {
+						heFlag = "1"
+					}
+					setIfDiff("wireless."+radio+".he160_enabled", heFlag)
+				}
+			}
+			if htRaw, ok := params["htmode_"+prefix].(string); ok && htRaw != "" {
+				if !isValidHtmode(htRaw) {
+					return fmt.Errorf("invalid %s htmode", prefix)
+				}
+				if prefix == "5g" && (htRaw == "HE160" || htRaw == "VHT160") {
+					chCheck, _ := params["channel_5g"].(string)
+					if chCheck == "" {
+						chCheck = uciGet("wireless." + radio + ".channel")
+					}
+					ccCheck, _ := params["country_5g"].(string)
+					if ccCheck == "" {
+						ccCheck, _ = params["country"].(string)
+					}
+					if ccCheck == "" {
+						ccCheck = uciGet("wireless." + radio + ".country")
+					}
+					if ccCheck == "" {
+						ccCheck = "IN"
+					}
+					heOptDisabled := false
+					if heRaw, hasHe := params["he160_enabled"]; hasHe && !parseParamBool(heRaw) {
+						heOptDisabled = true
+					}
+					if heOptDisabled || !countryCan160Channel(ccCheck, chCheck) {
+						if htRaw == "VHT160" {
+							htRaw = "VHT80"
+						} else {
+							htRaw = "HE80"
+						}
+					} else if _, hasHe := params["he160_enabled"]; !hasHe {
+						setIfDiff("wireless."+radio+".he160_enabled", "1")
+					}
+				}
+				setIfDiff("wireless."+radio+".htmode", htRaw)
+			} else if uciGet("wireless."+radio+".htmode") == "" {
+				setIfDiff("wireless."+radio+".htmode", defHt)
+			}
+		}
+
+		if hidRaw, ok := params["hidden_"+prefix]; ok && !bandUserCfg {
 			hid := "0"
-			if fmt.Sprintf("%v", hidRaw) == "true" || fmt.Sprintf("%v", hidRaw) == "1" {
+			if parseParamBool(hidRaw) {
 				hid = "1"
 			}
 			setIfDiff("wireless."+apSec+".hidden", hid)
@@ -3868,21 +4806,25 @@ func applyRemoteWifiSettings(params map[string]interface{}) error {
 		if uciGet("wireless."+apSec+".isolate") == "" {
 			setIfDiff("wireless."+apSec+".isolate", "0")
 		}
-		if len(pairs) > 0 {
-			return uciSet("wireless", pairs)
-		}
+		setIfDiff("wireless."+apSec+".disassoc_low_ack", "0")
 		return nil
 	}
 
-	if err := applyBand("2g", "2g", "1", "HE20"); err != nil {
-		return err
+	if err := validateAndCollectBand("2g", "2g", "1", "HE20"); err != nil {
+		return res, err
 	}
-	if err := applyBand("5g", "5g", "36", "HE80"); err != nil {
-		return err
+	if err := validateAndCollectBand("5g", "5g", "36", "HE80"); err != nil {
+		return res, err
 	}
+
+	if len(skipReasons) > 0 {
+		res.Skipped = true
+		res.SkipReason = strings.Join(skipReasons, "; ")
+	}
+
 	roamEn := uciGet("maxnet_mesh.local.roaming_enabled") != "0"
 	if rRaw, ok := params["roaming_enabled"]; ok {
-		roamEn = fmt.Sprintf("%v", rRaw) == "true" || fmt.Sprintf("%v", rRaw) == "1"
+		roamEn = parseParamBool(rRaw)
 	}
 	mobDomain, _ := params["mobility_domain"].(string)
 	if mobDomain == "" {
@@ -3890,21 +4832,41 @@ func applyRemoteWifiSettings(params map[string]interface{}) error {
 	}
 	for _, b := range []string{"2g", "5g"} {
 		rad := findRadioByBand(b)
-		if uciGet("wireless."+rad) == "" {
+		if rad == "" || uciGet("wireless."+rad) == "" {
 			continue
 		}
 		apSec := findAPSection(rad)
 		enc := uciGet("wireless." + apSec + ".encryption")
-		if applyBandRoamingUCI(apSec, enc, mobDomain, roamEn) {
-			anyChanged = true
+		if ov, ok := bandEncOverride[apSec]; ok {
+			enc = ov
+		}
+		rOps := buildBandRoamingUCIOps(apSec, enc, mobDomain, roamEn)
+		if len(rOps) > 0 {
+			ops = append(ops, rOps...)
+			res.Changed = true
 		}
 	}
-	if anyChanged {
-		_ = runCmdTimeout(10*time.Second, "uci", "-q", "commit", "wireless")
-		go func() {
-			time.Sleep(150 * time.Millisecond)
+
+	if len(ops) > 0 {
+		if err := uciBatch("wireless", ops); err != nil {
+			return res, err
+		}
+		res.DeferredReload = true
+		res.postAckReload = func() {
+			time.Sleep(1 * time.Second)
 			_ = runCmdTimeout(20*time.Second, "/sbin/wifi", "reload")
-		}()
+		}
+	}
+	return res, nil
+}
+
+func applyRemoteWifiSettings(params map[string]interface{}) error {
+	res, err := applyRemoteWifiSettingsDetailed(params)
+	if err != nil {
+		return err
+	}
+	if res.postAckReload != nil {
+		go res.postAckReload()
 	}
 	return nil
 }
@@ -4088,6 +5050,29 @@ func blockLocalWifiClient(mac, name string, blocked bool) error {
 		setHostapdClientBan(mac, 0, false)
 	}
 	return nil
+}
+
+func authorizeAutoBondRequest(curLocalMode, boundCtrl, existingSecret, localPairTok, reqCtrlID, reqNonce, selfID, reqKeyProof, reqPairTok, callerIP string, autoJoinWindowOpen, autoJoinUCIOpen bool) (int, string) {
+	hasKeyProof := existingSecret != "" && strings.EqualFold(boundCtrl, reqCtrlID) && verifyAutoBondKeyProof(existingSecret, reqNonce, reqCtrlID, selfID, reqKeyProof)
+	hasPairTok := localPairTok != "" && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(reqPairTok)), []byte(localPairTok)) == 1
+	// Standalone AP must never be silently hijacked unless the local pairing window is open or caller proves secret/token.
+	if curLocalMode == "ap" && boundCtrl == "" {
+		if !hasKeyProof && !hasPairTok && !autoJoinWindowOpen {
+			return http.StatusForbidden, "local pairing approval or valid key proof required"
+		}
+		return 0, ""
+	}
+	// Repeater initial bond is permitted only when unbonded and the verified Main Router is its upstream default gateway on wwan/phy*-sta*.
+	isRepeaterGatewayInit := curLocalMode == "repeater" && boundCtrl == "" && existingSecret == "" && isRepeaterUpstreamGateway(callerIP)
+	autoJoinOpen := autoJoinWindowOpen || autoJoinUCIOpen
+	if !hasKeyProof && !hasPairTok && !autoJoinOpen && !isRepeaterGatewayInit {
+		return http.StatusForbidden, "local pairing approval or valid key proof required"
+	}
+	// Prevent hijacking an already-bonded live controller during autoJoinOpen by spoofing its ControllerID.
+	if existingSecret != "" && boundCtrl != "" && !hasKeyProof && !hasPairTok {
+		return http.StatusConflict, "AP already bonded to active Main Router"
+	}
+	return 0, ""
 }
 
 func isAuthorizedAutoBondReplacement(boundCtrl, newCtrl, oldCtrlIP string) bool {
@@ -4302,18 +5287,14 @@ func registerMeshHandlers() {
 		})
 	})
 
-	// Zero-click X25519 ECDH bonding endpoint on AP Mode router (LAN only)
+	// Zero-click X25519 ECDH bonding endpoint on AP / Mesh / Repeater router (LAN only)
 	http.HandleFunc("/mesh/auto_bond", func(w http.ResponseWriter, r *http.Request) {
-		if !isLANRemoteAddr(r.RemoteAddr) {
+		if !allowLoopbackAutoBondForTest && !isLANRemoteAddr(r.RemoteAddr) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN access required"})
 			return
 		}
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"status": "error", "message": "POST required"})
-			return
-		}
-		if !allowLoopbackAutoBondForTest && !isLANRemoteAddr(r.RemoteAddr) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN controller required"})
 			return
 		}
 		var req struct {
@@ -4357,29 +5338,26 @@ func registerMeshHandlers() {
 		oldCtrlIP := uciGet("maxnet_mesh.local.paired_controller_ip")
 		existingSecret := strings.TrimSpace(uciGet("maxnet_mesh.local.pairing_secret"))
 		localPairTok := strings.TrimSpace(uciGet("maxnet_mesh.local.pairing_token"))
-		autoJoinOpen := isMeshAutoJoinWindowOpen() || uciGet("maxnet_mesh.local.auto_join_open") == "1"
+		autoJoinWin := isMeshAutoJoinWindowOpen()
+		autoJoinUCI := uciGet("maxnet_mesh.local.auto_join_open") == "1"
 		meshMu.Unlock()
 
-		// Require either valid proof of the existing shared secret, a configured pairing token, or local approval window.
+		// Require valid proof of existing secret, pairing token, local approval window, or repeater initial upstream gateway bond.
 		if !allowLoopbackAutoBondForTest {
-			hasKeyProof := existingSecret != "" && strings.EqualFold(boundCtrl, req.ControllerID) && verifyAutoBondKeyProof(existingSecret, req.Nonce, req.ControllerID, selfID, req.KeyProof)
-			hasPairTok := localPairTok != "" && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.PairingToken)), []byte(localPairTok)) == 1
-			if !hasKeyProof && !hasPairTok && !autoJoinOpen {
-				writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "local pairing approval or valid key proof required"})
-				return
-			}
-			// Prevent hijacking an already-bonded live controller during autoJoinOpen by spoofing its ControllerID.
-			if existingSecret != "" && boundCtrl != "" && !hasKeyProof && !hasPairTok {
-				if oldCtrlIP == "" {
-					writeJSON(w, http.StatusConflict, map[string]string{"status": "error", "message": "AP already bonded to active Main Router"})
-					return
-				}
-				if callerIP != oldCtrlIP {
+			status, msg := authorizeAutoBondRequest(curLocalMode, boundCtrl, existingSecret, localPairTok, req.ControllerID, req.Nonce, selfID, req.KeyProof, req.PairingToken, callerIP, autoJoinWin, autoJoinUCI)
+			if status == http.StatusConflict {
+				if oldCtrlIP != "" && callerIP != oldCtrlIP {
 					if oldHello, err := probeHelloFn(oldCtrlIP); err == nil && oldHello != nil && oldHello.Mode == "router" && strings.EqualFold(oldHello.DeviceID, boundCtrl) {
-						writeJSON(w, http.StatusConflict, map[string]string{"status": "error", "message": "AP already bonded to active Main Router"})
+						writeJSON(w, http.StatusConflict, map[string]string{"status": "error", "message": msg})
 						return
 					}
+				} else if oldCtrlIP == "" {
+					writeJSON(w, http.StatusConflict, map[string]string{"status": "error", "message": msg})
+					return
 				}
+			} else if status != 0 {
+				writeJSON(w, status, map[string]string{"status": "error", "message": msg})
+				return
 			}
 		}
 
@@ -4432,18 +5410,14 @@ func registerMeshHandlers() {
 		})
 	})
 
-	// Proactive Mesh Node -> Main Router join request ("add me to mesh")
+	// Proactive Mesh Node / Repeater -> Main Router join request ("add me to mesh")
 	http.HandleFunc("/mesh/join_request", func(w http.ResponseWriter, r *http.Request) {
-		if !isLANRemoteAddr(r.RemoteAddr) {
+		if !allowLoopbackAutoBondForTest && !isLANRemoteAddr(r.RemoteAddr) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN access required"})
 			return
 		}
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"status": "error", "message": "POST required"})
-			return
-		}
-		if !allowLoopbackAutoBondForTest && !isLANRemoteAddr(r.RemoteAddr) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN mesh node required"})
 			return
 		}
 		if normalizeOperationMode(uciGet("maxnet_mesh.local.mode")) != "router" {
@@ -4473,8 +5447,8 @@ func registerMeshHandlers() {
 			verified = hello
 		}
 		verified.IP = callerIP
-		if !isMeshSatelliteNode(verified.Mode, verified.ControllerID) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "caller is not in Mesh Node mode"})
+		if !isManageableMeshNode(verified.Mode, verified.ControllerID) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "caller is not in Mesh Node / Repeater mode"})
 			return
 		}
 		existingPeer, alreadyPaired := findMeshPeer(verified.DeviceID)
@@ -4507,18 +5481,14 @@ func registerMeshHandlers() {
 		})
 	})
 
-	// Encrypted telemetry heartbeat pushed by bonded Mesh Node to Main Router cache
+	// Encrypted telemetry heartbeat pushed by bonded Mesh Node / Repeater to Main Router cache
 	http.HandleFunc("/mesh/heartbeat", func(w http.ResponseWriter, r *http.Request) {
-		if !isLANRemoteAddr(r.RemoteAddr) {
+		if !allowLoopbackAutoBondForTest && !isLANRemoteAddr(r.RemoteAddr) {
 			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN access required"})
 			return
 		}
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"status": "error", "message": "POST required"})
-			return
-		}
-		if !allowLoopbackAutoBondForTest && !isLANRemoteAddr(r.RemoteAddr) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN mesh node required"})
 			return
 		}
 		var env MeshEnvelope
@@ -4585,6 +5555,9 @@ func registerMeshHandlers() {
 			}
 		}
 		updatePeerCache(matched.ApID, true, st)
+		if fresh, okFresh := findMeshPeer(matched.ApID); okFresh && fresh.PendingSyncVer > 0 && !fresh.CustomWifi && normalizeOperationMode(uciGet("maxnet_mesh.local.mode")) == "router" && uciGet("maxnet_mesh.local.auto_sync_wifi") != "0" {
+			go triggerPendingPeerSync(fresh)
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
@@ -4644,14 +5617,32 @@ func registerMeshHandlers() {
 		}
 
 		var result interface{}
+		var postAckReload func()
 		switch req.Action {
 		case "status":
 			result = readAPFullStatus()
 		case "set_wifi":
-			if err := applyRemoteWifiSettings(req.Params); err != nil {
+			res, err := applyRemoteWifiSettingsDetailed(req.Params)
+			if err != nil {
 				result = map[string]string{"status": "error", "message": err.Error()}
 			} else {
-				result = map[string]interface{}{"status": "ok", "message": "AP Wi-Fi synced", "wifi": readAPWifiSnapshot()}
+				msg := "AP Wi-Fi synced"
+				if res.Skipped && !res.Changed {
+					msg = "Skipped: " + res.SkipReason
+				}
+				m := map[string]interface{}{
+					"status":      "ok",
+					"message":     msg,
+					"changed":     res.Changed,
+					"skipped":     res.Skipped,
+					"skip_reason": res.SkipReason,
+					"wifi":        readAPWifiSnapshot(),
+				}
+				if res.UpdatedWWAN {
+					m["updated_wwan"] = true
+				}
+				result = m
+				postAckReload = res.postAckReload
 			}
 		case "set_system", "set_ap_ip":
 			if err := applyRemoteSystemSettings(req.Params); err != nil {
@@ -4702,6 +5693,9 @@ func registerMeshHandlers() {
 			return
 		}
 		writeJSON(w, http.StatusOK, respEnv)
+		if postAckReload != nil {
+			go postAckReload()
+		}
 	})
 
 	buildInstantMeshListResponse := func(triggerBgRefresh bool) map[string]interface{} {
@@ -4822,7 +5816,7 @@ func registerMeshHandlers() {
 						var wgBond sync.WaitGroup
 						bondSem := make(chan struct{}, 16)
 						for _, n := range nodes {
-							if isMeshSatelliteNode(n.Mode, n.ControllerID) {
+							if isManageableMeshNode(n.Mode, n.ControllerID) {
 								_, alreadyPaired := findMeshPeer(n.DeviceID)
 								if !alreadyPaired && !isMeshAutoJoinWindowOpen() && uciGet("maxnet_mesh.local.auto_join_open") != "1" {
 									continue
@@ -4856,8 +5850,8 @@ func registerMeshHandlers() {
 		}
 	}
 
-	buildDiscoveryResponse := func(forceResync bool, skipAutoSyncOpt ...bool) map[string]interface{} {
-		skipAutoSync := len(skipAutoSyncOpt) > 0 && skipAutoSyncOpt[0]
+	buildDiscoveryResponse := func(forceResync bool, skipAutoSync bool, targetAPID string) map[string]interface{} {
+		targetAPID = strings.ToLower(strings.TrimSpace(targetAPID))
 		localMode := normalizeOperationMode(uciGet("maxnet_mesh.local.mode"))
 		nodes := discoverLANMaxnetNodes()
 		var bondErrs []string
@@ -4866,7 +5860,10 @@ func registerMeshHandlers() {
 			var bondWg sync.WaitGroup
 			bondSem := make(chan struct{}, 16)
 			for _, n := range nodes {
-				if isMeshSatelliteNode(n.Mode, n.ControllerID) {
+				if targetAPID != "" && !strings.EqualFold(n.DeviceID, targetAPID) {
+					continue
+				}
+				if isManageableMeshNode(n.Mode, n.ControllerID) {
 					nodeCopy := n
 					bondWg.Add(1)
 					go func() {
@@ -4948,8 +5945,6 @@ func registerMeshHandlers() {
 				d.LastPairedAt = p.PairedAt
 				d.LastSyncAt = p.LastSyncAt
 				d.CustomWifi = p.CustomWifi
-			} else if n.Paired && strings.EqualFold(n.ControllerID, selfID) {
-				d.PairedToSelf = true
 			}
 			outMap[id] = d
 		}
@@ -5082,7 +6077,7 @@ func registerMeshHandlers() {
 			return
 		}
 		openMeshAutoJoinWindow(10 * time.Minute)
-		writeJSON(w, http.StatusOK, buildDiscoveryResponse(false))
+		writeJSON(w, http.StatusOK, buildDiscoveryResponse(false, false, ""))
 	})
 
 	http.HandleFunc("/mesh/local/resync", func(w http.ResponseWriter, r *http.Request) {
@@ -5099,7 +6094,7 @@ func registerMeshHandlers() {
 		if apID == "" && normalizeOperationMode(uciGet("maxnet_mesh.local.mode")) == "router" {
 			openMeshAutoJoinWindow(10 * time.Minute)
 		}
-		resp := buildDiscoveryResponse(true, true)
+		resp := buildDiscoveryResponse(true, true, apID)
 		var synced int
 		var syncErr error
 		if apID != "" {
@@ -5114,7 +6109,11 @@ func registerMeshHandlers() {
 				syncErr = errors.New("mesh peer not found")
 			}
 		} else {
-			synced, syncErr = syncMainWifiToAllPeers(forceSync)
+			sum, err := syncMainWifiToAllPeersOpts(forceSync, MeshSyncOptions{})
+			synced = sum.Synced
+			syncErr = err
+			resp["skipped_count"] = sum.Skipped
+			resp["failed_count"] = sum.Failed
 		}
 		resp["synced_count"] = synced
 		if syncErr != nil {
@@ -5128,16 +6127,32 @@ func registerMeshHandlers() {
 			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "loopback only"})
 			return
 		}
-		if normalizeOperationMode(uciGet("maxnet_mesh.local.mode")) != "router" || uciGet("maxnet_mesh.local.auto_sync_wifi") == "0" {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"status": "ok", "synced_count": 0})
+		q := r.URL.Query()
+		forceSync := q.Get("force") == "1" || q.Get("force") == "true"
+		if normalizeOperationMode(uciGet("maxnet_mesh.local.mode")) != "router" || (!forceSync && uciGet("maxnet_mesh.local.auto_sync_wifi") == "0") {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"status": "ok", "synced_count": 0, "skipped_count": 0, "failed_count": 0, "pending_count": 0})
 			return
 		}
-		synced, err := syncMainWifiToAllPeers()
-		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"status": "ok", "synced_count": synced, "warning": err.Error()})
-			return
+		opts := MeshSyncOptions{
+			Source:    strings.TrimSpace(q.Get("source")),
+			OldSSID2g: q.Get("old_ssid_2g"),
+			OldSSID5g: q.Get("old_ssid_5g"),
+			OldSSID:   q.Get("old_ssid"),
 		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"status": "ok", "synced_count": synced})
+		sum, err := syncMainWifiToAllPeersOpts(forceSync, opts)
+		out := map[string]interface{}{
+			"status":        "ok",
+			"synced_count":  sum.Synced,
+			"skipped_count": sum.Skipped,
+			"failed_count":  sum.Failed,
+			"pending_count": sum.Pending,
+		}
+		if sum.Warning != "" {
+			out["warning"] = sum.Warning
+		} else if err != nil {
+			out["warning"] = err.Error()
+		}
+		writeJSON(w, http.StatusOK, out)
 	})
 
 	http.HandleFunc("/mesh/local/status", func(w http.ResponseWriter, r *http.Request) {
@@ -5335,10 +6350,11 @@ func registerMeshHandlers() {
 				peer = refreshed
 			}
 		}
+		var desiredCustomWifi *bool
 		if req.Action == "set_wifi" && req.Params != nil {
 			if cw, ok := req.Params["custom_wifi"].(bool); ok {
-				peer.CustomWifi = cw
-				_ = saveMeshPeer(*peer)
+				val := cw
+				desiredCustomWifi = &val
 			}
 		}
 		payload := map[string]interface{}{
@@ -5366,6 +6382,15 @@ func registerMeshHandlers() {
 			}
 			writeJSON(w, http.StatusBadGateway, map[string]string{"status": "error", "message": err.Error()})
 			return
+		}
+		if desiredCustomWifi != nil {
+			var resObj map[string]interface{}
+			if json.Unmarshal(dec, &resObj) == nil && resObj["status"] == "ok" {
+				cwVal := *desiredCustomWifi
+				_ = updateMeshPeerFields(peer.ApID, func(cur *MeshPeer) {
+					cur.CustomWifi = cwVal
+				})
+			}
 		}
 		if req.Action == "status" {
 			var st map[string]interface{}

@@ -60,8 +60,11 @@ else
 		ip addr del "10.0.0.254/24" dev br-lan 2>/dev/null || true
 	fi
 fi
-uci set network.@globals[0].packet_steering="2"
+# Custom RPS/IRQ affinity is managed by rc.local and 15-rps-tuning (e.g., usb* rps_cpus=6);
+# disable stock packet_steering so interface.* reloads do not clobber those masks.
+uci set network.@globals[0].packet_steering="0"
 uci set network.@globals[0].steering_flows="4096"
+[ -x /etc/init.d/packet_steering ] && /etc/init.d/packet_steering disable 2>/dev/null || true
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 # Remove stale hardcoded 10.0.0.1 / 1.1.1.1 DHCP options if LAN IP differs or defaults were injected
 _cur_lan_ip=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)

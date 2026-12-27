@@ -20,7 +20,10 @@
                   <div class="mn-hub-hdr-wrap op-grp-hdr-wrap">
                     <div class="setting-section-header" style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
                       <span>Mesh Nodes</span>
-                      <span id="apListCountSummary" style="font-size:11px; color:var(--text-dim); font-weight:600; text-transform:none;"></span>
+                      <div style="display:flex; align-items:center; gap:8px;">
+                        <span id="apListCountSummary" style="font-size:11px; color:var(--text-dim); font-weight:600; text-transform:none;"></span>
+                        <button type="button" class="dns-preset-pill" id="btnResyncAllMeshAps" onclick="resyncMeshAps()" style="text-transform:none;">Sync All</button>
+                      </div>
                     </div>
                   </div>
                   <div class="mn-surface-group">
@@ -328,7 +331,7 @@
                         <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_static_dns')">
                           <div class="setting-label-col">
                             <span class="setting-label-bold">DNS Server</span>
-                            <span class="setting-label-sub" id="disp_rem_static_dns">10.0.0.1 1.1.1.1</span>
+                            <span class="setting-label-sub" id="disp_rem_static_dns">Auto</span>
                           </div>
                           <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
                         </div>
@@ -357,8 +360,8 @@
                           <svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 21l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
                         </div>
                         <div class="setting-label-col">
-                          <span class="setting-label-bold">Sync Main Wi-Fi</span>
-                          <span class="setting-label-sub">Sync Main Router SSID, password &amp; channels</span>
+                          <span class="setting-label-bold" id="remApSyncActionTitle">Sync Main Wi-Fi</span>
+                          <span class="setting-label-sub" id="remApSyncActionSub">Sync Main Router SSID, password &amp; channels</span>
                         </div>
                         <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
                       </div>
