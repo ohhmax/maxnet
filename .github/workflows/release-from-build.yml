@@ -164,7 +164,7 @@ jobs:
           import os, sys
           models = [
               "jidu6911", "jidu6811", "jidu6711", "jidu6611", "jidu6411", "jidu6111",
-              "jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6201", "jidu6101", "jidu6j01",
+              "jidu6801", "jidu6401", "jidu6101", "jidu6j01",
           ]
           missing = []
           for m in models:
@@ -245,7 +245,7 @@ jobs:
           import os, subprocess
           models = [
               "jidu6911", "jidu6811", "jidu6711", "jidu6611", "jidu6411", "jidu6111",
-              "jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6201", "jidu6101", "jidu6j01",
+              "jidu6801", "jidu6401", "jidu6101", "jidu6j01",
           ]
           pub = "custom/files/etc/maxnet_release.pub"
           files = [f"maxnet-{m}-{ext}" for m in models for ext in ("sysupgrade.bin", "initramfs.itb", "factory.ubi")]

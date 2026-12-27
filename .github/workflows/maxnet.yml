@@ -466,7 +466,7 @@ jobs:
           python3 - <<'PY'
           import os, sys
           qcom = ["jidu6911", "jidu6811", "jidu6711", "jidu6611", "jidu6411", "jidu6111"]
-          mtk = ["jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6201", "jidu6101", "jidu6j01"]
+          mtk = ["jidu6801", "jidu6401", "jidu6101", "jidu6j01"]
           req = os.environ.get("REQ_TARGET", "all").strip().lower() or "all"
           targets = qcom if req == "qualcommbe" else (mtk if req == "mediatek" else qcom + mtk)
           missing = []
@@ -548,7 +548,7 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, sys
           qcom = ["jidu6911", "jidu6811", "jidu6711", "jidu6611", "jidu6411", "jidu6111"]
-          mtk = ["jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6201", "jidu6101", "jidu6j01"]
+          mtk = ["jidu6801", "jidu6401", "jidu6101", "jidu6j01"]
           req = os.environ.get("REQ_TARGET", "all").strip().lower() or "all"
           targets = qcom if req == "qualcommbe" else (mtk if req == "mediatek" else qcom + mtk)
           pub = "custom/files/etc/maxnet_release.pub"

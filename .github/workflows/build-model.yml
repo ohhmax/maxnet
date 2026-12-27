@@ -455,12 +455,13 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, sys
+          alias_map = {"jidu6601": "jidu6j01", "jidu6701": "jidu6j01", "jidu6201": "jidu6j01"}
           all_models = [
               "jidu6911", "jidu6811", "jidu6711", "jidu6611", "jidu6411", "jidu6111",
-              "jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6201", "jidu6101", "jidu6j01",
+              "jidu6801", "jidu6401", "jidu6101", "jidu6j01",
           ]
           req = os.environ.get("REQ_MODEL", "all").strip().lower() or "all"
-          targets = all_models if req == "all" else [req]
+          targets = all_models if req == "all" else [alias_map.get(req, req)]
           missing = []
           for m in targets:
               for ext in ("sysupgrade.bin", "initramfs.itb", "factory.ubi"):
@@ -539,12 +540,13 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, subprocess, sys
+          alias_map = {"jidu6601": "jidu6j01", "jidu6701": "jidu6j01", "jidu6201": "jidu6j01"}
           all_models = [
               "jidu6911", "jidu6811", "jidu6711", "jidu6611", "jidu6411", "jidu6111",
-              "jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6201", "jidu6101", "jidu6j01",
+              "jidu6801", "jidu6401", "jidu6101", "jidu6j01",
           ]
           req = os.environ.get("REQ_MODEL", "all").strip().lower() or "all"
-          targets = all_models if req == "all" else [req]
+          targets = all_models if req == "all" else [alias_map.get(req, req)]
           pub = "custom/files/etc/maxnet_release.pub"
           files = [f"maxnet-{m}-{ext}" for m in targets for ext in ("sysupgrade.bin", "initramfs.itb", "factory.ubi")]
           files.append("sha256sums")
