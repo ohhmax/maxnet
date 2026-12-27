@@ -133,19 +133,35 @@ apsta_160_dfs_unsafe() {
 }
 
 resolve_5g_radio() {
-	R2G_DEV="radio0"
-	R5G_DEV="radio1"
+	R2G_DEV=""
+	R5G_DEV=""
 	local rsec rb rpath wpath pname board_path
 	for rsec in $(maxnet_uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
 		rb=$(maxnet_uci -q get "wireless.${rsec}.band" 2>/dev/null || true)
-		[ "$rb" = "5g" ] && R5G_DEV="$rsec"
-		[ "$rb" = "2g" ] && R2G_DEV="$rsec"
+		[ "$rb" = "5g" ] && [ -z "$R5G_DEV" ] && R5G_DEV="$rsec"
+		[ "$rb" = "2g" ] && [ -z "$R2G_DEV" ] && R2G_DEV="$rsec"
 	done
+	# Fallback via board.json path->band mapping; never alias 2g and 5g onto the same radio
+	if [ -r "$MAXNET_BOARD_JSON" ] && { [ -z "$R2G_DEV" ] || [ -z "$R5G_DEV" ]; }; then
+		for rsec in $(maxnet_uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
+			rpath=$(maxnet_uci -q get "wireless.${rsec}.path" 2>/dev/null || true)
+			[ -n "$rpath" ] || continue
+			if [ -z "$R5G_DEV" ] && [ "$rsec" != "$R2G_DEV" ] && \
+			   jq -e --arg p "$rpath" '.wlan // {} | to_entries[] | select(.value.path == $p and .value.info.bands["5G"] != null)' "$MAXNET_BOARD_JSON" >/dev/null 2>&1; then
+				R5G_DEV="$rsec"
+			elif [ -z "$R2G_DEV" ] && [ "$rsec" != "$R5G_DEV" ] && \
+			     jq -e --arg p "$rpath" '.wlan // {} | to_entries[] | select(.value.path == $p and .value.info.bands["2G"] != null)' "$MAXNET_BOARD_JSON" >/dev/null 2>&1; then
+				R2G_DEV="$rsec"
+			fi
+		done
+	fi
+	[ -n "$R2G_DEV" ] && [ "$R2G_DEV" = "$R5G_DEV" ] && R2G_DEV=""
 
 	PHY_5G=""
 	IF_5G=""
 	STA_IF_5G=""
-	rpath=$(maxnet_uci -q get "wireless.${R5G_DEV}.path" 2>/dev/null || true)
+	rpath=""
+	[ -n "$R5G_DEV" ] && rpath=$(maxnet_uci -q get "wireless.${R5G_DEV}.path" 2>/dev/null || true)
 	if [ -r "$MAXNET_BOARD_JSON" ]; then
 		if [ -n "$rpath" ]; then
 			PHY_5G=$(jq -r --arg p "$rpath" '.wlan // {} | to_entries[] | select(.value.path == $p) | .key' "$MAXNET_BOARD_JSON" 2>/dev/null | head -n 1)

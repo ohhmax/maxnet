@@ -506,10 +506,10 @@ fi
 if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
     require_post_method
     resolve_5g_radio
-    [ -z "$R2G_DEV" ] && R2G_DEV="radio0"
-    [ -z "$R5G_DEV" ] && R5G_DEV="radio1"
-    AP2G_SEC="default_${R2G_DEV}"
-    AP5G_SEC="default_${R5G_DEV}"
+    AP2G_SEC=""
+    AP5G_SEC=""
+    [ -n "$R2G_DEV" ] && AP2G_SEC="default_${R2G_DEV}"
+    [ -n "$R5G_DEV" ] && AP5G_SEC="default_${R5G_DEV}"
 
     if [ -n "$BODY" ]; then
         eval "$(printf '%s' "$BODY" | jq -r '
@@ -629,12 +629,16 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
     REJ_FLAG="false"
     REC_CH160="0"
 
-    # If master toggle is explicitly off (0), disable both radios
+    # If master toggle is explicitly off (0), disable available radios
     if [ "$MASTER_EN" = "0" ]; then
-        uci set wireless."$R2G_DEV".disabled="1" 2>/dev/null || true
-        uci set wireless."$AP2G_SEC".disabled="1" 2>/dev/null || true
-        uci set wireless."$R5G_DEV".disabled="1" 2>/dev/null || true
-        uci set wireless."$AP5G_SEC".disabled="1" 2>/dev/null || true
+        if [ -n "$R2G_DEV" ]; then
+            uci set wireless."$R2G_DEV".disabled="1" 2>/dev/null || true
+            uci set wireless."$AP2G_SEC".disabled="1" 2>/dev/null || true
+        fi
+        if [ -n "$R5G_DEV" ]; then
+            uci set wireless."$R5G_DEV".disabled="1" 2>/dev/null || true
+            uci set wireless."$AP5G_SEC".disabled="1" 2>/dev/null || true
+        fi
     else
         WWAN_DEV=$(uci -q get wireless.wwan.device || echo "")
         WWAN_DIS=$(uci -q get wireless.wwan.disabled || echo "0")
@@ -685,7 +689,8 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
         validate_ap_band_params "2.4 GHz" "$SSID_2G" "$ENC_2G" "$KEY_2G"
         validate_ap_band_params "5 GHz" "$SSID_5G" "$ENC_5G" "$KEY_5G"
 
-        # 2.4 GHz Configuration
+        # 2.4 GHz Configuration (only touch when a real 2g radio exists)
+        if [ -n "$R2G_DEV" ] && [ -n "$AP2G_SEC" ]; then
         if [ "$EN_2G" = "0" ]; then
             uci set wireless."$R2G_DEV".disabled="1" 2>/dev/null || true
             uci set wireless."$AP2G_SEC".disabled="1" 2>/dev/null || true
@@ -730,6 +735,7 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
         [ -n "$HIDDEN_2G" ] && uci set wireless."$AP2G_SEC".hidden="$HIDDEN_2G" 2>/dev/null || true
         uci set wireless."$AP2G_SEC".disassoc_low_ack="0" 2>/dev/null || true
         uci set wireless."$AP2G_SEC".multicast_to_unicast="0" 2>/dev/null || true
+        fi
 
         # 5 GHz Configuration
         if [ "$EN_5G" = "0" ]; then
@@ -837,10 +843,12 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
             uci set wireless."$R5G_DEV".country="$CC5_NORM" 2>/dev/null || true
         fi
 
-        CUR_CC0=$(uci -q get wireless."$R2G_DEV".country)
-        [ -z "$CUR_CC0" ] && uci set wireless."$R2G_DEV".country="IN" 2>/dev/null || true
-        uci set wireless."$R2G_DEV".noscan="1" 2>/dev/null || true
-        uci set wireless."$R2G_DEV".legacy_rates="0" 2>/dev/null || true
+        if [ -n "$R2G_DEV" ]; then
+            CUR_CC0=$(uci -q get wireless."$R2G_DEV".country)
+            [ -z "$CUR_CC0" ] && uci set wireless."$R2G_DEV".country="IN" 2>/dev/null || true
+            uci set wireless."$R2G_DEV".noscan="1" 2>/dev/null || true
+            uci set wireless."$R2G_DEV".legacy_rates="0" 2>/dev/null || true
+        fi
 
         CUR_CC1=$(uci -q get wireless."$R5G_DEV".country)
         [ -z "$CUR_CC1" ] && { uci set wireless."$R5G_DEV".country="IN" 2>/dev/null || true; CUR_CC1="IN"; }
@@ -1130,12 +1138,14 @@ fi
 
 # 2. READ CURRENT CONFIGURATION & CLIENT STATUS (GET)
 type resolve_5g_radio >/dev/null 2>&1 && resolve_5g_radio >/dev/null 2>&1 || true
-R2G_READ="${R2G_DEV:-radio0}"
-R5G_READ="${R5G_DEV:-radio1}"
-AP2G_READ="default_${R2G_READ}"
-AP5G_READ="default_${R5G_READ}"
+R2G_READ="${R2G_DEV:-}"
+R5G_READ="${R5G_DEV:-}"
+AP2G_READ=""
+AP5G_READ=""
+[ -n "$R2G_READ" ] && AP2G_READ="default_${R2G_READ}"
+[ -n "$R5G_READ" ] && AP5G_READ="default_${R5G_READ}"
 
-if uci -q get "wireless.${R2G_READ}" >/dev/null 2>&1; then
+if [ -n "$R2G_READ" ] && uci -q get "wireless.${R2G_READ}" >/dev/null 2>&1; then
     R0_DIS=$(uci -q get "wireless.${R2G_READ}.disabled" || echo "0")
     IF0_DIS=$(uci -q get "wireless.${AP2G_READ}.disabled" || echo "0")
 else
@@ -1145,15 +1155,25 @@ fi
 EN_2G=1
 [ "$R0_DIS" = "1" ] || [ "$IF0_DIS" = "1" ] && EN_2G=0
 
-SSID_2G=$(uci get "wireless.${AP2G_READ}.ssid" 2>/dev/null || echo "MAXNET")
-KEY_2G=$(uci get "wireless.${AP2G_READ}.key" 2>/dev/null || echo "")
-ENC_2G=$(uci get "wireless.${AP2G_READ}.encryption" 2>/dev/null || echo "none")
-CH_2G=$(uci get "wireless.${R2G_READ}.channel" 2>/dev/null || echo "1")
-HT_2G=$(uci get "wireless.${R2G_READ}.htmode" 2>/dev/null || echo "HE20")
-HIDDEN_2G=$(uci get "wireless.${AP2G_READ}.hidden" 2>/dev/null || echo "0")
-CC_2G=$(uci get "wireless.${R2G_READ}.country" 2>/dev/null || echo "IN")
+if [ -n "$R2G_READ" ]; then
+    SSID_2G=$(uci get "wireless.${AP2G_READ}.ssid" 2>/dev/null || echo "MAXNET")
+    KEY_2G=$(uci get "wireless.${AP2G_READ}.key" 2>/dev/null || echo "")
+    ENC_2G=$(uci get "wireless.${AP2G_READ}.encryption" 2>/dev/null || echo "none")
+    CH_2G=$(uci get "wireless.${R2G_READ}.channel" 2>/dev/null || echo "1")
+    HT_2G=$(uci get "wireless.${R2G_READ}.htmode" 2>/dev/null || echo "HE20")
+    HIDDEN_2G=$(uci get "wireless.${AP2G_READ}.hidden" 2>/dev/null || echo "0")
+    CC_2G=$(uci get "wireless.${R2G_READ}.country" 2>/dev/null || echo "IN")
+else
+    SSID_2G=""
+    KEY_2G=""
+    ENC_2G="none"
+    CH_2G=""
+    HT_2G=""
+    HIDDEN_2G="0"
+    CC_2G="IN"
+fi
 
-if uci -q get "wireless.${R5G_READ}" >/dev/null 2>&1; then
+if [ -n "$R5G_READ" ] && uci -q get "wireless.${R5G_READ}" >/dev/null 2>&1; then
     R1_DIS=$(uci -q get "wireless.${R5G_READ}.disabled" || echo "0")
     IF1_DIS=$(uci -q get "wireless.${AP5G_READ}.disabled" || echo "0")
 else
@@ -1198,9 +1218,9 @@ if [ -z "$HE160_EN_5G" ]; then
             HE160_EN_5G="1"
             HE160_CONF_5G="1"
             [ -z "$BASE_HT_5G" ] && BASE_HT_5G=$([ "$HT_5G" = "VHT160" ] && echo "VHT80" || echo "HE80")
-            uci set "wireless.${R5G_DEV:-radio1}.he160_enabled=1" 2>/dev/null || true
-            uci set "wireless.${R5G_DEV:-radio1}.he160_confirmed=1" 2>/dev/null || true
-            uci set "wireless.${R5G_DEV:-radio1}.base_htmode=$BASE_HT_5G" 2>/dev/null || true
+            [ -n "$R5G_DEV" ] && uci set "wireless.${R5G_DEV}.he160_enabled=1" 2>/dev/null || true
+            [ -n "$R5G_DEV" ] && uci set "wireless.${R5G_DEV}.he160_confirmed=1" 2>/dev/null || true
+            [ -n "$R5G_DEV" ] && uci set "wireless.${R5G_DEV}.base_htmode=$BASE_HT_5G" 2>/dev/null || true
             uci commit wireless 2>/dev/null || true
             ;;
         *)

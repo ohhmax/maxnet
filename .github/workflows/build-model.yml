@@ -41,9 +41,9 @@ on:
         default: true
         type: boolean
       version:
-        description: 'Semantic version override (defaults to v3.7.71)'
+        description: 'Semantic version override (defaults to v3.7.72)'
         required: false
-        default: 'v3.7.71'
+        default: 'v3.7.72'
         type: string
 
 permissions:
@@ -130,8 +130,8 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_CHANNEL: ${{ inputs.channel }}
-          DEFAULT_VERSION: "v3.7.71"
-          MIN_BUILD: "71"
+          DEFAULT_VERSION: "v3.7.72"
+          MIN_BUILD: "75"
           RUN_NUM: ${{ github.run_number }}
           BRANCH: ${{ github.ref_name }}
         run: |
@@ -264,6 +264,9 @@ jobs:
               for cfg in CONFIG_PSTORE=y CONFIG_PSTORE_COMPRESS=y CONFIG_PSTORE_CONSOLE=y CONFIG_PSTORE_DEFLATE_COMPRESS=y CONFIG_PSTORE_PMSG=y CONFIG_PSTORE_RAM=y CONFIG_REED_SOLOMON=y CONFIG_REED_SOLOMON_DEC8=y CONFIG_REED_SOLOMON_ENC8=y; do
                 grep -q "^${cfg}$" openwrt/target/linux/qualcommbe/config-6.18 || echo "$cfg" >> openwrt/target/linux/qualcommbe/config-6.18
               done
+              # Ensure non-secure qcom_q6v5_wcss driver stays enabled for jio/jiorouter qcom,ipq9574-wcss-pil (2.4GHz Wi-Fi)
+              sed -i 's/^# CONFIG_QCOM_Q6V5_WCSS is not set$/CONFIG_QCOM_Q6V5_WCSS=y/' openwrt/target/linux/qualcommbe/config-6.18
+              grep -q '^CONFIG_QCOM_Q6V5_WCSS=y$' openwrt/target/linux/qualcommbe/config-6.18 || echo 'CONFIG_QCOM_Q6V5_WCSS=y' >> openwrt/target/linux/qualcommbe/config-6.18
               if [ ! -f openwrt/target/linux/qualcommbe/dts/ipq9554-jiorouter-ax6000-jidu6j11.dtsi ]; then
                 cp -r custom/target/linux/qualcommbe/dts/* openwrt/target/linux/qualcommbe/dts/
                 cp -r custom/target/linux/qualcommbe/ipq95xx/* openwrt/target/linux/qualcommbe/ipq95xx/
@@ -329,6 +332,15 @@ jobs:
           python3 ../custom/.github/scripts/write_config.py .config --target "${MATRIX_TARGET}"
           make defconfig
 
+      - name: Cache OpenWrt Source Downloads
+        if: steps.target_check.outputs.should_build == 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: openwrt/dl
+          key: openwrt-dl-${{ matrix.target }}-${{ hashFiles('custom/.github/scripts/write_config.py') }}
+          restore-keys: |
+            openwrt-dl-${{ matrix.target }}-
+
       - name: Download Sources
         if: steps.target_check.outputs.should_build == 'true'
         run: |
@@ -337,9 +349,17 @@ jobs:
 
       - name: Compile Firmware
         if: steps.target_check.outputs.should_build == 'true'
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
         run: |
           cd openwrt
           make -j$(nproc) || make -j1 V=s
+          if [ "$MATRIX_TARGET" = "qualcommbe" ]; then
+            grep -q '^CONFIG_QCOM_Q6V5_WCSS=y$' build_dir/target-*/linux-qualcommbe_ipq95xx/linux-6.18.*/.config || {
+              echo "ERROR: CONFIG_QCOM_Q6V5_WCSS=y missing from IPQ95xx kernel .config; 2.4GHz Wi-Fi would fail!" >&2
+              exit 1
+            }
+          fi
 
       - name: Package & Validate Model Images
         if: steps.target_check.outputs.should_build == 'true'

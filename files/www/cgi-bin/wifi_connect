@@ -312,16 +312,20 @@ for _rsec in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(radio[0
 done
 if [ "$DEVICE" = "auto" ] || [ -z "$DEVICE" ]; then
     if [ "$BAND" = "5GHz" ] || [ "$BAND" = "5g" ]; then
-        DEVICE="${R5G_DEV_RES:-${R2G_DEV_RES:-radio0}}"
+        DEVICE="$R5G_DEV_RES"
     elif [ "$BAND" = "2.4GHz" ] || [ "$BAND" = "2g" ]; then
-        DEVICE="${R2G_DEV_RES:-${R5G_DEV_RES:-radio0}}"
+        DEVICE="$R2G_DEV_RES"
     else
         if [ "$HIDDEN" = "1" ] && [ -n "$R5G_DEV_RES" ]; then
             DEVICE="$R5G_DEV_RES"
         else
-            DEVICE="${R2G_DEV_RES:-${R5G_DEV_RES:-radio0}}"
+            DEVICE="${R2G_DEV_RES:-$R5G_DEV_RES}"
         fi
     fi
+fi
+if [ -z "$DEVICE" ] || ! uci -q get "wireless.${DEVICE}" >/dev/null 2>&1; then
+    echo '{"status":"error","message":"Requested Wi-Fi radio band is not available on this device."}'
+    exit 0
 fi
 
 TARGET_BAND=$(uci -q get wireless."$DEVICE".band || echo "2g")

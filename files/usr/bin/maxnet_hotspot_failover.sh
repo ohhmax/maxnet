@@ -103,8 +103,7 @@ resolve_radios() {
         [ "$_b" = "2g" ] && [ -z "$R2G_DEV" ] && R2G_DEV="$_r"
         [ "$_b" = "5g" ] && [ -z "$R5G_DEV" ] && R5G_DEV="$_r"
     done
-    [ -n "$R2G_DEV" ] || R2G_DEV="${R5G_DEV:-radio0}"
-    [ -n "$R5G_DEV" ] || R5G_DEV="$R2G_DEV"
+    [ -n "$R2G_DEV" ] && [ "$R2G_DEV" = "$R5G_DEV" ] && R2G_DEV=""
 }
 
 is_sta_connected() {
@@ -363,7 +362,7 @@ switch_to_profile() {
     # Blacklist own AP BSSID(s)
     uci -q delete wireless.wwan.bssid_blacklist
     bl_seen=" "
-    for ap_sec in "default_${R2G_DEV}" "default_${R5G_DEV}"; do
+    for ap_sec in ${R2G_DEV:+"default_${R2G_DEV}"} ${R5G_DEV:+"default_${R5G_DEV}"}; do
         own_bssid=$(uci -q get "wireless.${ap_sec}.macaddr" 2>/dev/null | tr 'A-Z' 'a-z')
         [ -n "$own_bssid" ] || continue
         case "$bl_seen" in *" $own_bssid "*) continue ;; esac

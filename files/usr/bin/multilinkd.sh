@@ -18,6 +18,7 @@ CFG_CACHE="/tmp/.multilink_cfg.cache"
 PIDFILE="/var/run/multilinkd.pid"
 PROTO_ALERT_STATE="/tmp/.multilink_proto_alert_state"
 [ -r /usr/lib/maxnet/emit_event.sh ] && . /usr/lib/maxnet/emit_event.sh 2>/dev/null || true
+[ -r /usr/lib/maxnet/net_helpers.sh ] && . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 
@@ -267,6 +268,18 @@ publish_satellite_wan_status() {
         fi
     done
     write_local_wan_status "$now" "$ok" "$direct" "$score" "$best_dev" "$best_ip"
+    # Detached DHCP-client role failsafe: activate 10.253.x.y even when Wi-Fi AP keeps br-lan UP
+    if [ "$CUR_OP_MODE" = "mesh_node" ] || [ "$CUR_OP_MODE" = "ap" ] || [ "$CUR_OP_MODE" = "bridge" ]; then
+        if [ "$(uci -q get network.lan.proto 2>/dev/null)" = "dhcp" ] && type ensure_lan_failsafe_iface >/dev/null 2>&1; then
+            local lan_ip
+            lan_ip=$(ubus -t 2 call network.interface.lan status 2>/dev/null | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null || true)
+            if [ -z "$lan_ip" ] || [ "$lan_ip" = "null" ]; then
+                ensure_lan_failsafe_iface >/dev/null 2>&1 || true
+            elif uci -q get network.lan_failsafe >/dev/null 2>&1; then
+                remove_lan_failsafe_iface >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
 }
 
 load_usb_wan_cfg() {
