@@ -7,6 +7,7 @@ package main
 import (
 	"archive/zip"
 	"bufio"
+	"bytes"
 	"compress/flate"
 	"crypto/rand"
 	"crypto/subtle"
@@ -76,17 +77,16 @@ var (
 	filesFailByIP  = map[string][]time.Time{}
 	dufsCfgMu      sync.RWMutex
 	dufsCfgPath    string
-	dufsCfgModNS   int64
+	dufsCfgRaw     []byte
 	dufsCfgCached  dufsDiskConfig
 )
 
 func loadDufsDiskConfig() dufsDiskConfig {
 	path := streamDufsConfPath
-	info, statErr := os.Stat(path)
-	if statErr == nil {
-		modNS := info.ModTime().UnixNano()
+	data, err := os.ReadFile(path)
+	if err == nil {
 		dufsCfgMu.RLock()
-		if dufsCfgPath == path && dufsCfgModNS == modNS && dufsCfgCached.Path != "" {
+		if dufsCfgPath == path && bytes.Equal(data, dufsCfgRaw) && dufsCfgCached.Path != "" {
 			cached := dufsCfgCached
 			dufsCfgMu.RUnlock()
 			return cached
@@ -95,7 +95,6 @@ func loadDufsDiskConfig() dufsDiskConfig {
 	}
 
 	cfg := dufsDiskConfig{Port: 5000, Path: "/mnt/storage"}
-	data, err := os.ReadFile(path)
 	if err == nil {
 		_ = json.Unmarshal(data, &cfg)
 	}
@@ -106,10 +105,10 @@ func loadDufsDiskConfig() dufsDiskConfig {
 		cfg.Path = "/mnt/storage"
 	}
 
-	if statErr == nil {
+	if err == nil {
 		dufsCfgMu.Lock()
 		dufsCfgPath = path
-		dufsCfgModNS = info.ModTime().UnixNano()
+		dufsCfgRaw = data
 		dufsCfgCached = cfg
 		dufsCfgMu.Unlock()
 	}
