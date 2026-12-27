@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — wifi_scan
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
@@ -18,8 +23,9 @@ query_value() {
 ACTION=$(query_value action)
 SOURCE=$(query_value source)
 [ -n "$ACTION" ] || ACTION=status
-REPEATER_ENABLED=$(uci -q get system.maxnet_settings.repeater_enabled)
-[ "$REPEATER_ENABLED" = 1 ] || REPEATER_ENABLED=0
+MESH_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+REPEATER_ENABLED=0
+[ "$MESH_MODE" = "repeater" ] && REPEATER_ENABLED=1
 
 case "$ACTION" in
     status)
@@ -324,10 +330,12 @@ fi
 
 [ "$REPEATER_ENABLED" = "1" ] || REPEATER_ENABLED=0
 MESH_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+WWAN_IS_5G=0
 
 WWAN_SSID=$(uci -q get wireless.wwan.ssid)
 WWAN_DISABLED=$(uci -q get wireless.wwan.disabled || echo "0")
 WWAN_DEV=$(uci -q get wireless.wwan.device)
+WWAN_DEV_BAND=$(uci -q get "wireless.${WWAN_DEV:-none}.band" 2>/dev/null || echo "")
 WWAN_PROTO=$(uci -q get network.wwan.proto)
 WWAN_BSSID=$(uci -q get wireless.wwan.bssid)
 WWAN_STATUS=disconnected
@@ -424,6 +432,18 @@ if type read_5g_runtime_diag >/dev/null 2>&1; then
     [ -n "$DIAG_5G_JSON" ] || DIAG_5G_JSON='{}'
 fi
 
+if [ -n "$WWAN_CH" ] && [ "$WWAN_CH" -ge 32 ] 2>/dev/null; then
+    WWAN_IS_5G=1
+elif [ "$WWAN_DEV_BAND" = "5g" ] && { [ -z "$WWAN_CH" ] || [ "$WWAN_CH" = "auto" ]; }; then
+    WWAN_IS_5G=1
+fi
+WWAN_ACTIVE=0
+[ "$WWAN_STATUS" = "connected" ] && WWAN_ACTIVE=1
+MODE_MISMATCH=0
+if [ "$WWAN_ACTIVE" -eq 1 ] && [ "$MESH_MODE" != "repeater" ] && [ "$MESH_MODE" != "wisp" ]; then
+    MODE_MISMATCH=1
+fi
+
 jq -cn \
     --arg status "$WWAN_STATUS" \
     --arg wpa_state "$WWAN_WPA_STATE" \
@@ -445,6 +465,9 @@ jq -cn \
     --arg new_lan_ip "$NEW_LAN_IP" \
     --arg redirect_ip "$REDIRECT_IP" \
     --argjson diag_5g "$DIAG_5G_JSON" \
+    --argjson wwan_is_5g "$WWAN_IS_5G" \
+    --argjson wwan_active "$WWAN_ACTIVE" \
+    --argjson mode_mismatch "$MODE_MISMATCH" \
     --argjson subnet_shifted "$SUBNET_SHIFTED" \
     --argjson repeater_enabled "$REPEATER_ENABLED" \
     --argjson networks "$SCAN_JSON" \
@@ -452,6 +475,8 @@ jq -cn \
       status:"ok",
       mode:$mode,
       repeater_enabled:($repeater_enabled == 1),
+      wwan_active:($wwan_active == 1),
+      mode_mismatch:($mode_mismatch == 1),
       diag_5g:$diag_5g,
       client_wan:{
         status:$status,
@@ -468,12 +493,12 @@ jq -cn \
         bitrate:$bitrate,
         rx_bitrate:$rx_bitrate,
         signal_dbm:(if ($signal_dbm != "") then ($signal_dbm | tonumber) else null end),
-        actual_htmode:($diag_5g.actual_htmode // ""),
-        actual_width_mhz:(if ($sta_width != "") then ($sta_width | tonumber) else ($diag_5g.actual_width_mhz // 0) end),
-        primary_channel:($diag_5g.primary_channel // 0),
-        he160_enabled:($diag_5g.he160_enabled // false),
-        dfs_status:($diag_5g.dfs_status // ""),
-        fallback_reason:($diag_5g.fallback_reason // "")
+        actual_htmode:(if ($wwan_is_5g == 1) then ($diag_5g.actual_htmode // "") else "" end),
+        actual_width_mhz:(if ($sta_width != "") then ($sta_width | tonumber) elif ($wwan_is_5g == 1) then ($diag_5g.actual_width_mhz // 0) else 0 end),
+        primary_channel:(if ($wwan_is_5g == 1) then ($diag_5g.primary_channel // 0) else ((try ($channel | tonumber) catch 0)) end),
+        he160_enabled:(if ($wwan_is_5g == 1) then ($diag_5g.he160_enabled // false) else false end),
+        dfs_status:(if ($wwan_is_5g == 1) then ($diag_5g.dfs_status // "") else "" end),
+        fallback_reason:(if ($wwan_is_5g == 1) then ($diag_5g.fallback_reason // "") else "" end)
       },
       lan_ip:$lan_ip,
       subnet_shifted:($subnet_shifted == 1),

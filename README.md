@@ -264,7 +264,7 @@ Relevant source locations include:
 
 | Router model | SoC | Notes |
 | :--- | :--- | :--- |
-| `JIDU6811`, `JIDU6611`, `JIDU6411`, `JIDU6111` | Qualcomm IPQ9574 / IPQ9554 | Profiles and DTS definitions are present |
+| `JIDU6811`, `JIDU6711`, `JIDU6611`, `JIDU6411`, `JIDU6111` | Qualcomm IPQ9574 / IPQ9554 | Profiles and DTS definitions are present |
 | `JIDU6101`, `JIDU6401`, `JIDU6J01` (`6601` / `6701` / `6201` aliases) | MediaTek MT7986A | Profiles are present; `JIDU6101` derives from upstream OpenWrt and has swapped chassis LAN labels |
 | `ipq9570-kiwi-dvk` | Qualcomm IPQ9570 | DTS exists but the profile is not registered in `add_device.py` |
 
@@ -469,10 +469,10 @@ The following repository-level limitations should be understood before deploymen
 
 1. **OTA signatures:** The runtime update path enforces HTTPS, SHA-256 verification, hardware model checks, and `sysupgrade -T` without detached signature files. Manual WebUI uploads validate size (>= 10 MB) and `sysupgrade -T` without an external SHA-256 manifest.
 2. **Initial security defaults:** Clean installs start with an empty root password and open Wi-Fi until the administrator changes them.
-3. **Hardware validation:** Build manifests currently mark all 11 model files as `"tested": true` on build 69, but the current test cycle has hardware coverage for `JIDU6911` and `JIDU6801`.
+3. **Hardware validation:** Hardware coverage in the current test cycle is for `JIDU6911` and `JIDU6801`. The remaining 11 of 13 configured profiles (`JIDU6811`, `JIDU6711`, `JIDU6611`, `JIDU6411`, `JIDU6111`, `JIDU6101`, `JIDU6201`, `JIDU6401`, `JIDU6601`, `JIDU6701`, `JIDU6J01`) are CI/DTS-configured and gate new builds behind `beta: true, tested: false, push_update: false`.
 4. **Regulatory country fallback:** `wifi_defaults.sh` falls back to country `US` when the country is unset (`00`). Configure the correct local regulatory country after boot.
 5. **Stale source comment:** `.github/scripts/add_device.py` contains a comment saying Wi-Fi is removed; Wi-Fi is enabled in `.github/scripts/write_config.py`.
-6. **Committed build outputs:** Compiled binaries (`files/usr/bin/dufs`, `files/usr/bin/maxnet_wsd`, `files/usr/bin/checkpass`) and compiled frontend assets (`files/www/dist/`) are committed directly to the repository.
+6. **Committed build outputs:** Compiled binaries (`files/usr/bin/dufs`, `files/usr/bin/maxnet_wsd`, `files/usr/bin/checkpass`) and compiled frontend assets (`files/www/index.html`, `files/www/assets/`) are committed directly to the repository (`files/www/dist/` is generated during build and ignored).
 
 This list describes known repository behavior and may change as the project develops. Check the source and release notes for the version you are installing.
 

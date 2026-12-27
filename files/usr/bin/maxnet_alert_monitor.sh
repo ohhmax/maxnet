@@ -1,5 +1,10 @@
 #!/bin/sh
 # ==============================================================================
+# MAXNET Router OS — maxnet_alert_monitor
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# ==============================================================================
 # MAXNET OS 24/7 AUTONOMOUS HARDWARE & NETWORK ALERT MONITOR DAEMON
 # Zero-overhead sysfs carrier & USB event polling | Immediate webhook dispatch
 # ==============================================================================
@@ -29,25 +34,64 @@ dispatch() {
     msg="$2"
     level="$3"
     ev_type="$4"
+    reason="${5:-}"
+    proof="${6:-}"
 
     [ ! -f "$CONF_FILE" ] && return
     m_en=$(jq -r '.master_enabled // false' "$CONF_FILE" 2>/dev/null)
     [ "$m_en" != "true" ] && return
 
-    e_en=$(jq -r --arg et "$ev_type" '.events[$et] // true' "$CONF_FILE" 2>/dev/null)
-    [ "$e_en" != "true" ] && return
+    if [ ! -f /etc/maxnet_event_routing.json ]; then
+        e_en=$(jq -r --arg et "$ev_type" 'if (.events | type) == "object" and (.events | has($et)) then (.events[$et] | tostring) else "true" end' "$CONF_FILE" 2>/dev/null)
+        [ "$e_en" != "true" ] && return
+    fi
 
     [ -r /www/cgi-bin/lib/auth_check.sh ] && . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || true
     ikey=""
     type get_internal_webhook_key >/dev/null 2>&1 && ikey=$(get_internal_webhook_key)
 
-    payload=$(jq -c -n --arg t "$title" --arg m "$msg" --arg l "$level" --arg et "$ev_type" \
-        '{action:"dispatch", title:$t, message:$m, level:$l, event_type:$et}')
+    payload=$(jq -c -n --arg t "$title" --arg m "$msg" --arg l "$level" --arg et "$ev_type" --arg rs "$reason" --arg pf "$proof" \
+        '{action:"dispatch", title:$t, message:$m, level:$l, event_type:$et, reason:$rs, proof:$pf}')
     
     ( curl -s -m 8 -X POST "http://127.0.0.1:8080/cgi-bin/webhooks" \
         -H "Content-Type: application/json" \
         -H "Authorization: Internal ${ikey}" \
         -d "$payload" </dev/null >/dev/null 2>&1 ) &
+}
+
+usb_dev_proof() {
+    local b="$1" u="/sys/bus/usb/devices/$1"
+    local vid pid spd drv dm
+    if [ -d "$u" ]; then
+        vid=$(cat "$u/idVendor" 2>/dev/null || echo "?")
+        pid=$(cat "$u/idProduct" 2>/dev/null || echo "?")
+        spd=$(cat "$u/speed" 2>/dev/null || echo "?")
+        drv=$(for i in "$u":*; do [ -L "$i/driver" ] && basename "$(readlink "$i/driver")"; done 2>/dev/null | sort -u | tr '\n' ',' | sed 's/,$//')
+        printf "Port: %s | VID:PID: %s:%s | Speed: %s Mbps\nDriver: %s" "$b" "$vid" "$pid" "$spd" "${drv:-none}"
+    else
+        dm=$(dmesg 2>/dev/null | grep -iE "usb ${b}|disconnect" | tail -n 2 | sed 's/^\[[^]]*\] //' | tr '\n' ' | ' | cut -c 1-200)
+        printf "Port: %s | State: detached\nKernel: %s" "$b" "${dm:-no recent usb log}"
+    fi
+}
+
+wan_net_proof() {
+    local def dev gw ip car gw_rtt p1 p8
+    def=$(ip -4 route show default 2>/dev/null | head -n 1)
+    dev=$(printf '%s' "$def" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+    gw=$(printf '%s' "$def" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+    ip=""
+    [ -n "$dev" ] && ip=$(ip -4 addr show dev "$dev" 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1)
+    car="?"
+    [ -n "$dev" ] && [ -r "/sys/class/net/$dev/carrier" ] && car=$(cat "/sys/class/net/$dev/carrier" 2>/dev/null || echo "?")
+    gw_rtt="n/a"
+    [ -n "$gw" ] && gw_rtt=$(ping -c 1 -W 1 "$gw" 2>/dev/null | awk -F'time=' 'NF>1{print $2; exit}' | awk '{print $1"ms"}')
+    [ -z "$gw_rtt" ] && gw_rtt="timeout"
+    p1=$(ping -c 1 -W 1 1.1.1.1 2>/dev/null | awk -F'time=' 'NF>1{print $2; exit}' | awk '{print $1"ms"}')
+    [ -z "$p1" ] && p1="timeout"
+    p8=$(ping -c 1 -W 1 8.8.8.8 2>/dev/null | awk -F'time=' 'NF>1{print $2; exit}' | awk '{print $1"ms"}')
+    [ -z "$p8" ] && p8="timeout"
+    printf "WAN Dev: %s (carrier=%s) | IP: %s\nGateway: %s (ping: %s)\nUpstream: 1.1.1.1=%s | 8.8.8.8=%s" \
+        "${dev:-none}" "$car" "${ip:-none}" "${gw:-none}" "$gw_rtt" "$p1" "$p8"
 }
 
 # 1. Power / Startup Notification
@@ -57,18 +101,26 @@ if [ "$UPTIME_SEC" -lt 180 ]; then
     dispatch "Router Startup & Power Restored" "MAXNET Gateway has booted up. System uptime: ${UPTIME_FMT:-just now}." "info" "power_event"
 fi
 
-# Initial State: USB Devices
+# Initial State: USB Devices (zero-fork POSIX builtins)
 scan_usb_devices() {
     out=""
     for u in /sys/bus/usb/devices/*; do
         [ -f "$u/devnum" ] || continue
-        b="$(basename "$u")"
+        b="${u##*/}"
         case "$b" in *:*) continue;; usb*) continue;; esac
-        ser=$(cat "$u/serial" 2>/dev/null || echo "$b")
-        prod=$(cat "$u/product" 2>/dev/null)
-        mfg=$(cat "$u/manufacturer" 2>/dev/null)
+        ser="$b"; prod=""; mfg=""
+        [ -r "$u/serial" ] && IFS= read -r ser < "$u/serial" 2>/dev/null || true
+        [ -r "$u/product" ] && IFS= read -r prod < "$u/product" 2>/dev/null || true
+        [ -r "$u/manufacturer" ] && IFS= read -r mfg < "$u/manufacturer" 2>/dev/null || true
         fname=$(get_friendly_name "$ser" "$mfg" "$prod")
-        clean_fname=$(echo "$fname" | tr ' ' '_')
+        clean_fname=""
+        _rest="$fname"
+        while [ -n "$_rest" ]; do
+            case "$_rest" in
+                *" "*) clean_fname="${clean_fname}${_rest%% *}_"; _rest="${_rest#* }" ;;
+                *) clean_fname="${clean_fname}${_rest}"; _rest="" ;;
+            esac
+        done
         out="$out ${b}@${clean_fname}"
     done
     echo "$out"
@@ -76,13 +128,14 @@ scan_usb_devices() {
 
 PREV_USB=$(scan_usb_devices)
 
-# Initial State: LAN Carrier Ports
+# Initial State: LAN Carrier Ports (zero-fork POSIX builtins)
 scan_lan_ports() {
     out=""
     for p in /sys/class/net/lan*; do
         [ -d "$p" ] || continue
-        port_name=$(basename "$p")
-        c=$(cat "$p/carrier" 2>/dev/null || echo 0)
+        port_name="${p##*/}"
+        c=0
+        IFS= read -r c < "$p/carrier" 2>/dev/null || c=0
         out="$out ${port_name}:$c"
     done
     echo "$out"
@@ -91,17 +144,72 @@ scan_lan_ports() {
 PREV_PORTS=$(scan_lan_ports)
 
 PREV_INTERNET=1
+INTERNET_FAIL_COUNT=0
 PREV_CUSTOM_IP_STATE=1
 CUSTOM_IP_FAIL_COUNT=0
 
 ALERT_INITIALIZED=0
+CONF_STAMP=""
+CACHED_MASTER_EN="false"
+CACHED_TARGET_IP=""
+MODE_STAMP=""
+CACHED_OP_MODE="router"
+
+get_file_stamp() {
+    local f="$1"
+    [ -f "$f" ] || { printf ''; return 0; }
+    stat -c '%Y:%s:%i' "$f" 2>/dev/null || ls -l --full-time "$f" 2>/dev/null || ls -l "$f" 2>/dev/null || printf ''
+}
+
+refresh_alert_conf_cache() {
+    local stamp raw
+    if [ ! -f "$CONF_FILE" ]; then
+        CONF_STAMP=""
+        CACHED_MASTER_EN="false"
+        CACHED_TARGET_IP=""
+        return 0
+    fi
+    stamp=$(get_file_stamp "$CONF_FILE")
+    [ -n "$stamp" ] && [ "$stamp" = "$CONF_STAMP" ] && return 0
+    raw=$(jq -r '(.master_enabled // false | tostring), (.custom_ip_target // "")' "$CONF_FILE" 2>/dev/null || true)
+    if [ -n "$raw" ]; then
+        CONF_STAMP="$stamp"
+        {
+            IFS= read -r CACHED_MASTER_EN || CACHED_MASTER_EN="false"
+            IFS= read -r CACHED_TARGET_IP || CACHED_TARGET_IP=""
+        } <<EOF
+$raw
+EOF
+        CACHED_TARGET_IP=$(printf '%s' "$CACHED_TARGET_IP" | tr -cd 'a-zA-Z0-9.:_-')
+        case "$CACHED_TARGET_IP" in -*) CACHED_TARGET_IP="" ;; esac
+    else
+        CACHED_MASTER_EN="false"
+        CACHED_TARGET_IP=""
+    fi
+}
+
+refresh_op_mode_cache() {
+    local stamp
+    if [ ! -f /etc/config/maxnet_mesh ]; then
+        MODE_STAMP=""
+        CACHED_OP_MODE="router"
+        return 0
+    fi
+    stamp=$(get_file_stamp /etc/config/maxnet_mesh)
+    [ -n "$stamp" ] && [ "$stamp" = "$MODE_STAMP" ] && return 0
+    MODE_STAMP="$stamp"
+    CACHED_OP_MODE=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+    [ -n "$CACHED_OP_MODE" ] || CACHED_OP_MODE="router"
+}
 
 while true; do
-    if [ ! -f "$CONF_FILE" ] || [ "$(jq -r '.master_enabled // false' "$CONF_FILE" 2>/dev/null)" != "true" ]; then
+    refresh_alert_conf_cache
+    if [ "$CACHED_MASTER_EN" != "true" ]; then
         ALERT_INITIALIZED=0
         sleep 15
         continue
     fi
+    refresh_op_mode_cache
     if [ "$ALERT_INITIALIZED" -eq 0 ]; then
         PREV_USB=$(scan_usb_devices)
         PREV_PORTS=$(scan_lan_ports)
@@ -116,9 +224,14 @@ while true; do
         [ -z "$old_dev" ] && continue
         dev_id="${old_dev%%@*}"
         dev_name=$(echo "${old_dev#*@}" | tr '_' ' ')
-        if ! echo "$CURR_USB" | grep -q "${dev_id}@"; then
-            dispatch "USB Device Disconnected" "Phone or USB modem (${dev_name}) was disconnected from router USB port." "warning" "usb_plugged"
-        fi
+        case " $CURR_USB " in
+            *" ${dev_id}@"*) ;;
+            *)
+                dispatch "USB Device Disconnected" "Phone or USB modem (${dev_name}) was disconnected from router USB port." "warning" "usb_plugged" \
+                    "USB device detached from port ${dev_id} (cable unplug, phone reset, or power drop)" \
+                    "$(usb_dev_proof "$dev_id")"
+                ;;
+        esac
     done
 
     # Check for newly connected devices
@@ -126,9 +239,14 @@ while true; do
         [ -z "$new_dev" ] && continue
         dev_id="${new_dev%%@*}"
         dev_name=$(echo "${new_dev#*@}" | tr '_' ' ')
-        if ! echo "$PREV_USB" | grep -q "${dev_id}@"; then
-            dispatch "USB Device Connected: $dev_name" "New USB hardware attached to router port (${dev_name})." "info" "usb_plugged"
-        fi
+        case " $PREV_USB " in
+            *" ${dev_id}@"*) ;;
+            *)
+                dispatch "USB Device Connected: $dev_name" "New USB hardware attached to router port (${dev_name})." "info" "usb_plugged" \
+                    "New USB device enumerated on port ${dev_id}" \
+                    "$(usb_dev_proof "$dev_id")"
+                ;;
+        esac
     done
     PREV_USB="$CURR_USB"
 
@@ -138,50 +256,80 @@ while true; do
         [ -z "$port_info" ] && continue
         port_name="${port_info%%:*}"
         c="${port_info#*:}"
-        prev_c=$(echo "$PREV_PORTS" | grep -o "${port_name}:[0-9]" | cut -d: -f2)
+        prev_c=""
+        for _pp in $PREV_PORTS; do
+            case "$_pp" in
+                "${port_name}:"[0-9]) prev_c="${_pp#*:}"; break ;;
+            esac
+        done
         if [ -n "$prev_c" ] && [ "$prev_c" != "$c" ]; then
             p_up=$(echo "$port_name" | tr 'a-z' 'A-Z')
             if [ "$c" = "1" ]; then
                 spd=$(cat "/sys/class/net/${port_name}/speed" 2>/dev/null || echo 1000)
-                dispatch "Ethernet Cable Plugged: $p_up" "Physical Ethernet link established on $p_up at ${spd} Mbps." "info" "lan_plugged"
+                dup=$(cat "/sys/class/net/${port_name}/duplex" 2>/dev/null || echo full)
+                dispatch "Ethernet Cable Plugged: $p_up" "Physical Ethernet link established on $p_up at ${spd} Mbps." "info" "lan_plugged" \
+                    "Carrier transitioned 0 -> 1 on ${port_name} (${spd} Mbps ${dup})" \
+                    "Port: ${port_name} | Carrier: 1 | Speed: ${spd} Mbps | Duplex: ${dup}"
             else
-                dispatch "Ethernet Cable Unplugged: $p_up" "Physical Ethernet link disconnected on port $p_up." "warning" "lan_plugged"
+                dispatch "Ethernet Cable Unplugged: $p_up" "Physical Ethernet link disconnected on port $p_up." "warning" "lan_plugged" \
+                    "Carrier transitioned 1 -> 0 on ${port_name} (cable removed or peer powered off)" \
+                    "Port: ${port_name} | Carrier: 0"
             fi
         fi
     done
     PREV_PORTS="$CURR_PORTS"
 
     # ------------------ C. CUSTOM IP WATCHDOG ------------------
-    TARGET_IP=$(jq -r '.custom_ip_target // empty' "$CONF_FILE" 2>/dev/null | tr -cd 'a-zA-Z0-9.:_-')
-    case "$TARGET_IP" in -*) TARGET_IP="" ;; esac
+    TARGET_IP="$CACHED_TARGET_IP"
     if [ -n "$TARGET_IP" ]; then
-        if ping -c 1 -W 1 -- "$TARGET_IP" >/dev/null 2>&1; then
+        _p_out=$(ping -c 1 -W 1 -- "$TARGET_IP" 2>/dev/null)
+        if [ $? -eq 0 ]; then
             CUSTOM_IP_FAIL_COUNT=0
             if [ "$PREV_CUSTOM_IP_STATE" -eq 0 ]; then
                 PREV_CUSTOM_IP_STATE=1
-                dispatch "Monitored Host Online: $TARGET_IP" "Target host device $TARGET_IP is back online and responding." "info" "custom_ip"
+                _rtt=$(printf '%s' "$_p_out" | awk -F'time=' 'NF>1{print $2; exit}' | awk '{print $1"ms"}')
+                _rt=$(ip -4 route get "$TARGET_IP" 2>/dev/null | head -n 1 | cut -c 1-100)
+                dispatch "Monitored Host Online: $TARGET_IP" "Target host device $TARGET_IP is back online and responding." "info" "custom_ip" \
+                    "ICMP echo reply restored from ${TARGET_IP} (${_rtt:-ok})" \
+                    "Target: ${TARGET_IP} | RTT: ${_rtt:-ok}
+Route: ${_rt:-default}"
             fi
         else
             CUSTOM_IP_FAIL_COUNT=$((CUSTOM_IP_FAIL_COUNT + 1))
             if [ "$CUSTOM_IP_FAIL_COUNT" -ge 2 ] && [ "$PREV_CUSTOM_IP_STATE" -eq 1 ]; then
                 PREV_CUSTOM_IP_STATE=0
-                dispatch "Monitored Host Offline: $TARGET_IP" "Target host device $TARGET_IP has gone OFFLINE or stopped responding on the network." "danger" "custom_ip"
+                _rt=$(ip -4 route get "$TARGET_IP" 2>/dev/null | head -n 1 | cut -c 1-100)
+                dispatch "Monitored Host Offline: $TARGET_IP" "Target host device $TARGET_IP has gone OFFLINE or stopped responding on the network." "danger" "custom_ip" \
+                    "${CUSTOM_IP_FAIL_COUNT} consecutive ICMP pings to ${TARGET_IP} timed out" \
+                    "Target: ${TARGET_IP} | Fails: ${CUSTOM_IP_FAIL_COUNT} (100% packet loss)
+Route: ${_rt:-unreachable}"
             fi
         fi
     fi
 
-    # ------------------ D. WAN / INTERNET WATCHDOG ------------------
-    if ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1; then
-        if [ "$PREV_INTERNET" -eq 0 ]; then
-            PREV_INTERNET=1
-            dispatch "Internet Connection Restored" "Broadband WAN internet connection re-established and online." "info" "wan_disconnect"
-        fi
-    else
-        if [ "$PREV_INTERNET" -eq 1 ]; then
-            PREV_INTERNET=0
-            dispatch "Internet Connection Lost" "Broadband WAN / USB gateway dropped. Internet is currently unreachable." "danger" "wan_disconnect"
-        fi
-    fi
+    # ------------------ D. WAN / INTERNET WATCHDOG (skip in AP/bridge/repeater modes; multilinkd handles dual-stack when running) ------------------
+    case "$CACHED_OP_MODE" in
+        ap|bridge|repeater)
+            INTERNET_FAIL_COUNT=0
+            ;;
+        *)
+            if pgrep -f '[m]ultilinkd\.sh' >/dev/null 2>&1 && [ -s /tmp/multilink_status.json ]; then
+                INTERNET_FAIL_COUNT=0
+            elif ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1 || ping6 -c 1 -W 1 2606:4700:4700::1111 >/dev/null 2>&1; then
+                INTERNET_FAIL_COUNT=0
+                if [ "$PREV_INTERNET" -eq 0 ]; then
+                    PREV_INTERNET=1
+                    dispatch "Internet Restored" "Your router is back online and internet access is working again." "info" "wan_disconnect" "" ""
+                fi
+            else
+                INTERNET_FAIL_COUNT=$((INTERNET_FAIL_COUNT + 1))
+                if [ "$INTERNET_FAIL_COUNT" -ge 2 ] && [ "$PREV_INTERNET" -eq 1 ]; then
+                    PREV_INTERNET=0
+                    dispatch "Internet Disconnected" "Your router cannot reach the internet right now. Check the phone cable or broadband line." "danger" "wan_disconnect" "" ""
+                fi
+            fi
+            ;;
+    esac
 
-    sleep 5
+    sleep 15
 done

@@ -1,7 +1,12 @@
 #!/bin/sh
 # ==============================================================================
+# MAXNET Router OS — maxnet_auto_update
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# ==============================================================================
 # MAXNET AUTONOMOUS DUAL-CHANNEL BACKGROUND AUTO-UPDATE CHECKER
-# Scheduled via /etc/crontabs/root. Default Auto-Update ON, Channel STABLE.
+# Scheduled via /etc/crontabs/root. Default Auto-Update OFF, Channel STABLE.
 #   - Channel "stable" (default 11k+ users): ONLY installs pushed releases (.push_update == true or .tested == true)
 #     with optional staged rollout_pct canary bucket check & yank kill-switch (.yanked != true).
 #   - Channel "beta" (opt-in testers/dev): automatically picks newest non-yanked GitHub build directly
@@ -16,11 +21,12 @@ FAILED_BUILD_FILE="/tmp/ota_failed_build"
 UPDATES_CACHE="/tmp/ota_auto_manifest.json"
 SYS_MAX_LOAD_1M=350 # 3.50 load x100 guard
 
-# 1. Check user Auto-Update preference (default ON unless explicitly set to "0")
+# 1. Check user Auto-Update preference (default OFF unless explicitly set to "1")
+AUTO_VAL="0"
 if [ -f "$AUTO_FLAG_FILE" ]; then
-    VAL=$(cat "$AUTO_FLAG_FILE" 2>/dev/null | tr -d ' \r\n')
-    [ "$VAL" = "0" ] && exit 0
+    AUTO_VAL=$(cat "$AUTO_FLAG_FILE" 2>/dev/null | tr -d ' \r\n')
 fi
+[ "$AUTO_VAL" = "1" ] || exit 0
 
 # 2. Resolve OTA Channel ("stable" by default; "beta" or legacy "staging" for testers)
 ACTIVE_CHANNEL="stable"
@@ -36,8 +42,25 @@ UPTIME_SEC=$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)
 case "$UPTIME_SEC" in ''|*[!0-9]*) UPTIME_SEC=0 ;; esac
 [ "$UPTIME_SEC" -lt 180 ] && exit 0
 
-# 4. Skip if an OTA / sysupgrade task is already active
-[ -d "$LOCK_DIR" ] && exit 0
+# 4. Skip if an OTA / sysupgrade task is already active (PID-verify lock dir)
+if [ -d "$LOCK_DIR" ]; then
+    _lock_pid=$(cat "${LOCK_DIR}/pid" 2>/dev/null | tr -dc '0-9')
+    if [ -n "$_lock_pid" ] && kill -0 "$_lock_pid" 2>/dev/null; then
+        _lcmd=$(tr '\0' ' ' < "/proc/${_lock_pid}/cmdline" 2>/dev/null || true)
+        case "$_lcmd" in
+            *maxnet_ota_worker*|*maxnet_auto_update*|*sysupgrade*) exit 0 ;;
+        esac
+    fi
+    if [ -z "$_lock_pid" ]; then
+        _now_s=$(date +%s 2>/dev/null || echo 0)
+        _mt_s=$(stat -c '%Y' "$LOCK_DIR" 2>/dev/null || date -r "$LOCK_DIR" +%s 2>/dev/null || echo 0)
+        case "$_mt_s" in ''|*[!0-9]*) _mt_s=0 ;; esac
+        if [ "$_now_s" -gt 0 ] && [ "$_mt_s" -gt 0 ] && [ $((_now_s - _mt_s)) -lt 15 ]; then
+            exit 0
+        fi
+    fi
+    rm -rf "$LOCK_DIR" 2>/dev/null || true
+fi
 pgrep -x sysupgrade >/dev/null 2>&1 && exit 0
 
 # 5. Avoid heavy OTA download during high CPU saturation
@@ -50,27 +73,75 @@ DEV_KEY=""
 case "$BOARD_NAME" in
     *6911*) DEV_KEY="jidu6911" ;;
     *6811*) DEV_KEY="jidu6811" ;;
+    *6711*) DEV_KEY="jidu6711" ;;
     *6611*) DEV_KEY="jidu6611" ;;
     *6411*) DEV_KEY="jidu6411" ;;
     *6111*) DEV_KEY="jidu6111" ;;
+    *6j11*) DEV_KEY="jidu6j11" ;;
     *6401*) DEV_KEY="jidu6401" ;;
     *6801*) DEV_KEY="jidu6801" ;;
     *6601*) DEV_KEY="jidu6601" ;;
     *6701*) DEV_KEY="jidu6701" ;;
+    *6201*) DEV_KEY="jidu6201" ;;
     *6101*) DEV_KEY="jidu6101" ;;
     *6j01*) DEV_KEY="jidu6j01" ;;
     *) DEV_KEY="unknown" ;;
 esac
 [ "$DEV_KEY" = "unknown" ] && exit 0
 
-CURRENT_BUILD=$(grep '^BUILD=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"' | tr -d "'")
+CURRENT_BUILD=$(grep '^BUILD=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"' | tr -d "'" | tr -d ' \r\n' | sed 's/[^0-9].*//')
 [ -z "$CURRENT_BUILD" ] && CURRENT_BUILD=$(grep -o '#[0-9]*' /etc/banner 2>/dev/null | tr -d '#' | head -n 1)
 case "$CURRENT_BUILD" in ''|*[!0-9]*) CURRENT_BUILD=0 ;; esac
 [ "$CURRENT_BUILD" -le 0 ] && exit 0
 
-# 7. Fetch HTTPS release manifest cleanly
+# 7. Fetch HTTPS release manifest cleanly with hop-by-hop redirect allowlist
+is_allowed_ota_url() {
+    local u="$1" rest host
+    case "$u" in
+        https://*) rest="${u#https://}" ;;
+        *) return 1 ;;
+    esac
+    case "$rest" in
+        ""|/*|*' '*|*'	'*|*\\*) return 1 ;;
+    esac
+    host="${rest%%/*}"
+    host="${host%%\?*}"
+    host="${host%%#*}"
+    case "$host" in
+        *@*|*:*) return 1 ;;
+    esac
+    host=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
+    case "$host" in
+        github.com|objects.githubusercontent.com|raw.githubusercontent.com|release-assets.githubusercontent.com)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+fetch_github_json() {
+    local cur="$1" dest="$2" hdr="${2}.hdr" hops=0 loc code
+    while [ "$hops" -lt 5 ]; do
+        is_allowed_ota_url "$cur" || { rm -f "$hdr" "$dest"; return 1; }
+        code=$(curl -sS --proto '=https' --max-redirs 0 --connect-timeout 6 --max-time 12 -D "$hdr" -o "$dest" -w '%{http_code}' -- "$cur" 2>/dev/null || echo "000")
+        case "$code" in
+            200) rm -f "$hdr"; return 0 ;;
+            301|302|303|307|308)
+                loc=$(awk 'tolower($1)=="location:"{sub(/^[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:[ \t]*/,""); sub(/\r$/,""); print; exit}' "$hdr" 2>/dev/null || true)
+                rm -f "$hdr" "$dest"
+                [ -n "$loc" ] || return 1
+                case "$loc" in https://*) cur="$loc" ;; *) return 1 ;; esac
+                hops=$((hops + 1))
+                ;;
+            *) rm -f "$hdr" "$dest"; return 1 ;;
+        esac
+    done
+    rm -f "$hdr" "$dest"
+    return 1
+}
+
 MANIFEST_URL="https://raw.githubusercontent.com/ohhmax/maxnet/main/updates/${DEV_KEY}.json"
-curl -f -sL --connect-timeout 6 --max-time 12 -o "${UPDATES_CACHE}.tmp.$$" "$MANIFEST_URL" 2>/dev/null || {
+fetch_github_json "$MANIFEST_URL" "${UPDATES_CACHE}.tmp.$$" || {
     rm -f "${UPDATES_CACHE}.tmp.$$"
     exit 0
 }
@@ -104,6 +175,10 @@ fi
 LATEST_BUILD=$(printf '%s' "$LATEST_ENTRY" | jq -r '.build // 0')
 LATEST_VER=$(printf '%s' "$LATEST_ENTRY" | jq -r '.version // empty')
 BIN_URL=$(printf '%s' "$LATEST_ENTRY" | jq -r '.url // empty')
+SIG_URL=$(printf '%s' "$LATEST_ENTRY" | jq -r '.sig_url // .signature_url // empty')
+SUMS_URL=$(printf '%s' "$LATEST_ENTRY" | jq -r '.sums_url // empty')
+SUMS_SIG_URL=$(printf '%s' "$LATEST_ENTRY" | jq -r '.sums_sig_url // empty')
+MIN_VER=$(printf '%s' "$LATEST_ENTRY" | jq -r '.min_ver // .min_version // "2.2.0"')
 EXPECTED_SUM=$(printf '%s' "$LATEST_ENTRY" | jq -r '.sha256 // empty')
 FILE_SIZE=$(printf '%s' "$LATEST_ENTRY" | jq -r '.size // .size_bytes // 41943040')
 
@@ -116,9 +191,28 @@ if [ -f "$FAILED_BUILD_FILE" ]; then
     [ "$FAILED_B" = "$LATEST_BUILD" ] && exit 0
 fi
 
-# 10. Strict pre-flight URL & SHA-256 gates
-case "$BIN_URL" in https://*) ;; *) exit 0 ;; esac
+# 10. Strict pre-flight HTTPS allowlist, SHA-256, and mandatory usign signature gates (zero fallback)
+is_allowed_ota_url "$BIN_URL" || {
+    logger -t maxnet_auto_update "Rejected OTA URL outside HTTPS allowlist: $BIN_URL"
+    exit 0
+}
 [ -n "$EXPECTED_SUM" ] || exit 0
+if [ -z "$SIG_URL" ] || ! is_allowed_ota_url "$SIG_URL"; then
+    logger -t maxnet_auto_update "Skipping unsigned or invalid-sig auto-update v${LATEST_VER} (b${LATEST_BUILD}): valid HTTPS .sig URL required."
+    exit 0
+fi
+if ! command -v usign >/dev/null 2>&1 || [ ! -s /etc/maxnet_release.pub ]; then
+    logger -t maxnet_auto_update "Skipping auto-update v${LATEST_VER} (b${LATEST_BUILD}): usign verifier or /etc/maxnet_release.pub missing."
+    exit 0
+fi
+if [ -n "$SUMS_URL" ] && ! is_allowed_ota_url "$SUMS_URL"; then
+    logger -t maxnet_auto_update "Rejected OTA sha256sums URL outside HTTPS allowlist."
+    exit 0
+fi
+if [ -n "$SUMS_SIG_URL" ] && ! is_allowed_ota_url "$SUMS_SIG_URL"; then
+    logger -t maxnet_auto_update "Rejected OTA sha256sums.sig URL outside HTTPS allowlist."
+    exit 0
+fi
 
-logger -t maxnet_auto_update "Detected [${ACTIVE_CHANNEL}] update v${LATEST_VER} (b${LATEST_BUILD} > b${CURRENT_BUILD}); launching background OTA worker."
-MAXNET_OTA_SOURCE="auto" exec /usr/bin/maxnet_ota_worker.sh "flash" "$BIN_URL" "$EXPECTED_SUM" "$FILE_SIZE" "$LATEST_VER" "$LATEST_BUILD" "2.2.0" "$DEV_KEY"
+logger -t maxnet_auto_update "Detected [${ACTIVE_CHANNEL}] signed update v${LATEST_VER} (b${LATEST_BUILD} > b${CURRENT_BUILD}); launching background OTA worker."
+MAXNET_OTA_SOURCE="auto" MAXNET_OTA_SIG_URL="$SIG_URL" MAXNET_OTA_SUMS_URL="$SUMS_URL" MAXNET_OTA_SUMS_SIG_URL="$SUMS_SIG_URL" exec /usr/bin/maxnet_ota_worker.sh "flash" "$BIN_URL" "$EXPECTED_SUM" "$FILE_SIZE" "$LATEST_VER" "$LATEST_BUILD" "$MIN_VER" "$DEV_KEY" "$SIG_URL"

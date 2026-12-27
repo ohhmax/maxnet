@@ -1,0 +1,592 @@
+<!-- MAXNET Router OS — Panel: acc-network | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 1. NETWORK & DHCP CONFIGURATION (FULL FEATURED) -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-network">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-network')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box">
+                <svg class="svg-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              </div>
+              <span class="acc-main-title">LAN &amp; WAN</span>
+            </div>
+            <div class="acc-right-action" style="display:flex; align-items:center; gap:8px;">
+              <button type="button" class="round-action-btn" onclick="event.stopPropagation(); fetchNetworkConfig();" title="Refresh LAN &amp; WAN" aria-label="Refresh LAN and WAN">
+                <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+              </button>
+              <span class="card-badge emerald" id="wanStatusBadge">WAN ACTIVE</span>
+              <span class="card-badge" id="netLanBadge">--</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body" data-mn-polished="1">
+              <!-- HIDDEN ORIGINAL INPUT ELEMENTS & DYNAMIC KEEPER IDs -->
+              <div style="display:none;">
+                <input type="text" id="netDeviceHostname" value="Maxnet-Gateway">
+                <input type="text" id="netCustomMac" value="">
+                <input type="text" id="netHwMac" value="">
+                <input type="text" id="netLanIp" value="10.0.0.1">
+                <input type="text" id="netMask" value="255.255.255.0">
+                <select id="netCidrSelect"><option value="24" selected>/24</option><option value="22">/22</option><option value="21">/21</option><option value="16">/16</option><option value="8">/8</option><option value="custom">custom</option></select>
+                <input type="text" id="netGateway" value="">
+                <input type="number" id="netMtu" value="1500">
+                <input type="number" id="netDhcpStart" value="100">
+                <input type="number" id="netDhcpLimit" value="150">
+                <select id="netDhcpLease"><option value="12h">12h</option></select>
+                <input type="text" id="netDns" value="1.1.1.1 8.8.8.8">
+                <input type="text" id="netIpv6WanMode" value="dhcpv6">
+                <input type="text" id="netIpv6Ula" value="fd00::/48">
+                <input type="text" id="wanProtoSelect" value="dhcp">
+                <input type="text" id="wanPppoeUser" value="">
+                <input type="password" id="wanPppoePass" value="">
+                <input type="text" id="wanPppoeService" value="">
+                <input type="number" id="wanPppoeMtu" value="1492">
+                <input type="text" id="wanStaticIp" value="">
+                <input type="text" id="wanStaticNetmask" value="255.255.255.0">
+                <input type="text" id="wanStaticGateway" value="">
+                <input type="text" id="wanCustomDnsInput" value="">
+                <input type="hidden" id="wanStrictDnsVal" value="0">
+                <input type="text" id="wanCustomMacInput" value="">
+                <span id="disp_ipv6_addrs"></span>
+                <span id="badgeIpv6Status"></span>
+                <span id="ifaceLanBridgeState"></span>
+                <span id="ifaceLanSwitchState"></span>
+                <span id="ifaceEthWanState"></span>
+                <span id="ifaceIpv6State"></span>
+                <span id="pppoeRedirectRow"><span id="disp_wan_pppoe_sub"></span></span>
+                <span id="rowNetClientHistory"><span id="disp_client_history_days"></span></span>
+                <span id="disp_net_dhcp_history_sub"></span>
+              </div>
+
+              <!-- 3-TAB SEGMENTED CONTROL: IPv4 | IPv6 | More -->
+              <div class="tr-sticky-tabs-wrap">
+                <div class="tr-view-tabs" id="netViewTabs" role="tablist">
+                  <button type="button" role="tab" aria-selected="true" class="tr-view-tab is-active" data-net-tab="ipv4" onclick="switchNetSubTab('ipv4')">IPv4</button>
+                  <button type="button" role="tab" aria-selected="false" class="tr-view-tab" data-net-tab="ipv6" onclick="switchNetSubTab('ipv6')">IPv6</button>
+                  <button type="button" role="tab" aria-selected="false" class="tr-view-tab" data-net-tab="more" onclick="switchNetSubTab('more')">Advanced</button>
+                </div>
+              </div>
+
+              <!-- ==================== TAB 1: IPv4 ==================== -->
+              <div id="netTabPaneIpv4" class="net-tab-pane" style="display:flex; flex-direction:column;">
+                <div class="mn-hub-section net-grp-section" id="wanProtocolSection">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">WAN Internet (IPv4)</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item setting-clickable-row" id="wanProtoToggleRow" onclick="toggleWanProtoSelector()" aria-expanded="false">
+                      <div class="snc-icon-box" style="color:#38bdf8; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="m15 20 3-3h2a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2l3 3z"/><path d="M8 9v2M12 9v2M16 9v2"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">WAN Connection Type</span>
+                        <span class="setting-label-sub" id="disp_wan_proto">DHCP Client (Auto IPv4)</span>
+                      </div>
+                      <div class="setting-arrow-col">
+                        <svg id="wanProtoChevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                      </div>
+                    </div>
+
+                    <div class="wan-proto-expand" id="wanProtoGroupWrap">
+                      <div class="wan-proto-expand-inner">
+                        <div class="opmode-radio-group" role="radiogroup" aria-label="WAN Connection Type">
+                          <button type="button" class="opmode-radio-row active" id="wanProtoBtnDhcp" role="radio" aria-checked="true" onclick="selectWanProtoInline('dhcp')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">DHCP Client</span>
+                              <span class="setting-label-sub">Automatic IPv4 from ISP (Standard)</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+
+                          <button type="button" class="opmode-radio-row" id="wanProtoBtnStatic" role="radio" aria-checked="false" onclick="selectWanProtoInline('static')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">Static IPv4</span>
+                              <span class="setting-label-sub">Fixed IP address, subnet mask &amp; gateway</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+
+                          <button type="button" class="opmode-radio-row" id="wanProtoBtnPppoe" role="radio" aria-checked="false" onclick="selectWanProtoInline('pppoe')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">PPPoE Broadband</span>
+                              <span class="setting-label-sub">Fiber / DSL broadband dial-up login</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div id="wanStaticConfigFields" style="display:none; flex-direction:column; gap:0;">
+                      <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('wan_static_ip')">
+                        <div class="snc-icon-box" style="color:#0ea5e9; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 12h10"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Static IP Address</span>
+                          <span class="setting-label-sub" id="disp_wan_static_ip">192.168.1.2</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+
+                      <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('wan_static_netmask')">
+                        <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Static Subnet Mask</span>
+                          <span class="setting-label-sub" id="disp_wan_static_netmask">255.255.255.0 (/24)</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+
+                      <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('wan_static_gateway')">
+                        <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M7 17 17 7"/><polyline points="8 7 17 7 17 16"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Static Gateway</span>
+                          <span class="setting-label-sub" id="disp_wan_static_gateway">192.168.1.1</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">LAN Addressing</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item setting-clickable-row" id="rowNetLanIp" onclick="openSettingModal('lan_ip')">
+                      <div class="snc-icon-box" style="color:#38bdf8; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Router IP Address</span>
+                        <span class="setting-label-sub" id="disp_lan_ip">--</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" id="rowNetMask" onclick="openSettingModal('net_mask')">
+                      <div class="snc-icon-box" style="color:#0ea5e9; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Subnet Mask</span>
+                        <span class="setting-label-sub" id="disp_net_mask">255.255.255.0 (/24)</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" id="rowNetGateway" onclick="openSettingModal('net_gateway')">
+                      <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M7 17 17 7"/><polyline points="8 7 17 7 17 16"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Upstream Gateway</span>
+                        <span class="setting-label-sub" id="disp_net_gateway">None (Direct)</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">DHCP Server</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item" id="rowNetDhcpToggle">
+                      <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 21l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Auto IP (DHCP)</span>
+                        <span class="setting-label-sub" id="disp_net_dhcp_sub">Give IP addresses to devices automatically</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="netDhcpMasterToggle" checked onchange="toggleDhcpControls(this.checked); scheduleNetworkAutoSave();">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" id="rowDhcpPool" onclick="openSettingModal('dhcp_pool')">
+                      <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">DHCP Address Range</span>
+                        <span class="setting-label-sub" id="disp_dhcp_pool">Start 100 &bull; Limit 150 &bull; Lease 12h</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" id="rowNetStaticLeases" onclick="openSettingPage('acc-static-leases')">
+                      <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M12 2l3 6 6 .9-4.5 4.3 1.1 6.3L12 16.5 6.4 19.5l1.1-6.3L3 8.9 9 8z"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Static IP Reservations</span>
+                        <span class="setting-label-sub" id="disp_static_leases_count">Fix permanent IP for devices</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" id="rowNetDhcpRetention" onclick="openSettingModal('dhcp_retention_days')">
+                      <div class="snc-icon-box" style="color:#8b5cf6; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">History Retention</span>
+                        <span class="setting-label-sub" id="disp_dhcp_retention_days">30 Days</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- ==================== TAB 2: IPv6 ==================== -->
+              <div id="netTabPaneIpv6" class="net-tab-pane" style="display:none; flex-direction:column;">
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">IPv6 Control</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item" id="rowIpv6Master">
+                      <div class="snc-icon-box" style="color:#a855f7; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Enable IPv6</span>
+                        <span class="setting-label-sub" id="disp_ipv6_master_sub">Turn on IPv6 internet and local addresses</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="netIpv6MasterToggle" checked onchange="toggleIpv6Master(this.checked, true); scheduleNetworkAutoSave();">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">WAN IPv6 (Internet)</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item setting-clickable-row" id="rowIpv6WanMode" onclick="toggleIpv6WanModeSelector()" aria-expanded="false">
+                      <div class="snc-icon-box" style="color:#8b5cf6; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">WAN IPv6 Mode</span>
+                        <span class="setting-label-sub" id="disp_ipv6_wan_mode">DHCPv6-PD &amp; SLAAC (Auto)</span>
+                      </div>
+                      <div class="setting-arrow-col">
+                        <svg id="ipv6WanModeChevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                      </div>
+                    </div>
+
+                    <div class="wan-proto-expand" id="ipv6WanModeGroupWrap">
+                      <div class="wan-proto-expand-inner">
+                        <div class="opmode-radio-group" role="radiogroup" aria-label="WAN IPv6 Mode">
+                          <button type="button" class="opmode-radio-row active" id="ipv6ModeBtnDhcpv6" role="radio" aria-checked="true" onclick="selectIpv6WanModeInline('dhcpv6')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">DHCPv6-PD &amp; SLAAC</span>
+                              <span class="setting-label-sub">Automatic stateful prefix delegation</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+
+                          <button type="button" class="opmode-radio-row" id="ipv6ModeBtnSlaac" role="radio" aria-checked="false" onclick="selectIpv6WanModeInline('slaac')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">SLAAC Only</span>
+                              <span class="setting-label-sub">Stateless autoconfiguration</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+
+                          <button type="button" class="opmode-radio-row" id="ipv6ModeBtnStatic" role="radio" aria-checked="false" onclick="selectIpv6WanModeInline('static')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">Static IPv6</span>
+                              <span class="setting-label-sub">Fixed IPv6 address</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+
+                          <button type="button" class="opmode-radio-row" id="ipv6ModeBtnDisabled" role="radio" aria-checked="false" onclick="selectIpv6WanModeInline('disabled')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">Disabled</span>
+                              <span class="setting-label-sub">No WAN IPv6</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">LAN IPv6 &amp; Privacy</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item" id="rowIpv6Ra">
+                      <div class="snc-icon-box" style="color:#0ea5e9; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Router Advertisement (SLAAC)</span>
+                        <span class="setting-label-sub">Let devices get IPv6 automatically</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="netIpv6RaToggle" checked onchange="scheduleNetworkAutoSave();">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item" id="rowIpv6Dhcp6">
+                      <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="7" rx="2"/><rect x="2" y="13" width="20" height="7" rx="2"/><line x1="6" y1="7.5" x2="6.01" y2="7.5"/><line x1="6" y1="16.5" x2="6.01" y2="16.5"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">DHCPv6 Server</span>
+                        <span class="setting-label-sub">Assign IPv6 addresses from router</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="netIpv6Dhcp6Toggle" onchange="scheduleNetworkAutoSave();">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" id="rowIpv6Ula" onclick="openSettingModal('ipv6_ula')">
+                      <div class="snc-icon-box" style="color:#a855f7; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Local IPv6 Prefix (ULA)</span>
+                        <span class="setting-label-sub" id="disp_ipv6_ula">fd00::/48</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+
+                    <div class="setting-row-item" id="rowIpv6Privacy">
+                      <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">IPv6 Privacy Mode</span>
+                        <span class="setting-label-sub">Use random temporary IPv6 addresses</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="netIpv6PrivacyToggle" onchange="scheduleNetworkAutoSave();">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- ==================== TAB 3: ADVANCED (SHARED FOR IPv4 & IPv6) ==================== -->
+              <div id="netTabPaneMore" class="net-tab-pane" style="display:none; flex-direction:column;">
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Identity &amp; MAC</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('device_hostname')">
+                      <div class="snc-icon-box" style="color:#38bdf8; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Router Name</span>
+                        <span class="setting-label-sub" id="disp_device_hostname">Maxnet-Gateway</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('custom_mac')">
+                      <div class="snc-icon-box" style="color:#8b5cf6; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">LAN MAC Address</span>
+                        <span class="setting-label-sub" id="disp_custom_mac">Default hardware MAC</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('wan_custom_mac')">
+                      <div class="snc-icon-box" style="color:#f59e0b; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">WAN MAC Address</span>
+                        <span class="setting-label-sub" id="disp_wan_custom_mac">Default hardware MAC</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Ports &amp; Packet Size</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item" id="rowNetWanAsLan">
+                      <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="m15 20 3-3h2a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2l3 3z"/><path d="M6 8v2M10 8v2M14 8v2M18 8v2"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <div style="display:flex; align-items:center; gap:8px;">
+                          <span class="setting-label-bold">Use WAN Port as LAN</span>
+                          <span class="card-badge" id="badgeWanAsLan" style="font-size:9.5px; padding:2px 7px;">WAN</span>
+                        </div>
+                        <span class="setting-label-sub" id="disp_net_wan_as_lan_sub">Turn WAN port into an extra LAN port</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="netWanAsLanToggle" onchange="toggleWanAsLan(this.checked)">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" id="rowNetMtu" onclick="openSettingModal('net_mtu')">
+                      <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">MTU Size</span>
+                        <span class="setting-label-sub" id="disp_net_mtu">1500 bytes</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">DNS Settings</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item setting-clickable-row" id="rowNetDns" onclick="openSettingModal('custom_dns')">
+                      <div class="snc-icon-box" style="color:#0ea5e9; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">LAN DNS Servers</span>
+                        <span class="setting-label-sub" id="disp_custom_dns">1.1.1.1 8.8.8.8</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('wan_custom_dns')">
+                      <div class="snc-icon-box" style="color:#38bdf8; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">WAN DNS Servers</span>
+                        <span class="setting-label-sub" id="disp_wan_custom_dns">Auto from ISP</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+
+                    <div class="setting-row-item" id="rowNetStrictDns">
+                      <div class="snc-icon-box" style="color:#f59e0b; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Use Custom DNS Only</span>
+                        <span class="setting-label-sub">Ignore automatic ISP DNS servers</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="netStrictDnsToggle" onchange="scheduleNetworkAutoSave();">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item" id="rowNetDnsRebind">
+                      <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">DNS Rebind Protection</span>
+                        <span class="setting-label-sub">Block unsafe private IP DNS replies</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="netDnsRebindToggle" checked onchange="scheduleNetworkAutoSave();">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" id="rowEncryptedDns" onclick="openEncryptedDnsFromNetwork()">
+                      <div class="snc-icon-box" style="color:#8b5cf6; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><rect x="9.5" y="10.5" width="5" height="4.5" rx="1"/><path d="M10.5 10.5V9a1.5 1.5 0 0 1 3 0v1.5"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Encrypted DNS (DoT / DoH)</span>
+                        <span class="setting-label-sub" id="disp_encrypted_dns">Off &middot; Standard UDP DNS</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Speed &amp; Acceleration</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item">
+                      <div class="snc-icon-box" style="color:#ec4899; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold" id="netHwFlowTitle">Hardware Acceleration (PPE)</span>
+                        <span class="setting-label-sub" id="netHwFlowSub">Faster speeds with lower CPU load</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="netHwFlowToggle" checked onchange="scheduleNetworkAutoSave();">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="snc-icon-box" style="color:#a855f7; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Software Fast-Path</span>
+                        <span class="setting-label-sub">Speed up routed traffic in software</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="netSwFlowToggle" checked onchange="scheduleNetworkAutoSave();">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item" id="rowNetMssClamp">
+                      <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">TCP MSS Clamping</span>
+                        <span class="setting-label-sub">Prevent packet drops on mobile or PPPoE links</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="netMssClampToggle" checked onchange="scheduleNetworkAutoSave();">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+

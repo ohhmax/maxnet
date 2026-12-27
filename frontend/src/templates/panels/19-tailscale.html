@@ -1,0 +1,706 @@
+<!-- MAXNET Router OS — Panel: acc-tailscale | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+                <!-- 4. TAILSCALE MESH VPN -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-tailscale">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-tailscale')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box">
+                <svg class="svg-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="4" cy="6" r="2"/><circle cx="20" cy="6" r="2"/><circle cx="4" cy="18" r="2"/><circle cx="20" cy="18" r="2"/><line x1="5.5" y1="7.5" x2="10" y2="10.5"/><line x1="18.5" y1="7.5" x2="14" y2="10.5"/><line x1="5.5" y1="16.5" x2="10" y2="13.5"/><line x1="18.5" y1="16.5" x2="14" y2="13.5"/></svg>
+              </div>
+              <span class="acc-main-title">Tailscale</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge emerald" id="tsStatusBadge">RUNNING</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body" style="position:relative;">
+              <!-- MAXNET ANIMATED LOADING OVERLAY -->
+              <div id="tsLoadingOverlay" class="ts-loading-overlay is-hidden" aria-live="polite" aria-label="Loading Tailscale">
+                <div class="topo-loading-logo">
+                  <svg class="maxnet-router-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Loading MAXNET Tailscale">
+                    <g class="router-m-group">
+                      <g fill="none" stroke-linecap="round">
+                        <circle class="wifi-dot mono-fill" cx="240" cy="144" r="6" />
+                        <path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5" />
+                        <path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5" />
+                        <path class="wifi-arc-3 mono-stroke" d="M 197 101 A 60 60 0 0 1 283 101" stroke-width="6.5" />
+                      </g>
+                      <rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)" />
+                      <rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)" />
+                      <path class="mono-fill" d="M 108 248 L 130 112 L 160 112 L 240 196 L 320 112 L 350 112 L 372 248 L 340 248 L 324 148 L 240 230 L 156 148 L 140 248 Z" />
+                      <polygon class="cutout-fill" points="107,204 152,177 150,186 105,213" />
+                      <path class="data-pulse" d="M 144 126 L 240 214 L 336 126" />
+                      <rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19" />
+                      <rect class="cutout-fill" x="122" y="259" width="36" height="8" rx="4" />
+                      <circle class="cutout-fill led-1" cx="314" cy="263" r="2.8" />
+                      <circle class="cutout-fill led-2" cx="327" cy="263" r="2.8" />
+                      <circle class="cutout-fill led-3" cx="340" cy="263" r="2.8" />
+                      <circle class="cutout-fill led-pwr" cx="356" cy="263" r="4.2" />
+                      <rect class="mono-fill" x="128" y="285" width="26" height="4" rx="2" />
+                      <rect class="mono-fill" x="326" y="285" width="26" height="4" rx="2" />
+                    </g>
+                  </svg>
+                </div>
+                <div class="topo-loading-meta">
+                  <span class="topo-loading-title">MAXNET</span>
+                  <span class="topo-loading-sub" id="tsLoadingText">Loading Tailscale status...</span>
+                  <div class="topo-loading-bar-wrap">
+                    <div class="topo-loading-bar-fill"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="tsContentWrap">
+              <!-- HIDDEN FORM BINDINGS -->
+              <div style="display:none;">
+                <input type="text" id="tsHostname" value="MAXNET">
+                <input type="password" id="tsAuthKeyInput" placeholder="tskey-auth-...">
+                <input type="text" id="tsSubnetPrefix" value="auto">
+                <input type="text" id="tsCustomRoutes" value="">
+                <input type="text" id="tsExitNodeIp" value="">
+                <input type="text" id="tsNetfilterMode" value="on">
+              </div>
+
+              <!-- NOT INSTALLED NOTICE (HIDDEN BY DEFAULT) -->
+              <div id="tsNotInstalledNotice" class="setting-row-item" style="display:none; background:rgba(239,68,68,0.08); border:1px solid rgba(239,68,68,0.24); border-radius:12px;">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold" style="color:#ef4444;">Tailscale Not Installed</span>
+                  <span class="setting-label-sub">Kernel daemon &lsquo;tailscaled&rsquo; was not found. Install from Package Manager.</span>
+                </div>
+                <div class="setting-control-col">
+                  <button type="button" class="mn-btn mn-btn-primary" onclick="openSettingPage('acc-packages')" style="white-space:nowrap; font-size:11.5px; padding:6px 13px; border-radius:999px;">
+                    Open Packages
+                  </button>
+                </div>
+              </div>
+
+              <!-- LIVE HEALTH WARNING NOTICE (HIDDEN BY DEFAULT) -->
+              <div id="tsHealthBanner" class="mn-grp-block" style="display:none;">
+                <div class="setting-section-header">Tailscale Health Notice</div>
+                <div class="mn-surface-group">
+                  <div class="setting-row-item">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold" style="display:inline-flex; align-items:center; gap:7px;"><i style="width:7px; height:7px; border-radius:999px; background:#f59e0b; box-shadow:0 0 8px rgba(245,158,11,0.65); flex-shrink:0;"></i>Health Warning</span>
+                      <span class="setting-label-sub" id="tsHealthText">--</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="tsControlsSection" style="display:flex; flex-direction:column;">
+              <!-- MASTER SERVICE SWITCH (ALWAYS VISIBLE) -->
+              <div class="setting-section-header">Mesh Service</div>
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Tailscale Service</span>
+                  <span class="setting-label-sub" id="tsServiceSub">Encrypted WireGuard zero-trust mesh network overlay</span>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="tsMasterToggle" onchange="toggleTailscaleService(this.checked)">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Auto-Boot</span>
+                  <span class="setting-label-sub">Start Tailscale automatically when router boots</span>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="tsAutoBootToggle" onchange="toggleVpnAutoBoot('tailscale', this.checked)">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- ACCOUNT PROFILE ROW (ALWAYS VISIBLE) -->
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold" id="tsUserDisplayName">Tailscale Account</span>
+                  <span class="setting-label-sub" id="tsUserLoginName">Not connected to a tailnet</span>
+                </div>
+                <div class="setting-control-col">
+                  <div id="tsUserAvatarWrapper" style="width:36px; height:36px; min-width:36px; border-radius:50%; background:var(--card-inner, #161822); border:1px solid var(--border-color, rgba(148,163,184,0.22)); display:flex; align-items:center; justify-content:center; overflow:hidden; flex-shrink:0;">
+                    <svg id="tsUserAvatarBlank" viewBox="0 0 24 24" style="width:18px; height:18px; fill:none; stroke:var(--text-dim, #71717a); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round;">
+                      <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                      <circle cx="12" cy="7" r="4"></circle>
+                    </svg>
+                    <img id="tsUserAvatarImg" alt="Profile" style="width:100%; height:100%; object-fit:cover; display:none;" onerror="this.style.display='none'; document.getElementById('tsUserAvatarBlank').style.display='block';">
+                  </div>
+                </div>
+              </div>
+
+              <!-- ==================== LOGGED-OUT ONLY AUTH METHODS ==================== -->
+              <div id="tsLoggedOutSettings">
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">Sign In Methods</div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Web Browser Login</span>
+                    <span class="setting-label-sub" id="tsWebLoginSub">Generate authentication link to sign in via browser</span>
+                  </div>
+                  <div class="setting-control-col" style="display:flex; align-items:center; gap:6px;">
+                    <button type="button" class="round-action-btn" id="btnTsGenerateLink" onclick="startTailscaleWebLogin()" title="Generate Login Link">
+                      <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                    </button>
+                    <a id="btnTsOpenLink" href="#" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open Authentication Link in New Tab" style="display:none; text-decoration:none;">
+                      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                    </a>
+                    <button type="button" class="round-action-btn" id="btnTsCopyLink" onclick="copyTsAuthUrl()" title="Copy Link to Clipboard" style="display:none;">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('ts_authkey')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Tailscale Auth Key</span>
+                    <span class="setting-label-sub" id="disp_ts_authkey_unlogged">Connect using pre-authenticated key (tskey-auth-...)</span>
+                  </div>
+                  <div class="setting-arrow-col">
+                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </div>
+              </div>
+
+              <!-- ==================== CONNECTED IDENTITY & PEERS ==================== -->
+              <div id="tsConnectedSettings" style="display:none;">
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">Node Identity &amp; Mesh</div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Admin Console</span>
+                    <span class="setting-label-sub">Manage ACLs, subnet approvals &amp; key expiry in web panel</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <a href="https://login.tailscale.com/admin" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open Admin Console in Browser" style="text-decoration:none;">
+                      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                    </a>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="tsDomainRow">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Tailnet Mesh Domain</span>
+                    <span class="setting-label-sub" id="tsTailnetDomain" style="font-family:var(--font-mono);">--</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <span class="setting-status-badge badge-active" id="tsMeshNodesBadge">
+                      <span id="tsOnlineCountBadge">0 Online</span> / <span id="tsTotalCountBadge">0 Total</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Tailscale IPv4 Address</span>
+                    <span class="setting-label-sub" id="disp_ts_ip" style="font-family:var(--font-mono); color:var(--text-main); font-weight:700;">--</span>
+                    <input type="hidden" id="tsIpAddress" value="">
+                  </div>
+                  <div class="setting-control-col">
+                    <button type="button" class="round-action-btn" title="Copy Tailscale IPv4" aria-label="Copy Tailscale IPv4" onclick="const v=(document.getElementById('disp_ts_ip')?.textContent||'').trim(); if(v&&v!=='--'&&v!=='Not Connected'){navigator.clipboard.writeText(v); if(typeof showToast==='function')showToast('Copied '+v,'success');}">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="tsIpv6Row">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Tailscale IPv6 Address</span>
+                    <span class="setting-label-sub" id="disp_ts_ipv6" style="font-family:var(--font-mono);">--</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button type="button" class="round-action-btn" title="Copy Tailscale IPv6" aria-label="Copy Tailscale IPv6" onclick="const v=(document.getElementById('disp_ts_ipv6')?.textContent||'').trim(); if(v&&v!=='--'){navigator.clipboard.writeText(v); if(typeof showToast==='function')showToast('Copied '+v,'success');}">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Connection Relay &amp; Status</span>
+                    <span class="setting-label-sub" id="tsDerpSub">--</span>
+                  </div>
+                </div>
+
+                <details class="ts-fold-box" id="tsFoldDevices">
+                  <summary class="ts-fold-summary">
+                    <span>Connected Devices</span>
+                    <div style="display:flex; align-items:center; gap:8px;">
+                      <span class="mn-pill mn-pill-neutral mn-pill-mono" id="tsFoldDevCount">0 devices</span>
+                      <button type="button" class="round-action-btn" onclick="event.preventDefault(); event.stopPropagation(); fetchTailscale()" title="Refresh Devices" style="width:26px; height:26px; min-width:26px;">
+                        <svg viewBox="0 0 24 24" style="width:13px; height:13px;"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                      </button>
+                      <svg viewBox="0 0 24 24" class="ts-fold-chevron"><polyline points="6 9 12 15 18 9"/></svg>
+                    </div>
+                  </summary>
+                  <div class="ts-fold-body">
+                    <div id="tsDevicesContainer" class="mn-surface-group">
+                      <!-- Populated dynamically via renderTailscaleDevices -->
+                    </div>
+                  </div>
+                </details>
+
+                <!-- TAILSCALE FUNNEL -->
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">
+                  <span>Tailscale Funnel</span>
+                  <span class="mn-pill mn-pill-mono mn-pill-neutral" id="tsFunnelBadge">OFF</span>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Public Access</span>
+                    <span class="setting-label-sub" id="tsFunnelSub">Disabled</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="tsFunnelToggle" onchange="toggleTailscaleFunnel(this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="tsFunnelUrlRow" style="display:none;">
+                  <div class="setting-label-col" style="min-width:0; flex:1;">
+                    <span class="setting-label-bold">Public Link</span>
+                    <span class="setting-label-sub" id="tsFunnelUrlText" style="font-family:var(--font-mono); color:#10b981; word-break:break-all;">--</span>
+                  </div>
+                  <div class="setting-control-col" style="display:flex; align-items:center; gap:6px;">
+                    <a id="tsFunnelOpenLink" href="#" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open Link" style="text-decoration:none;">
+                      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                    </a>
+                    <button type="button" class="round-action-btn" onclick="copyTailscaleFunnelUrl()" title="Copy Link">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="tsFunnelSubdomainRow" style="display:none; flex-direction:column; align-items:stretch; gap:8px;">
+                  <div>
+                    <span class="setting-label-bold">Custom Subdomain</span>
+                    <span class="setting-label-sub" style="display:block; margin-top:2px;">Change left prefix; tailnet domain suffix stays fixed</span>
+                  </div>
+                  <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+                    <input type="text" id="tsFunnelSubdomainInput" class="mh-input" value="" placeholder="router-name" maxlength="63" autocomplete="off" spellcheck="false" style="flex:1 1 130px; min-width:110px; font-size:12px; font-family:var(--font-mono);" oninput="onTsFunnelSubdomainInput(this)">
+                    <span id="tsFunnelDomainSuffix" style="flex:0 1 auto; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:8px 10px; border-radius:9px; border:1px solid var(--border-main); background:var(--card-inner); color:var(--text-dim); font-size:11.5px; font-family:var(--font-mono); user-select:all;" title="Fixed tailnet domain (cannot be changed)">--</span>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
+                  <div>
+                    <span class="setting-label-bold">Exposure Mode</span>
+                    <span class="setting-label-sub" style="display:block; margin-top:2px;">Choose device to open online</span>
+                  </div>
+                  <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                    <label style="display:flex; align-items:center; gap:8px; padding:9px 10px; border-radius:10px; border:1px solid var(--border-main); background:var(--card-inner); cursor:pointer;">
+                      <input type="radio" id="tsFunnelTargetRouter" name="tsFunnelTargetRadio" value="router" checked onchange="onTsFunnelTargetRadioChange()" style="accent-color:var(--mn-accent); margin:0;">
+                      <span style="min-width:0;">
+                        <span style="display:block; font-size:12px; font-weight:700;">Main Router</span>
+                        <span id="tsFunnelRouterIpHint" style="display:block; font-size:10.5px; color:var(--text-dim); font-family:var(--font-mono);">Auto IP</span>
+                      </span>
+                    </label>
+                    <label style="display:flex; align-items:center; gap:8px; padding:9px 10px; border-radius:10px; border:1px solid var(--border-main); background:var(--card-inner); cursor:pointer;">
+                      <input type="radio" id="tsFunnelTargetCustom" name="tsFunnelTargetRadio" value="custom" onchange="onTsFunnelTargetRadioChange()" style="accent-color:var(--mn-accent); margin:0;">
+                      <span style="min-width:0;">
+                        <span style="display:block; font-size:12px; font-weight:700;">Other Device</span>
+                        <span style="display:block; font-size:10.5px; color:var(--text-dim);">Custom LAN IP</span>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="tsFunnelHostRow" style="display:none;">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Device IP</span>
+                    <span class="setting-label-sub">Local network IP address</span>
+                  </div>
+                  <div class="setting-control-col" style="min-width:150px;">
+                    <input type="text" id="tsFunnelTargetHost" class="mh-input" value="" placeholder="LAN IP" style="width:100%; font-size:12px; font-family:var(--font-mono);">
+                  </div>
+                </div>
+
+                <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
+                  <div>
+                    <span class="setting-label-bold">Connection Type</span>
+                    <span class="setting-label-sub" style="display:block; margin-top:2px;">How to reach the device port</span>
+                  </div>
+                  <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:6px;">
+                    <label style="display:flex; align-items:center; justify-content:center; gap:6px; padding:8px 6px; border-radius:10px; border:1px solid var(--border-main); background:var(--card-inner); cursor:pointer;">
+                      <input type="radio" id="tsFunnelProtoHttps" name="tsFunnelProtoRadio" value="https" checked onchange="onTsFunnelProtoRadioChange()" style="accent-color:var(--mn-accent); margin:0;">
+                      <span style="font-size:12px; font-weight:700;">HTTPS</span>
+                    </label>
+                    <label style="display:flex; align-items:center; justify-content:center; gap:6px; padding:8px 6px; border-radius:10px; border:1px solid var(--border-main); background:var(--card-inner); cursor:pointer;">
+                      <input type="radio" id="tsFunnelProtoHttp" name="tsFunnelProtoRadio" value="http" onchange="onTsFunnelProtoRadioChange()" style="accent-color:var(--mn-accent); margin:0;">
+                      <span style="font-size:12px; font-weight:700;">HTTP</span>
+                    </label>
+                    <label style="display:flex; align-items:center; justify-content:center; gap:6px; padding:8px 6px; border-radius:10px; border:1px solid var(--border-main); background:var(--card-inner); cursor:pointer;">
+                      <input type="radio" id="tsFunnelProtoTcp" name="tsFunnelProtoRadio" value="tcp" onchange="onTsFunnelProtoRadioChange()" style="accent-color:var(--mn-accent); margin:0;">
+                      <span style="font-size:12px; font-weight:700;">TCP</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Local Port</span>
+                    <span class="setting-label-sub">Port to expose (e.g. 443, 80, 5000)</span>
+                  </div>
+                  <div class="setting-control-col" style="width:105px;">
+                    <input type="number" id="tsFunnelTargetPort" class="mh-input" value="443" min="1" max="65535" placeholder="443" style="width:100%; font-size:12px; font-family:var(--font-mono); text-align:center;">
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Custom Public Port</span>
+                    <span class="setting-label-sub" id="tsFunnelPortSub">Default: 443</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="tsFunnelCustomPortToggle" onchange="onTsFunnelCustomPortToggle(this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="tsFunnelPortWrap" style="display:none;">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Public Port</span>
+                    <span class="setting-label-sub">Select outside HTTPS/TCP port</span>
+                  </div>
+                  <div class="setting-control-col" style="min-width:110px;">
+                    <select id="tsFunnelPort" class="mh-input" style="width:100%; font-size:12px;">
+                      <option value="443">443</option>
+                      <option value="8443">8443</option>
+                      <option value="10000">10000</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" style="justify-content:flex-end;">
+                  <button type="button" class="mn-btn mn-btn-primary" onclick="saveTailscaleFunnelConfig()" style="height:34px; padding:0 18px; border-radius:999px; font-size:12px;">Apply</button>
+                </div>
+              </div>
+
+              <!-- ==================== NETWORK SHARING & CUSTOM ROUTES ==================== -->
+              <div id="tsRoutingConfigSection">
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">
+                  <span>Share Local Network &amp; Custom Routes</span>
+                  <span class="mn-pill mn-pill-mono mn-pill-neutral" id="tsSubnetStatePill">--</span>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold" id="tsShareLanTitle">Share Local Network</span>
+                    <span class="setting-label-sub" id="tsShareLanSub">Allow Tailscale devices to access devices on this router</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="tsShareLan" onchange="applyTailscalePrefs()">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Router Network Scope</span>
+                    <span class="setting-label-sub" id="disp_ts_subnet">Choose Auto, /24 (254 devices), or /16 (wide network)</span>
+                  </div>
+                  <div class="setting-control-col" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <div id="tsQuickPrefixBar" style="display:flex; gap:5px; align-items:center;">
+                      <button type="button" class="dns-preset-pill" data-quick-pfx="auto" onclick="quickSwitchTsPrefix('auto')" title="Use router default mask">Auto</button>
+                      <button type="button" class="dns-preset-pill" data-quick-pfx="24" onclick="quickSwitchTsPrefix('24')" title="Standard /24 LAN (254 devices)">/24</button>
+                      <button type="button" class="dns-preset-pill" data-quick-pfx="16" onclick="quickSwitchTsPrefix('16')" title="Wide /16 range (65,534 devices)">/16</button>
+                    </div>
+                    <button type="button" class="mn-btn" onclick="openSettingModal('ts_subnet')" style="height:28px; padding:0 10px; font-size:11px; border-radius:999px;" id="tsSubnetBadgePill">More</button>
+                  </div>
+                </div>
+
+                <div class="ts-routes-card">
+                  <div class="ts-routes-head">
+                    <div>
+                      <span class="setting-label-bold" style="font-size:12.5px;">Shared Network Routes</span>
+                      <span class="setting-label-sub" id="tsRoutesHintSub">Add extra networks (e.g. 192.168.10.0/24 or 10.5.0.0/16)</span>
+                    </div>
+                    <button type="button" id="btnAddTsRoute" class="mn-btn mn-btn-primary" onclick="openSettingModal('ts_add_route')" style="height:30px; padding:0 11px; font-size:11.5px; border-radius:999px; display:inline-flex; align-items:center; gap:5px;">
+                      <svg viewBox="0 0 24 24" style="width:14px; height:14px; stroke:currentColor; fill:none; stroke-width:2.4;"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                      <span>Add Route</span>
+                    </button>
+                  </div>
+                  <div class="ts-routes-table-wrap">
+                    <table class="ts-routes-table">
+                      <thead>
+                        <tr>
+                          <th>Route (IP / Mask)</th>
+                          <th>Type</th>
+                          <th>Devices</th>
+                          <th style="text-align:right;">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tsRoutesTableBody">
+                        <tr><td colspan="4" style="text-align:center; color:var(--text-dim); padding:10px;">Loading shared routes...</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <!-- FOLDED: INTERNET EXIT NODE ROUTING -->
+                <details class="ts-fold-box" id="tsFoldExitNode">
+                  <summary class="ts-fold-summary">
+                    <span>Exit Node (Share Internet Traffic)</span>
+                    <svg viewBox="0 0 24 24" class="ts-fold-chevron"><polyline points="6 9 12 15 18 9"/></svg>
+                  </summary>
+                  <div class="ts-fold-body">
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Share This Router&apos;s Internet</span>
+                        <span class="setting-label-sub">Let remote Tailscale devices browse the internet through this router</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="tsExitNode" onchange="applyTailscalePrefs()">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('ts_exit_node')">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Use Remote Exit Node</span>
+                        <span class="setting-label-sub" id="disp_ts_exit_node_ip">Direct Internet (No remote exit node)</span>
+                      </div>
+                      <div class="setting-arrow-col">
+                        <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Keep Local Network Access</span>
+                        <span class="setting-label-sub">Stay connected to local devices when using a remote exit node</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="tsExitAllowLan" onchange="applyTailscalePrefs()">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">App Connector</span>
+                        <span class="setting-label-sub">Share domain-based routes inside your Tailscale network</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="tsAdvertiseConnector" onchange="applyTailscalePrefs()">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+
+                <!-- FOLDED: ADVANCED SETTINGS, DIAGNOSTICS & SERVICE CONTROLS -->
+                <details class="ts-fold-box" id="tsFoldAdvanced">
+                  <summary class="ts-fold-summary">
+                    <span>Advanced Settings &amp; Diagnostics</span>
+                    <svg viewBox="0 0 24 24" class="ts-fold-chevron"><polyline points="6 9 12 15 18 9"/></svg>
+                  </summary>
+                  <div class="ts-fold-body">
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Accept Other Shared Networks</span>
+                        <span class="setting-label-sub">Allow access to local networks shared by other Tailscale routers</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="tsAcceptRoutes" onchange="applyTailscalePrefs()">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Auto Address Translation (SNAT)</span>
+                        <span class="setting-label-sub">Recommended: works with local LAN devices without extra static routes</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="tsSnatRoutes" checked onchange="applyTailscalePrefs()">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Stateful Subnet Filtering</span>
+                        <span class="setting-label-sub">Only allow return replies to outbound Tailscale connections</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="tsStatefulFilt" onchange="applyTailscalePrefs()">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Tailscale SSH Access</span>
+                        <span class="setting-label-sub">Allow SSH terminal sign-in managed through Tailscale permissions</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="tsSshMode" onchange="applyTailscalePrefs()">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">MagicDNS Names</span>
+                        <span class="setting-label-sub">Use Tailscale device names and DNS settings automatically</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="tsAcceptDns" checked onchange="applyTailscalePrefs()">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Block Incoming Traffic (Shields Up)</span>
+                        <span class="setting-label-sub">Stop incoming connections from other Tailscale devices</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="tsShieldsUp" onchange="applyTailscalePrefs()">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Tailscale Web Console (:5252)</span>
+                        <span class="setting-label-sub" id="tsWebclientSub">Serve Tailscale console on port 5252 over Tailscale IP</span>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="tsWebclient" onchange="applyTailscalePrefs()">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Network Mode</span>
+                        <span class="setting-label-sub">Choose userspace proxy or native kernel TUN interface (tailscale0)</span>
+                      </div>
+                      <div class="setting-control-col">
+                        <select id="tsTunMode" class="mh-input" onchange="applyTailscalePrefs()" aria-label="Tailscale Network Mode" style="font-size:12px; min-width:168px;">
+                          <option value="userspace">Userspace Networking</option>
+                          <option value="tun">Kernel TUN (tailscale0)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('ts_netfilter')">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Firewall Mode</span>
+                        <span class="setting-label-sub" id="disp_ts_netfilter">Auto &bull; Managed router firewall rules</span>
+                      </div>
+                      <div class="setting-arrow-col">
+                        <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('ts_hostname')">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Router Name on Tailscale</span>
+                        <span class="setting-label-sub" id="disp_ts_hostname">--</span>
+                      </div>
+                      <div class="setting-arrow-col">
+                        <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Connection Diagnostics (Netcheck)</span>
+                        <span class="setting-label-sub">Test nearest Tailscale relay latency and NAT reachability</span>
+                      </div>
+                      <div class="setting-control-col">
+                        <button type="button" class="mn-btn" onclick="runTailscaleNetcheck()" style="height:30px; padding:0 12px; font-size:11.5px; border-radius:999px;">Run Check</button>
+                      </div>
+                    </div>
+
+                    <div id="tsConnectedServiceActions" style="display:none; flex-direction:column;">
+                      <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('ts_authkey')">
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Change Auth Key</span>
+                          <span class="setting-label-sub" id="disp_ts_authkey">Connect with a reusable key</span>
+                        </div>
+                        <div class="setting-arrow-col">
+                          <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item">
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Re-Authenticate Node</span>
+                          <span class="setting-label-sub">Create a new browser sign-in link to refresh key or switch account</span>
+                        </div>
+                        <div class="setting-control-col">
+                          <button type="button" class="mn-btn" onclick="reauthTailscale()" style="height:30px; padding:0 12px; font-size:11.5px; border-radius:999px;">Re-Auth</button>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item">
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Restart Tailscale</span>
+                          <span class="setting-label-sub">Restart background service and reconnect</span>
+                        </div>
+                        <div class="setting-control-col">
+                          <button class="round-action-btn btn-warning-action" title="Restart Tailscale Service" onclick="restartTailscale()">
+                            <svg viewBox="0 0 24 24"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item">
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold" style="color:#ef4444;">Sign Out of Tailscale</span>
+                          <span class="setting-label-sub">Disconnect this router from your Tailscale account</span>
+                        </div>
+                        <div class="setting-control-col">
+                          <button class="round-action-btn btn-danger-action" title="Logout Tailscale Node" onclick="logoutTailscale()">
+                            <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+              </div>
+              </div>
+              </div>
+            </div></div>
+        </div>
+

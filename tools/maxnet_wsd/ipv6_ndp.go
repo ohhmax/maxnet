@@ -1,3 +1,7 @@
+// MAXNET Router OS — ipv6_ndp
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -5,7 +9,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -56,7 +59,7 @@ func newIPv6NDPManager() *ipv6NDPManager {
 }
 
 func (m *ipv6NDPManager) runLoop() {
-	ticker := time.NewTicker(6 * time.Second)
+	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 
 	m.tick()
@@ -65,7 +68,30 @@ func (m *ipv6NDPManager) runLoop() {
 	}
 }
 
+func (m *ipv6NDPManager) pruneMaps() {
+	now := time.Now()
+	for k, ts := range m.lastProbeTime {
+		if now.Sub(ts) > 10*time.Minute {
+			delete(m.lastProbeTime, k)
+		}
+	}
+	if len(m.lastProbeTime) > 256 {
+		m.lastProbeTime = make(map[string]time.Time)
+	}
+	for k, ts := range m.lastAnnounceTime {
+		if now.Sub(ts) > 10*time.Minute {
+			delete(m.lastAnnounceTime, k)
+			delete(m.lastTargetsKey, k)
+		}
+	}
+	if len(m.lastAnnounceTime) > 64 {
+		m.lastAnnounceTime = make(map[string]time.Time)
+		m.lastTargetsKey = make(map[string]string)
+	}
+}
+
 func (m *ipv6NDPManager) tick() {
+	m.pruneMaps()
 	ensureSysctlVal("/proc/sys/net/ipv6/conf/br-lan/accept_untracked_na", "1")
 	ensureSysctlVal("/proc/sys/net/ipv6/conf/br-lan/proxy_ndp", "1")
 
@@ -333,20 +359,33 @@ func parseIPv6RouteOutput(out string) []ipv6RouteEntry {
 	return res
 }
 
-func readIPv6Neighs() []ipv6NeighEntry {
-	out, err := exec.Command("ip", "-6", "neigh", "show").Output()
-	if err != nil {
-		return nil
+func isUsableIPv6NeighState(state string) bool {
+	switch strings.ToUpper(strings.TrimSpace(state)) {
+	case "", "FAILED", "INCOMPLETE", "NONE":
+		return false
+	default:
+		return true
 	}
-	return parseIPv6NeighOutput(string(out))
 }
 
-func readIPv6Routes() []ipv6RouteEntry {
-	out, err := exec.Command("ip", "-6", "route", "show").Output()
+func isUSBTetherIfaceName(name string) bool {
+	return strings.HasPrefix(name, "usb") || strings.HasPrefix(name, "ncm") || strings.HasPrefix(name, "rndis")
+}
+
+func readIPv6Neighs() ([]ipv6NeighEntry, error) {
+	out, err := outputCmdTimeout(3*time.Second, "ip", "-6", "neigh", "show")
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return parseIPv6RouteOutput(string(out))
+	return parseIPv6NeighOutput(string(out)), nil
+}
+
+func readIPv6Routes() ([]ipv6RouteEntry, error) {
+	out, err := outputCmdTimeout(3*time.Second, "ip", "-6", "route", "show")
+	if err != nil {
+		return nil, err
+	}
+	return parseIPv6RouteOutput(string(out)), nil
 }
 
 func findRepeaterSTAIfaces() []net.Interface {
@@ -387,8 +426,11 @@ func (m *ipv6NDPManager) syncRepeater() {
 	ensureSysctlVal("/proc/sys/net/ipv6/conf/br-lan/accept_dad", "0")
 	ensureSysctlVal("/sys/class/net/br-lan/bridge/multicast_snooping", "0")
 
-	routes := readIPv6Routes()
-	neighs := readIPv6Neighs()
+	routes, rErr := readIPv6Routes()
+	neighs, nErr := readIPv6Neighs()
+	if rErr != nil || nErr != nil {
+		return
+	}
 	allNodes := net.ParseIP("ff02::1")
 
 	now := time.Now()
@@ -431,7 +473,7 @@ func (m *ipv6NDPManager) syncRepeater() {
 		}
 
 		for _, n := range neighs {
-			if n.Dev == "br-lan" && isGlobalUnicastV6(n.IP) && n.State != "FAILED" {
+			if n.Dev == "br-lan" && isGlobalUnicastV6(n.IP) && isUsableIPv6NeighState(n.State) {
 				if p := ipv6Prefix64(n.IP); p != "" {
 					prefixSet[p] = true
 				}
@@ -448,7 +490,7 @@ func (m *ipv6NDPManager) syncRepeater() {
 		if gwLL != "" {
 			for pfx := range prefixSet {
 				if !hasRouteViaDev(routes, pfx, gwLL, sta.Name) {
-					_ = exec.Command("ip", "-6", "route", "replace", pfx, "via", gwLL, "dev", sta.Name, "metric", ndpManagedRouteMetric).Run()
+					_ = runCmdTimeout(3*time.Second, "ip", "-6", "route", "replace", pfx, "via", gwLL, "dev", sta.Name, "metric", ndpManagedRouteMetric)
 				}
 			}
 		}
@@ -500,7 +542,7 @@ func (m *ipv6NDPManager) syncMainRouterUSB() {
 	usbPrefixes := make(map[string]string) // /64 -> dev
 	usbLocalIPs := make(map[string]bool)
 	for _, ifi := range ifaces {
-		if (ifi.Flags&net.FlagUp) == 0 || !strings.HasPrefix(ifi.Name, "usb") {
+		if (ifi.Flags&net.FlagUp) == 0 || !isUSBTetherIfaceName(ifi.Name) {
 			continue
 		}
 		_, globals := ifaceAddrsV6(ifi)
@@ -521,8 +563,11 @@ func (m *ipv6NDPManager) syncMainRouterUSB() {
 	}
 	brLL, _ := ifaceAddrsV6(*brLan)
 
-	neighs := readIPv6Neighs()
-	routes := readIPv6Routes()
+	neighs, nErr := readIPv6Neighs()
+	routes, rErr := readIPv6Routes()
+	if nErr != nil || rErr != nil {
+		return
+	}
 
 	routeByHost := make(map[string]string)
 	for _, r := range routes {
@@ -534,9 +579,9 @@ func (m *ipv6NDPManager) syncMainRouterUSB() {
 		}
 	}
 
-	// 1) Heal INCOMPLETE/FAILED neighbors on usb* by probing br-lan with NS
+	// 1) Heal INCOMPLETE/FAILED neighbors on usb*/ncm*/rndis* by probing br-lan with NS
 	for _, n := range neighs {
-		if !strings.HasPrefix(n.Dev, "usb") || !isGlobalUnicastV6(n.IP) {
+		if !isUSBTetherIfaceName(n.Dev) || !isGlobalUnicastV6(n.IP) {
 			continue
 		}
 		if n.State != "FAILED" && n.State != "INCOMPLETE" {
@@ -554,7 +599,7 @@ func (m *ipv6NDPManager) syncMainRouterUSB() {
 			continue
 		}
 		m.lastProbeTime[key] = time.Now()
-		_ = exec.Command("ip", "-6", "neigh", "del", key, "dev", n.Dev).Run()
+		_ = runCmdTimeout(3*time.Second, "ip", "-6", "neigh", "del", key, "dev", n.Dev)
 		if brLL != nil {
 			solDst := solicitedNodeMulticast(n.IP)
 			if solDst != nil {
@@ -564,7 +609,7 @@ func (m *ipv6NDPManager) syncMainRouterUSB() {
 		}
 	}
 
-	// 2) Ensure active global neighbors learned on br-lan matching usb* /64 always have a /128 route
+	// 2) Ensure active global neighbors learned on br-lan matching usb*/ncm*/rndis* /64 always have a /128 route
 	activeBrHosts := make(map[string]bool)
 	for _, n := range neighs {
 		if n.Dev != "br-lan" || !isGlobalUnicastV6(n.IP) {
@@ -579,7 +624,7 @@ func (m *ipv6NDPManager) syncMainRouterUSB() {
 		}
 		activeBrHosts[key] = true
 		if _, hasRoute := routeByHost[key]; !hasRoute {
-			_ = exec.Command("ip", "-6", "route", "replace", key+"/128", "dev", "br-lan", "metric", ndpManagedRouteMetric).Run()
+			_ = runCmdTimeout(3*time.Second, "ip", "-6", "route", "replace", key+"/128", "dev", "br-lan", "metric", ndpManagedRouteMetric)
 		}
 	}
 
@@ -593,7 +638,7 @@ func (m *ipv6NDPManager) syncMainRouterUSB() {
 			continue
 		}
 		if usbPrefixes[ipv6Prefix64(ip)] == "" || !activeBrHosts[host] {
-			_ = exec.Command("ip", "-6", "route", "del", host+"/128", "dev", "br-lan", "metric", ndpManagedRouteMetric).Run()
+			_ = runCmdTimeout(3*time.Second, "ip", "-6", "route", "del", host+"/128", "dev", "br-lan", "metric", ndpManagedRouteMetric)
 		}
 	}
 }

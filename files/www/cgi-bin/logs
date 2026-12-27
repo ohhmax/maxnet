@@ -1,14 +1,25 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — logs
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
 
+TYPE=$(echo "$QUERY_STRING" | sed -n 's/^.*type=\([^&]*\).*$/\1/p')
+[ -z "$TYPE" ] && TYPE="system"
+
+ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
+
+if [ "$ACTION" = "clear_boot" ]; then
+    require_post_method
+fi
+
 echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo ""
-
-TYPE=$(echo "$QUERY_STRING" | sed -n 's/^.*type=\([^&]*\).*$/\1/p')
-[ -z "$TYPE" ] && TYPE="system"
 
 FILTER=$(echo "$QUERY_STRING" | sed -n 's/^.*filter=\([^&]*\).*$/\1/p' | sed 's/%20/ /g' | tr -cd 'a-zA-Z0-9 ._-')
 
@@ -16,7 +27,43 @@ LINES=$(echo "$QUERY_STRING" | sed -n 's/^.*lines=\([^&]*\).*$/\1/p' | tr -cd '0
 [ -z "$LINES" ] && LINES=250
 [ "$LINES" -gt 1000 ] && LINES=1000
 
-if [ "$TYPE" = "kernel" ]; then
+BOOT_DIR="/etc/maxnet_boots"
+RAM_LOG="/tmp/maxnet_boot_current.log"
+
+if [ "$ACTION" = "clear_boot" ]; then
+    require_post_method
+    rm -f "$BOOT_DIR/boot_1.log" "$BOOT_DIR/boot_2.log" 2>/dev/null
+    : > "$RAM_LOG" 2>/dev/null
+    /bin/sh /usr/bin/maxnet_boot_trace.sh snapshot "CLEARED_BY_USER" >/dev/null 2>&1 || true
+    jq -cn '{status:"ok",message:"Boot Trace cleared"}'
+    exit 0
+fi
+
+if [ "$TYPE" = "boot" ]; then
+    PARTS=""
+    append_boot() {
+        local label="$1" f="$2" body
+        [ -f "$f" ] || return 0
+        body=$(cat "$f" 2>/dev/null)
+        [ -z "$body" ] && return 0
+        if [ -n "$FILTER" ]; then
+            body=$(printf '%s\n' "$body" | grep -i -F -- "$FILTER")
+            [ -z "$body" ] && return 0
+        fi
+        PARTS="${PARTS}>>>GROUP:${label}
+${body}
+"
+    }
+    append_boot "2 Boots Ago" "$BOOT_DIR/boot_2.log"
+    append_boot "Previous Boot" "$BOOT_DIR/boot_1.log"
+    if [ -f "$RAM_LOG" ]; then
+        append_boot "Current Boot" "$RAM_LOG"
+    else
+        append_boot "Current Boot" "$BOOT_DIR/boot_0.log"
+    fi
+    RAW=$(printf '%s' "$PARTS")
+    [ -z "$RAW" ] && RAW=""
+elif [ "$TYPE" = "kernel" ] || [ "$TYPE" = "dmesg" ]; then
     if [ -n "$FILTER" ]; then
         RAW=$(dmesg 2>&1 | grep -i -F -- "$FILTER" | tail -n "$LINES")
     else

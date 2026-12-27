@@ -1,13 +1,18 @@
 #!/bin/sh /etc/rc.common
+# ==============================================================================
+# MAXNET Router OS — trafficd
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 
 START=98
 STOP=10
 USE_PROCD=1
 
 start_service() {
-    [ -f /etc/traffic_stats.json ] && [ ! -f /tmp/traffic_stats.json ] && cp -f /etc/traffic_stats.json /tmp/traffic_stats.json
-    [ -f /etc/traffic_totals.tsv ] && [ ! -f /tmp/traffic_totals.tsv ] && cp -f /etc/traffic_totals.tsv /tmp/traffic_totals.tsv
-    [ -f /etc/device_history_30d.json ] && [ ! -f /tmp/device_history_30d.json ] && cp -f /etc/device_history_30d.json /tmp/device_history_30d.json
+    [ -s /etc/traffic_stats.json ] && [ ! -s /tmp/traffic_stats.json ] && cp -f /etc/traffic_stats.json /tmp/traffic_stats.json
+    [ -s /etc/traffic_totals.tsv ] && [ ! -s /tmp/traffic_totals.tsv ] && cp -f /etc/traffic_totals.tsv /tmp/traffic_totals.tsv
+    [ -s /etc/device_history_30d.json ] && [ ! -s /tmp/device_history_30d.json ] && cp -f /etc/device_history_30d.json /tmp/device_history_30d.json
     procd_open_instance
     procd_set_param command /bin/sh /usr/bin/trafficd.sh
     procd_set_param respawn 3600 5 0
@@ -15,9 +20,9 @@ start_service() {
 }
 
 stop_service() {
-    [ -f /tmp/traffic_stats.json ] && cp -f /tmp/traffic_stats.json /etc/traffic_stats.json
-    [ -f /tmp/traffic_totals.tsv ] && cp -f /tmp/traffic_totals.tsv /etc/traffic_totals.tsv
-    [ -f /tmp/device_history_30d.json ] && cp -f /tmp/device_history_30d.json /etc/device_history_30d.json
+    [ -s /tmp/traffic_stats.json ] && cp -f /tmp/traffic_stats.json /etc/traffic_stats.json
+    [ -s /tmp/traffic_totals.tsv ] && cp -f /tmp/traffic_totals.tsv /etc/traffic_totals.tsv
+    [ -s /tmp/device_history_30d.json ] && cp -f /tmp/device_history_30d.json /etc/device_history_30d.json
     sync
     killall trafficd.sh 2>/dev/null || true
     for pid in $(pgrep -f 'trafficd_loop\.awk' 2>/dev/null); do

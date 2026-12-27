@@ -1,0 +1,61 @@
+From: Mahendra Mali (Max) <max@maxnet.lan>
+Date: Fri, 25 Dec 2026 10:55:00 +0530
+Subject: [PATCH] wifi: ath11k: use kmalloc-backed skbs for RX/CE rings to stop page_frag pinning
+
+Based on openwrt/openwrt#24713 (fixing #24154): dev_alloc_skb() serves 2 KiB
+long-lived DMA ring buffers from per-CPU 32 KiB order-3 page_frag compound
+pages, allowing a single pinned RX/CE buffer to hold 32 KiB alive and drain
+MemAvailable invisibly to slabinfo. Use alloc_skb(... + NET_SKB_PAD, GFP_ATOMIC)
+plus skb_reserve(skb, NET_SKB_PAD) for RX, monitor status, and CE RX rings.
+
+Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp_rx.c
++++ b/drivers/net/wireless/ath/ath11k/dp_rx.c
+@@ -371,10 +371,12 @@
+ 	num_remain = req_entries;
+ 
+ 	while (num_remain > 0) {
+-		skb = dev_alloc_skb(DP_RX_BUFFER_SIZE +
+-				    DP_RX_BUFFER_ALIGN_SIZE);
++		skb = alloc_skb(DP_RX_BUFFER_SIZE +
++				DP_RX_BUFFER_ALIGN_SIZE + NET_SKB_PAD,
++				GFP_ATOMIC);
+ 		if (!skb)
+ 			break;
++		skb_reserve(skb, NET_SKB_PAD);
+ 
+ 		if (!IS_ALIGNED((unsigned long)skb->data,
+ 				DP_RX_BUFFER_ALIGN_SIZE)) {
+@@ -2867,11 +2869,13 @@
+ 	struct sk_buff *skb;
+ 	dma_addr_t paddr;
+ 
+-	skb = dev_alloc_skb(DP_RX_BUFFER_SIZE +
+-			    DP_RX_BUFFER_ALIGN_SIZE);
++	skb = alloc_skb(DP_RX_BUFFER_SIZE +
++			DP_RX_BUFFER_ALIGN_SIZE + NET_SKB_PAD,
++			GFP_ATOMIC);
+ 
+ 	if (!skb)
+ 		goto fail_alloc_skb;
++	skb_reserve(skb, NET_SKB_PAD);
+ 
+ 	if (!IS_ALIGNED((unsigned long)skb->data,
+ 			DP_RX_BUFFER_ALIGN_SIZE)) {
+--- a/drivers/net/wireless/ath/ath11k/ce.c
++++ b/drivers/net/wireless/ath/ath11k/ce.c
+@@ -330,11 +330,12 @@
+ 
+ 	spin_lock_bh(&ab->ce.ce_lock);
+ 	while (pipe->rx_buf_needed) {
+-		skb = dev_alloc_skb(pipe->buf_sz);
++		skb = alloc_skb(pipe->buf_sz + NET_SKB_PAD, GFP_ATOMIC);
+ 		if (!skb) {
+ 			ret = -ENOMEM;
+ 			goto exit;
+ 		}
++		skb_reserve(skb, NET_SKB_PAD);
+ 
+ 		WARN_ON_ONCE(!IS_ALIGNED((unsigned long)skb->data, 4));
+ 

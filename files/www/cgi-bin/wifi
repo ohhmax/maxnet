@@ -1,5 +1,10 @@
 #!/bin/sh
 # ==============================================================================
+# MAXNET Router OS — wifi
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# ==============================================================================
 # MAXNET HIGH-PERFORMANCE DUAL-BAND WI-FI & HOTSPOT ENGINE
 # Manages 2.4 GHz & 5 GHz wireless configuration, security, channels, & clients
 # ==============================================================================
@@ -7,13 +12,16 @@
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
 
-echo "Content-Type: application/json"
-echo "Cache-Control: no-cache, no-store, must-revalidate"
-echo ""
-
 ACTION="$1"
 [ -z "$ACTION" ] && ACTION=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n 's/^action=//p' | head -n 1)
 [ -z "$ACTION" ] && ACTION="get"
+case "$ACTION" in
+    client_block|client_kick|set) require_post_method ;;
+esac
+
+echo "Content-Type: application/json"
+echo "Cache-Control: no-cache, no-store, must-revalidate"
+echo ""
 
 json_error() {
     jq -cn --arg message "$1" '{status:"error",message:$message}'
@@ -24,6 +32,12 @@ read_client_body() {
 }
 
 valid_client_mac() {
+    local _nl _cr
+    _nl=$(printf '\nX'); _nl="${_nl%X}"
+    _cr=$(printf '\r')
+    case "$1" in
+        ''|*"$_nl"*|*"$_cr"*) return 1 ;;
+    esac
     printf '%s' "$1" | grep -Eq '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$' || return 1
     [ "$1" != 00:00:00:00:00:00 ] || return 1
     first=$(printf '%s' "$1" | cut -d: -f1)
@@ -54,10 +68,10 @@ set_station_ban() {
 
 # Backwards-compatible wrapper used across GET / SET
 probe_5g_caps() {
-    local cc="${1:-$(uci -q get "wireless.${R5G_DEV:-radio1}.country" || echo US)}"
+    local cc="${1:-$(uci -q get "wireless.${R5G_DEV:-radio1}.country" || echo IN)}"
     local ch="${2:-$(uci -q get "wireless.${R5G_DEV:-radio1}.channel" || echo auto)}"
     CAPS_JSON=$(probe_5g_reg_caps "$cc" "$ch")
-    REG_COUNTRY=$(printf '%s' "$CAPS_JSON" | jq -r '.country // "US"' 2>/dev/null || echo "US")
+    REG_COUNTRY=$(printf '%s' "$CAPS_JSON" | jq -r '.country // "IN"' 2>/dev/null || echo "IN")
     DFS_REGION=$(printf '%s' "$CAPS_JSON" | jq -r '.dfs_region // "UNSET"' 2>/dev/null || echo "UNSET")
     HW_SUPPORTS_160=$( [ "$(printf '%s' "$CAPS_JSON" | jq -r '.hw_supports_160')" = "true" ] && echo 1 || echo 0 )
     CAPS_SUPP_160=$( [ "$(printf '%s' "$CAPS_JSON" | jq -r '.supports_160')" = "true" ] && echo 1 || echo 0 )
@@ -204,22 +218,37 @@ collect_wifi_clients_and_sources() {
     AP_SOURCES=$(jq -cn --arg id "root" --arg name "$local_host" --arg ip "$local_ip" --arg role "$local_role" \
         '[{ap_id:$id, ap_name:$name, ap_ip:$ip, ap_role:$role, online:true}]')
 
-    if [ "$op_mode" = "router" ]; then
-        mesh_disc=$(curl -sS --max-time 2 "http://127.0.0.1:7682/mesh/local/mesh_list" 2>/dev/null || echo '{"devices":[]}')
-        if printf '%s' "$mesh_disc" | jq -e '.devices | type == "array"' >/dev/null 2>&1; then
-            AP_SOURCES=$(jq -cn --argjson base "$AP_SOURCES" --argjson disc "$mesh_disc" '
-                $base + [($disc.devices // [])[] | select((.mode == "mesh_node" or .mode == "ap") and .paired_to_self == true) | {
+    if [ "$op_mode" = "router" ] || [ "$op_mode" = "wisp" ]; then
+        mesh_tmp="/tmp/maxnet_wifi_mesh_$$.json"
+        if [ -s /tmp/maxnet_mesh_peers_cache.json ] && jq -e '.devices | type == "array"' /tmp/maxnet_mesh_peers_cache.json >/dev/null 2>&1; then
+            cp -f /tmp/maxnet_mesh_peers_cache.json "$mesh_tmp" 2>/dev/null || :
+        else
+            curl -sS --max-time 2 "http://127.0.0.1:7682/mesh/local/mesh_list" > "$mesh_tmp" 2>/dev/null || printf '{"devices":[]}\n' > "$mesh_tmp"
+        fi
+        if [ -s "$mesh_tmp" ] && jq -e '.devices | type == "array"' "$mesh_tmp" >/dev/null 2>&1; then
+            AP_SOURCES=$(jq -cn --argjson base "$AP_SOURCES" --slurpfile disc_arr "$mesh_tmp" '
+                ($disc_arr[0] // {}) as $disc |
+                $base + [($disc.devices // [])[] | select((.mode == "mesh_node" or .mode == "ap" or .mode == "repeater" or .mode == "bridge" or .mode == "wisp" or .mode == "router") and (.online == true or .paired_to_self == true)) | {
                     ap_id: ((.device_id // "") | ascii_downcase),
-                    ap_name: (.telemetry.hostname // .hostname // "Mesh Node"),
+                    ap_name: (.telemetry.hostname // .hostname // (if .mode == "repeater" then "Repeater Node" elif .mode == "ap" then "AP Node" elif .mode == "bridge" then "Bridge Node" elif .mode == "wisp" then "WISP Node" elif .mode == "router" then "Router Node" else "Mesh Node" end)),
                     ap_ip: (.telemetry.lan_ip // .ip // ""),
-                    ap_role: "Mesh Node",
+                    ap_role: (if .mode == "repeater" then "Repeater Node" elif .mode == "ap" then "AP Node" elif .mode == "bridge" then "Bridge Node" elif .mode == "wisp" then "WISP Node" elif .mode == "router" then "Router Node" else "Mesh Node" end),
+                    mode: (.mode // "mesh_node"),
+                    paired_to_self: (.paired_to_self // false),
+                    parent_id: ((.parent_id // .telemetry.parent_id // "root") | ascii_downcase),
                     online: (.online // false),
-                    model: (.model // "")
+                    model: (.telemetry.model // .model // ""),
+                    firmware: (.telemetry.firmware // .firmware // ""),
+                    backhaul: (.telemetry.backhaul // null),
+                    wifi: (.telemetry.wifi // null),
+                    sta_count: ((.telemetry.wifi_stations // []) | length),
+                    secure_tunnel: true
                 } | select(.ap_id != "")]
             ' 2>/dev/null || printf '%s' "$AP_SOURCES")
 
-            ap_stas=$(jq -cn --argjson disc "$mesh_disc" '
-                [($disc.devices // [])[] | select((.mode == "mesh_node" or .mode == "ap") and .online == true and (.telemetry.wifi_stations? | type == "array")) |
+            ap_stas=$(jq -cn --slurpfile disc_arr "$mesh_tmp" '
+                ($disc_arr[0] // {}) as $disc |
+                [($disc.devices // [])[] | select((.mode == "mesh_node" or .mode == "ap" or .mode == "repeater" or .mode == "bridge" or .mode == "wisp" or .mode == "router") and .online == true and (.telemetry.wifi_stations? | type == "array")) |
                  . as $ap | ($ap.telemetry.wifi_stations // [])[] | select((.mac // "") != "") | {
                     mac: (.mac | ascii_downcase),
                     band: (.band // "5 GHz"),
@@ -227,18 +256,22 @@ collect_wifi_clients_and_sources() {
                     signal: ((.signal_dbm // -65) | tonumber? // -65),
                     rx_mbps: (((.rx_bitrate // "0") | tostring | split(" ")[0]) | tonumber? // 0),
                     tx_mbps: (((.tx_bitrate // "0") | tostring | split(" ")[0]) | tonumber? // 0),
+                    connected_sec: ((.connected_sec // 0) | tonumber? // 0),
+                    rx_bytes: ((.rx_bytes // 0) | tonumber? // 0),
+                    tx_bytes: ((.tx_bytes // 0) | tonumber? // 0),
                     connected: true,
                     blocked: false,
                     ap_id: (($ap.device_id // "") | ascii_downcase),
-                    ap_name: ($ap.telemetry.hostname // $ap.hostname // "Mesh Node"),
+                    ap_name: ($ap.telemetry.hostname // $ap.hostname // (if $ap.mode == "repeater" then "Repeater Node" elif $ap.mode == "ap" then "AP Node" elif $ap.mode == "bridge" then "Bridge Node" elif $ap.mode == "wisp" then "WISP Node" elif $ap.mode == "router" then "Router Node" else "Mesh Node" end)),
                     ap_ip: ($ap.telemetry.lan_ip // $ap.ip // ""),
-                    ap_role: "Mesh Node"
+                    ap_role: (if $ap.mode == "repeater" then "Repeater Node" elif $ap.mode == "ap" then "AP Node" elif $ap.mode == "bridge" then "Bridge Node" elif $ap.mode == "wisp" then "WISP Node" elif $ap.mode == "router" then "Router Node" else "Mesh Node" end),
+                    parent_id: (($ap.parent_id // $ap.telemetry.parent_id // "root") | ascii_downcase)
                  } | select(.ap_id != "")]
             ' 2>/dev/null || printf '[]')
 
             merged_stas=$(jq -cn --argjson local "$local_stations" --argjson remote "$ap_stas" '
                 ($remote | map(.mac)) as $rmacs |
-                ($local | map(select(($rmacs | index(.mac)) == null))) + $remote
+                ($local | map(.mac as $lmac | select(($rmacs | index($lmac)) == null))) + $remote
             ' 2>/dev/null || printf '')
             if printf '%s' "$merged_stas" | jq -e 'type == "array"' >/dev/null 2>&1; then
                 STATIONS="$merged_stas"
@@ -246,6 +279,7 @@ collect_wifi_clients_and_sources() {
                 STATIONS="$local_stations"
             fi
         fi
+        rm -f "$mesh_tmp"
     fi
 
     blocked_macs=$(if [ -f /etc/maxnet_wifi_blocked_macs ]; then
@@ -383,10 +417,15 @@ if [ "$ACTION" = "client_block" ] || [ "$ACTION" = "client_kick" ]; then
             fi
         fi
         if [ "$KICKED" -eq 0 ]; then
+            RPC_ERR=""
             if [ -n "$TARGET_AP_ID" ] && [ "$TARGET_AP_ID" != "root" ]; then
                 RPC_BODY=$(jq -cn --arg ap_id "$TARGET_AP_ID" --arg mac "$MAC" '{ap_id:$ap_id,action:"client_kick",params:{mac:$mac}}')
                 RPC_OUT=$(curl -sS --max-time 8 -X POST -H 'Content-Type: application/json' -d "$RPC_BODY" "http://127.0.0.1:7682/mesh/local/rpc" 2>/dev/null)
-                [ "$(printf '%s' "$RPC_OUT" | jq -r '.status // empty' 2>/dev/null)" = "ok" ] && KICKED=1
+                if [ "$(printf '%s' "$RPC_OUT" | jq -r '.status // empty' 2>/dev/null)" = "ok" ]; then
+                    KICKED=1
+                else
+                    RPC_ERR=$(printf '%s' "$RPC_OUT" | jq -r '.message // empty' 2>/dev/null)
+                fi
             else
                 BRPC=$(jq -cn --arg mac "$MAC" '{action:"client_kick",params:{mac:$mac}}')
                 BRES=$(curl -sS --max-time 6 -X POST -H 'Content-Type: application/json' -d "$BRPC" "http://127.0.0.1:7682/mesh/local/broadcast_rpc" 2>/dev/null || echo "")
@@ -394,7 +433,7 @@ if [ "$ACTION" = "client_block" ] || [ "$ACTION" = "client_kick" ]; then
             fi
         fi
         [ "$KICKED" -eq 1 ] || {
-            json_error 'Station is not connected or hostapd could not disconnect it'
+            json_error "${RPC_ERR:-Station is not connected or hostapd could not disconnect it}"
             exit 0
         }
         jq -cn '{status:"ok",message:"Wi-Fi station disconnected"}'
@@ -433,11 +472,21 @@ if [ "$ACTION" = "client_block" ] || [ "$ACTION" = "client_kick" ]; then
     else
         set_station_ban "$MAC" 0 || :
     fi
-    # Propagate Wi-Fi block/unblock policy across bonded Mesh Node routers asynchronously
+    # Directly apply block/unblock on targeted Mesh/Repeater Node via secure tunnel
     _W_CUR_MODE=$(uci -q get maxnet_mesh.local.mode || echo router)
+    BLK_JSON=$( [ "$BLOCKED" = "1" ] && echo true || echo false )
     if [ "$_W_CUR_MODE" = "router" ]; then
+        if [ -n "$TARGET_AP_ID" ] && [ "$TARGET_AP_ID" != "root" ]; then
+            RPC_BODY=$(jq -cn --arg ap_id "$TARGET_AP_ID" --arg mac "$MAC" --arg name "$TARGET_NAME" --argjson blocked "$BLK_JSON" '{ap_id:$ap_id,action:"client_block",params:{mac:$mac,name:$name,blocked:$blocked}}')
+            RPC_OUT=$(curl -sS --max-time 8 -X POST -H 'Content-Type: application/json' -d "$RPC_BODY" "http://127.0.0.1:7682/mesh/local/rpc" 2>/dev/null || echo "")
+            if [ "$(printf '%s' "$RPC_OUT" | jq -r '.status // empty' 2>/dev/null)" != "ok" ] && [ "$BLOCKED" = "1" ]; then
+                RPC_ERR=$(printf '%s' "$RPC_OUT" | jq -r '.message // empty' 2>/dev/null)
+                json_error "${RPC_ERR:-Could not apply block on target mesh node}"
+                exit 0
+            fi
+        fi
+        # Also propagate across any other bonded nodes asynchronously
         (
-            BLK_JSON=$( [ "$BLOCKED" = "1" ] && echo true || echo false )
             BRPC=$(jq -cn --arg mac "$MAC" --arg name "$TARGET_NAME" --argjson blocked "$BLK_JSON" '{action:"client_block",params:{mac:$mac,name:$name,blocked:$blocked}}')
             curl -sS --max-time 8 -X POST -H 'Content-Type: application/json' -d "$BRPC" "http://127.0.0.1:7682/mesh/local/broadcast_rpc" >/dev/null 2>&1 || :
         ) </dev/null >/dev/null 2>&1 &
@@ -484,8 +533,20 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
           "BASE_HT_5G=" + (val("base_htmode_5g") | @sh) + "\n" +
           "HE160_EN_5G=" + (val("he160_enabled") | @sh) + "\n" +
           "HE160_CONF_5G=" + (val("he160_confirmed") | @sh) + "\n" +
+          "REG_OVERRIDE_ACK=" + (val("reg_override_ack") | @sh) + "\n" +
           "ALLOW_CH_SWITCH=" + (val("allow_channel_switch") | @sh) + "\n" +
           "HIDDEN_5G=" + (val("hidden_5g") | @sh) + "\n" +
+          "ACS_EX_DFS_5G=" + (val("acs_exclude_dfs") | @sh) + "\n" +
+          "BG_RADAR_5G=" + (val("background_radar") | @sh) + "\n" +
+          "SU_BF_5G=" + (val("he_su_beamformer") | @sh) + "\n" +
+          "MU_BF_5G=" + (val("he_mu_beamformer") | @sh) + "\n" +
+          "TWT_5G=" + (val("he_twt_responder") | @sh) + "\n" +
+          "BSS_COLOR_5G=" + (val("he_bss_color_enabled") | @sh) + "\n" +
+          "ROAM_K_5G=" + (val("ieee80211k") | @sh) + "\n" +
+          "ROAM_R_5G=" + (val("ieee80211r") | @sh) + "\n" +
+          "UAPSD_5G=" + (val("uapsd") | @sh) + "\n" +
+          "DISASSOC_5G=" + (val("disassoc_low_ack") | @sh) + "\n" +
+          "ISOLATE_5G=" + (val("isolate") | @sh) + "\n" +
           "COUNTRY_5G=" + (val2("country_5g"; "country") | @sh)
         ' 2>/dev/null)"
     fi
@@ -510,13 +571,25 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
     [ -z "$BASE_HT_5G" ] && BASE_HT_5G=$(get_qs_val "base_htmode_5g")
     [ -z "$HE160_EN_5G" ] && HE160_EN_5G=$(get_qs_val "he160_enabled")
     [ -z "$HE160_CONF_5G" ] && HE160_CONF_5G=$(get_qs_val "he160_confirmed")
+    [ -z "$REG_OVERRIDE_ACK" ] && REG_OVERRIDE_ACK=$(get_qs_val "reg_override_ack")
     [ -z "$ALLOW_CH_SWITCH" ] && ALLOW_CH_SWITCH=$(get_qs_val "allow_channel_switch")
     [ -z "$HIDDEN_5G" ] && HIDDEN_5G=$(get_qs_val "hidden_5g")
+    [ -z "$ACS_EX_DFS_5G" ] && ACS_EX_DFS_5G=$(get_qs_val "acs_exclude_dfs")
+    [ -z "$BG_RADAR_5G" ] && BG_RADAR_5G=$(get_qs_val "background_radar")
+    [ -z "$SU_BF_5G" ] && SU_BF_5G=$(get_qs_val "he_su_beamformer")
+    [ -z "$MU_BF_5G" ] && MU_BF_5G=$(get_qs_val "he_mu_beamformer")
+    [ -z "$TWT_5G" ] && TWT_5G=$(get_qs_val "he_twt_responder")
+    [ -z "$BSS_COLOR_5G" ] && BSS_COLOR_5G=$(get_qs_val "he_bss_color_enabled")
+    [ -z "$ROAM_K_5G" ] && ROAM_K_5G=$(get_qs_val "ieee80211k")
+    [ -z "$ROAM_R_5G" ] && ROAM_R_5G=$(get_qs_val "ieee80211r")
+    [ -z "$UAPSD_5G" ] && UAPSD_5G=$(get_qs_val "uapsd")
+    [ -z "$DISASSOC_5G" ] && DISASSOC_5G=$(get_qs_val "disassoc_low_ack")
+    [ -z "$ISOLATE_5G" ] && ISOLATE_5G=$(get_qs_val "isolate")
     [ -z "$COUNTRY_5G" ] && COUNTRY_5G=$(get_qs_val "country_5g")
     [ -z "$COUNTRY_5G" ] && COUNTRY_5G=$(get_qs_val "country")
 
     read_uci_wifi_sig() {
-        printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+        printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
             "$(uci -q get wireless.${R2G_DEV}.disabled)" \
             "$(uci -q get wireless.${R2G_DEV}.channel)" \
             "$(uci -q get wireless.${R2G_DEV}.htmode)" \
@@ -535,7 +608,19 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
             "$(uci -q get wireless.${AP5G_SEC}.ssid)" \
             "$(uci -q get wireless.${AP5G_SEC}.encryption)" \
             "$(uci -q get wireless.${AP5G_SEC}.key)" \
-            "$(uci -q get wireless.${AP5G_SEC}.hidden)"
+            "$(uci -q get wireless.${AP5G_SEC}.hidden)" \
+            "$(uci -q get wireless.${R5G_DEV}.acs_exclude_dfs)" \
+            "$(uci -q get wireless.${R5G_DEV}.background_radar)" \
+            "$(uci -q get wireless.${R5G_DEV}.he_su_beamformer)" \
+            "$(uci -q get wireless.${R5G_DEV}.he_mu_beamformer)" \
+            "$(uci -q get wireless.${R5G_DEV}.he_twt_responder)" \
+            "$(uci -q get wireless.${R5G_DEV}.he_bss_color_enabled)" \
+            "$(uci -q get wireless.${AP5G_SEC}.ieee80211k)" \
+            "$(uci -q get wireless.${AP5G_SEC}.ieee80211r)" \
+            "$(uci -q get wireless.${AP5G_SEC}.uapsd)" \
+            "$(uci -q get wireless.${AP5G_SEC}.disassoc_low_ack)" \
+            "$(uci -q get wireless.${AP5G_SEC}.isolate)" \
+            "$(uci -q get wireless.${R5G_DEV}.txpower)"
     }
     PREV_SIG=$(read_uci_wifi_sig)
 
@@ -556,6 +641,50 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
         WWAN_ACTIVE=0
         [ -n "$(uci -q get wireless.wwan.ssid)" ] && [ "$WWAN_DIS" != "1" ] && WWAN_ACTIVE=1
 
+        # Strict server-side SSID, encryption, and key validation (MAX-WIFI-004)
+        validate_ap_band_params() {
+            local _band="$1" _ssid="$2" _enc="$3" _key="$4" _nl _cr _slen _klen
+            _nl=$(printf '\nX'); _nl="${_nl%X}"
+            _cr=$(printf '\r')
+            if [ -n "$_ssid" ]; then
+                # Reject all C0 (0x00-0x1F) and DEL (0x7F) control characters
+                if printf '%s' "$_ssid" | LC_ALL=C grep -q '[[:cntrl:]]'; then
+                    json_error "Invalid control characters in ${_band} SSID"; exit 0
+                fi
+                case "$_ssid" in
+                    *"$_nl"*|*"$_cr"*) json_error "Invalid control characters in ${_band} SSID"; exit 0 ;;
+                esac
+                _slen=$(printf '%s' "$_ssid" | wc -c)
+                if [ "$_slen" -lt 1 ] || [ "$_slen" -gt 32 ]; then
+                    json_error "${_band} SSID must be between 1 and 32 bytes"
+                    exit 0
+                fi
+            fi
+            if [ -n "$_enc" ]; then
+                case "$_enc" in
+                    none|psk|psk2|psk-mixed|sae|sae-mixed|psk2+ccmp|psk-mixed+tkip+ccmp|sae+ccmp|sae-mixed+ccmp) ;;
+                    *) json_error "Invalid ${_band} encryption mode"; exit 0 ;;
+                esac
+            fi
+            if [ -n "$_key" ] && [ "$_enc" != "none" ]; then
+                case "$_key" in
+                    *"$_nl"*|*"$_cr"*) json_error "Invalid control characters in ${_band} password"; exit 0 ;;
+                esac
+                _klen=$(printf '%s' "$_key" | wc -c)
+                if [ "$_klen" -lt 8 ] || [ "$_klen" -gt 64 ]; then
+                    json_error "${_band} password must be 8-63 characters (or 64 hex characters)"
+                    exit 0
+                fi
+                if [ "$_klen" -eq 64 ]; then
+                    case "$_key" in
+                        *[!0-9a-fA-F]*) json_error "64-character ${_band} password must be hexadecimal"; exit 0 ;;
+                    esac
+                fi
+            fi
+        }
+        validate_ap_band_params "2.4 GHz" "$SSID_2G" "$ENC_2G" "$KEY_2G"
+        validate_ap_band_params "5 GHz" "$SSID_5G" "$ENC_5G" "$KEY_5G"
+
         # 2.4 GHz Configuration
         if [ "$EN_2G" = "0" ]; then
             uci set wireless."$R2G_DEV".disabled="1" 2>/dev/null || true
@@ -564,20 +693,43 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
             uci set wireless."$R2G_DEV".disabled="0" 2>/dev/null || true
             uci set wireless."$AP2G_SEC".disabled="0" 2>/dev/null || true
         fi
-        [ -n "$SSID_2G" ] && uci set wireless."$AP2G_SEC".ssid="$SSID_2G" 2>/dev/null || true
+        _prev_s2=$(uci -q get wireless."$AP2G_SEC".ssid || echo "")
+        _prev_e2=$(uci -q get wireless."$AP2G_SEC".encryption || echo "")
+        _prev_k2=$(uci -q get wireless."$AP2G_SEC".key || echo "")
+        if [ -n "$SSID_2G" ]; then
+            uci set wireless."$AP2G_SEC".ssid="$SSID_2G" 2>/dev/null || true
+            if [ "$SSID_2G" != "$_prev_s2" ]; then
+                uci set wireless."$AP2G_SEC".user_configured="1" 2>/dev/null || true
+                uci set wireless."$AP2G_SEC".ssid_source="user" 2>/dev/null || true
+            fi
+        fi
         if [ "$ENC_2G" = "none" ]; then
             uci set wireless."$AP2G_SEC".encryption="none" 2>/dev/null || true
             uci delete wireless."$AP2G_SEC".key 2>/dev/null || true
+            if [ "$_prev_e2" != "none" ] && [ -n "$_prev_e2" ]; then
+                uci set wireless."$AP2G_SEC".user_configured="1" 2>/dev/null || true
+                uci set wireless."$AP2G_SEC".ssid_source="user" 2>/dev/null || true
+            fi
         elif [ -n "$ENC_2G" ]; then
             uci set wireless."$AP2G_SEC".encryption="$ENC_2G" 2>/dev/null || true
             [ -n "$KEY_2G" ] && uci set wireless."$AP2G_SEC".key="$KEY_2G" 2>/dev/null || true
+            if [ "$ENC_2G" != "$_prev_e2" ] || { [ -n "$KEY_2G" ] && [ "$KEY_2G" != "$_prev_k2" ]; }; then
+                uci set wireless."$AP2G_SEC".user_configured="1" 2>/dev/null || true
+                uci set wireless."$AP2G_SEC".ssid_source="user" 2>/dev/null || true
+            fi
         elif [ -n "$KEY_2G" ]; then
             uci set wireless."$AP2G_SEC".key="$KEY_2G" 2>/dev/null || true
+            if [ "$KEY_2G" != "$_prev_k2" ]; then
+                uci set wireless."$AP2G_SEC".user_configured="1" 2>/dev/null || true
+                uci set wireless."$AP2G_SEC".ssid_source="user" 2>/dev/null || true
+            fi
         fi
 
         [ -n "$CH_2G" ] && { [ "$WWAN_ACTIVE" -eq 1 ] && [ "$WWAN_DEV" = "$R2G_DEV" ] || uci set wireless."$R2G_DEV".channel="$CH_2G" 2>/dev/null || true; }
         [ -n "$HT_2G" ] && { [ "$WWAN_ACTIVE" -eq 1 ] && [ "$WWAN_DEV" = "$R2G_DEV" ] || uci set wireless."$R2G_DEV".htmode="$HT_2G" 2>/dev/null || true; }
         [ -n "$HIDDEN_2G" ] && uci set wireless."$AP2G_SEC".hidden="$HIDDEN_2G" 2>/dev/null || true
+        uci set wireless."$AP2G_SEC".disassoc_low_ack="0" 2>/dev/null || true
+        uci set wireless."$AP2G_SEC".multicast_to_unicast="0" 2>/dev/null || true
 
         # 5 GHz Configuration
         if [ "$EN_5G" = "0" ]; then
@@ -587,22 +739,83 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
             uci set wireless."$R5G_DEV".disabled="0" 2>/dev/null || true
             uci set wireless."$AP5G_SEC".disabled="0" 2>/dev/null || true
         fi
-        [ -n "$SSID_5G" ] && uci set wireless."$AP5G_SEC".ssid="$SSID_5G" 2>/dev/null || true
+        _prev_s5=$(uci -q get wireless."$AP5G_SEC".ssid || echo "")
+        _prev_e5=$(uci -q get wireless."$AP5G_SEC".encryption || echo "")
+        _prev_k5=$(uci -q get wireless."$AP5G_SEC".key || echo "")
+        if [ -n "$SSID_5G" ]; then
+            uci set wireless."$AP5G_SEC".ssid="$SSID_5G" 2>/dev/null || true
+            if [ "$SSID_5G" != "$_prev_s5" ]; then
+                uci set wireless."$AP5G_SEC".user_configured="1" 2>/dev/null || true
+                uci set wireless."$AP5G_SEC".ssid_source="user" 2>/dev/null || true
+            fi
+        fi
         if [ "$ENC_5G" = "none" ]; then
             uci set wireless."$AP5G_SEC".encryption="none" 2>/dev/null || true
             uci delete wireless."$AP5G_SEC".key 2>/dev/null || true
+            if [ "$_prev_e5" != "none" ] && [ -n "$_prev_e5" ]; then
+                uci set wireless."$AP5G_SEC".user_configured="1" 2>/dev/null || true
+                uci set wireless."$AP5G_SEC".ssid_source="user" 2>/dev/null || true
+            fi
         elif [ -n "$ENC_5G" ]; then
             uci set wireless."$AP5G_SEC".encryption="$ENC_5G" 2>/dev/null || true
             [ -n "$KEY_5G" ] && uci set wireless."$AP5G_SEC".key="$KEY_5G" 2>/dev/null || true
+            if [ "$ENC_5G" != "$_prev_e5" ] || { [ -n "$KEY_5G" ] && [ "$KEY_5G" != "$_prev_k5" ]; }; then
+                uci set wireless."$AP5G_SEC".user_configured="1" 2>/dev/null || true
+                uci set wireless."$AP5G_SEC".ssid_source="user" 2>/dev/null || true
+            fi
         elif [ -n "$KEY_5G" ]; then
             uci set wireless."$AP5G_SEC".key="$KEY_5G" 2>/dev/null || true
+            if [ "$KEY_5G" != "$_prev_k5" ]; then
+                uci set wireless."$AP5G_SEC".user_configured="1" 2>/dev/null || true
+                uci set wireless."$AP5G_SEC".ssid_source="user" 2>/dev/null || true
+            fi
         fi
         [ -n "$HIDDEN_5G" ] && uci set wireless."$AP5G_SEC".hidden="$HIDDEN_5G" 2>/dev/null || true
+        uci set wireless."$AP5G_SEC".multicast_to_unicast="0" 2>/dev/null || true
+        if [ -n "$UAPSD_5G" ]; then
+            [ "$UAPSD_5G" = "1" ] && uci set wireless."$AP5G_SEC".uapsd="1" 2>/dev/null || uci set wireless."$AP5G_SEC".uapsd="0" 2>/dev/null || true
+        fi
+        if [ -n "$DISASSOC_5G" ]; then
+            [ "$DISASSOC_5G" = "1" ] && uci set wireless."$AP5G_SEC".disassoc_low_ack="1" 2>/dev/null || uci set wireless."$AP5G_SEC".disassoc_low_ack="0" 2>/dev/null || true
+        else
+            [ -z "$(uci -q get wireless."$AP5G_SEC".disassoc_low_ack)" ] && uci set wireless."$AP5G_SEC".disassoc_low_ack="0" 2>/dev/null || true
+        fi
+        if [ -n "$ISOLATE_5G" ]; then
+            [ "$ISOLATE_5G" = "1" ] && uci set wireless."$AP5G_SEC".isolate="1" 2>/dev/null || uci set wireless."$AP5G_SEC".isolate="0" 2>/dev/null || true
+        fi
+        if [ -n "$ROAM_K_5G" ]; then
+            if [ "$ROAM_K_5G" = "1" ]; then
+                uci set wireless."$AP5G_SEC".ieee80211k="1" 2>/dev/null || true
+                uci set wireless."$AP5G_SEC".rrm_neighbor_report="1" 2>/dev/null || true
+                uci set wireless."$AP5G_SEC".rrm_beacon_report="1" 2>/dev/null || true
+                uci set wireless."$AP5G_SEC".bss_transition="1" 2>/dev/null || true
+            else
+                uci set wireless."$AP5G_SEC".ieee80211k="0" 2>/dev/null || true
+                uci set wireless."$AP5G_SEC".rrm_neighbor_report="0" 2>/dev/null || true
+                uci set wireless."$AP5G_SEC".rrm_beacon_report="0" 2>/dev/null || true
+                uci set wireless."$AP5G_SEC".bss_transition="0" 2>/dev/null || true
+            fi
+        fi
+        _EFF_ENC5=$(uci -q get wireless."$AP5G_SEC".encryption || echo "none")
+        if [ -n "$ROAM_R_5G" ]; then
+            if [ "$ROAM_R_5G" = "1" ] && [ "$_EFF_ENC5" != "none" ]; then
+                uci set wireless."$AP5G_SEC".ieee80211r="1" 2>/dev/null || true
+                uci set wireless."$AP5G_SEC".ft_psk_generate_local="1" 2>/dev/null || true
+            else
+                uci set wireless."$AP5G_SEC".ieee80211r="0" 2>/dev/null || true
+            fi
+        elif [ "$_EFF_ENC5" = "none" ]; then
+            uci set wireless."$AP5G_SEC".ieee80211r="0" 2>/dev/null || true
+        fi
 
         validate_country_code() {
-            local raw cc
+            local raw cc _nl _cr
             raw="$1"
-            [ -n "$raw" ] || return 1
+            _nl=$(printf '\nX'); _nl="${_nl%X}"
+            _cr=$(printf '\r')
+            case "$raw" in
+                ''|*"$_nl"*|*"$_cr"*) return 1 ;;
+            esac
             cc=$(printf '%s' "$raw" | tr '[:lower:]' '[:upper:]')
             printf '%s' "$cc" | grep -Eq '^([A-Z]{2}|00)$' || return 1
             printf '%s' "$cc"
@@ -615,7 +828,7 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
             }
             uci set wireless."$R2G_DEV".country="$CC2_NORM" 2>/dev/null || true
         fi
-        OLD_CC1=$(uci -q get wireless."$R5G_DEV".country || echo "US")
+        OLD_CC1=$(uci -q get wireless."$R5G_DEV".country || echo "IN")
         if [ -n "$COUNTRY_5G" ]; then
             CC5_NORM=$(validate_country_code "$COUNTRY_5G") || {
                 json_error 'Invalid 5 GHz country code (must be ISO 3166-1 alpha-2 or 00)'
@@ -625,12 +838,12 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
         fi
 
         CUR_CC0=$(uci -q get wireless."$R2G_DEV".country)
-        [ -z "$CUR_CC0" ] && uci set wireless."$R2G_DEV".country="US" 2>/dev/null || true
+        [ -z "$CUR_CC0" ] && uci set wireless."$R2G_DEV".country="IN" 2>/dev/null || true
         uci set wireless."$R2G_DEV".noscan="1" 2>/dev/null || true
         uci set wireless."$R2G_DEV".legacy_rates="0" 2>/dev/null || true
 
         CUR_CC1=$(uci -q get wireless."$R5G_DEV".country)
-        [ -z "$CUR_CC1" ] && { uci set wireless."$R5G_DEV".country="US" 2>/dev/null || true; CUR_CC1="US"; }
+        [ -z "$CUR_CC1" ] && { uci set wireless."$R5G_DEV".country="IN" 2>/dev/null || true; CUR_CC1="IN"; }
         uci set wireless."$R5G_DEV".noscan="1" 2>/dev/null || true
         uci set wireless."$R5G_DEV".legacy_rates="0" 2>/dev/null || true
 
@@ -662,6 +875,12 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
         TARGET_HE160="${HE160_EN_5G:-$OLD_HE160}"
         [ "$TARGET_HE160" = "1" ] || TARGET_HE160="0"
         [ -n "$HE160_CONF_5G" ] && uci set wireless."$R5G_DEV".he160_confirmed="$HE160_CONF_5G" 2>/dev/null || true
+        if [ "$REG_OVERRIDE_ACK" = "1" ]; then
+            uci set wireless."$R5G_DEV".reg_override_ack="1" 2>/dev/null || true
+        elif [ "$REG_OVERRIDE_ACK" = "0" ]; then
+            uci set wireless."$R5G_DEV".reg_override_ack="0" 2>/dev/null || true
+        fi
+        CUR_REG_ACK=$(uci -q get wireless."$R5G_DEV".reg_override_ack 2>/dev/null || echo "0")
 
         # Apply user channel only if not locked on active 5GHz Repeater/WISP
         if [ "$WWAN_ACTIVE" -eq 1 ] && [ "$WWAN_DEV" = "$R5G_DEV" ]; then
@@ -675,10 +894,53 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
         probe_5g_caps "$CUR_CC1" "$CUR_CH1"
         REC_CH160="${CAPS_REC_CH160:-36}"
         BG_SUPP=$(printf '%s' "$CAPS_JSON" | jq -r '.bg_radar_supported // false' 2>/dev/null || echo "false")
+        SU_BF_SUPP=$(printf '%s' "$CAPS_JSON" | jq -r '.hw_features.su_beamformer // false' 2>/dev/null || echo "false")
+        MU_BF_SUPP=$(printf '%s' "$CAPS_JSON" | jq -r '.hw_features.mu_beamformer // false' 2>/dev/null || echo "false")
+        TWT_SUPP=$(printf '%s' "$CAPS_JSON" | jq -r '.hw_features.twt_responder // false' 2>/dev/null || echo "false")
+        BSSC_SUPP=$(printf '%s' "$CAPS_JSON" | jq -r '.hw_features.bss_color // false' 2>/dev/null || echo "false")
+        if [ -n "$ACS_EX_DFS_5G" ]; then
+            [ "$ACS_EX_DFS_5G" = "1" ] && uci set wireless."$R5G_DEV".acs_exclude_dfs="1" 2>/dev/null || uci set wireless."$R5G_DEV".acs_exclude_dfs="0" 2>/dev/null || true
+        fi
         if [ "$BG_SUPP" = "true" ]; then
-            uci set wireless."$R5G_DEV".background_radar="1" 2>/dev/null || true
-        elif [ "$(uci -q get wireless."$R5G_DEV".background_radar)" = "1" ]; then
+            if [ -n "$BG_RADAR_5G" ]; then
+                if [ "$BG_RADAR_5G" = "1" ]; then
+                    uci set wireless."$R5G_DEV".background_radar="1" 2>/dev/null || true
+                    uci set wireless."$R5G_DEV".enable_background_radar="1" 2>/dev/null || true
+                else
+                    uci set wireless."$R5G_DEV".background_radar="0" 2>/dev/null || true
+                    uci set wireless."$R5G_DEV".enable_background_radar="0" 2>/dev/null || true
+                fi
+            elif [ -z "$(uci -q get wireless."$R5G_DEV".background_radar)" ]; then
+                uci set wireless."$R5G_DEV".background_radar="1" 2>/dev/null || true
+                uci set wireless."$R5G_DEV".enable_background_radar="1" 2>/dev/null || true
+            fi
+        elif [ "$(uci -q get wireless."$R5G_DEV".background_radar)" = "1" ] || [ "$(uci -q get wireless."$R5G_DEV".enable_background_radar)" = "1" ]; then
             uci delete wireless."$R5G_DEV".background_radar 2>/dev/null || true
+            uci delete wireless."$R5G_DEV".enable_background_radar 2>/dev/null || true
+        fi
+        if [ -n "$SU_BF_5G" ] && [ "$SU_BF_SUPP" = "true" ]; then
+            [ "$SU_BF_5G" = "1" ] && uci set wireless."$R5G_DEV".he_su_beamformer="1" 2>/dev/null || uci set wireless."$R5G_DEV".he_su_beamformer="0" 2>/dev/null || true
+        fi
+        if [ -n "$MU_BF_5G" ] && [ "$MU_BF_SUPP" = "true" ]; then
+            [ "$MU_BF_5G" = "1" ] && uci set wireless."$R5G_DEV".he_mu_beamformer="1" 2>/dev/null || uci set wireless."$R5G_DEV".he_mu_beamformer="0" 2>/dev/null || true
+        fi
+        if [ -n "$TWT_5G" ] && [ "$TWT_SUPP" = "true" ]; then
+            [ "$TWT_5G" = "1" ] && uci set wireless."$R5G_DEV".he_twt_responder="1" 2>/dev/null || uci set wireless."$R5G_DEV".he_twt_responder="0" 2>/dev/null || true
+        fi
+        if [ -n "$BSS_COLOR_5G" ] && [ "$BSSC_SUPP" = "true" ]; then
+            if [ "$BSS_COLOR_5G" = "1" ]; then
+                uci set wireless."$R5G_DEV".he_bss_color_enabled="1" 2>/dev/null || true
+                _cur_bc=$(uci -q get wireless."$R5G_DEV".he_bss_color || echo "")
+                if [ -z "$_cur_bc" ] || [ "$_cur_bc" = "0" ]; then
+                    _bc_mac=$(tr -d ':\r\n ' < /sys/class/net/br-lan/address 2>/dev/null | tail -c 4 | tr 'a-f' 'A-F')
+                    case "$_bc_mac" in
+                        ''|*[!0-9A-F]*) uci set wireless."$R5G_DEV".he_bss_color="42" 2>/dev/null || true ;;
+                        *) uci set wireless."$R5G_DEV".he_bss_color="$(( (0x${_bc_mac} % 62) + 1 ))" 2>/dev/null || true ;;
+                    esac
+                fi
+            else
+                uci set wireless."$R5G_DEV".he_bss_color_enabled="0" 2>/dev/null || true
+            fi
         fi
 
         if [ "$WWAN_ACTIVE" -eq 1 ] && [ "$WWAN_DEV" = "$R5G_DEV" ]; then
@@ -703,7 +965,7 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
                     save_5g_fallback_state "$REJ_REASON" "$ADJUST_MSG" "HE160" "$CUR_HT1" "$CUR_CC1" "$CUR_CH1"
                 elif [ "$CUR_CC1" = "$OLD_CC1" ] && [ "$STA_W" -gt 0 ] && [ "$STA_W" -lt 160 ]; then
                     uci set wireless."$R5G_DEV".he160_enabled="1" 2>/dev/null || true
-                    local _pfx5="HE"
+                    _pfx5="HE"
                     case "$TARGET_BASE" in VHT*) _pfx5="VHT" ;; esac
                     CAP_HT="$TARGET_BASE"
                     [ "$STA_W" -eq 40 ] && CAP_HT="${_pfx5}40"
@@ -727,7 +989,7 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
                 fi
             else
                 uci set wireless."$R5G_DEV".he160_enabled="0" 2>/dev/null || true
-                local _pfx5b="HE"
+                _pfx5b="HE"
                 case "$TARGET_BASE" in VHT*) _pfx5b="VHT" ;; esac
                 CUR_HT1="$TARGET_BASE"
                 if [ "$STA_W" -eq 40 ] && [ "$(htmode_to_width_mhz "$CUR_HT1")" -gt 40 ]; then
@@ -745,9 +1007,9 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
             clear_5g_fallback_state
 
             if [ "$TARGET_HE160" = "1" ]; then
-                local _pfx5c="HE"
+                _pfx5c="HE"
                 case "$TARGET_BASE" in VHT*) _pfx5c="VHT" ;; esac
-                if [ "$CAPS_SUPP_160" != "1" ]; then
+                if [ "$CAPS_SUPP_160" != "1" ] && [ "$CUR_REG_ACK" != "1" ]; then
                     REJ_FLAG="true"
                     REJ_REASON="${CAPS_REASON_CODE:-REG_NO_160_SUPPORT}"
                     if [ -n "$CAPS_REASON_MSG" ]; then
@@ -758,7 +1020,10 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
                     CUR_HT1="$TARGET_BASE"
                     TARGET_HE160="0"
                     save_5g_fallback_state "$REJ_REASON" "$ADJUST_MSG" "HE160" "$TARGET_BASE" "$CUR_CC1" "$CUR_CH1"
-                elif [ "$CUR_CH1" != "auto" ] && [ "$CAPS_CH_160_OK" != "1" ]; then
+                elif [ "$CAPS_SUPP_160" != "1" ] && [ "$CUR_REG_ACK" = "1" ]; then
+                    CUR_HT1="${_pfx5c}160"
+                    ADJUST_MSG="User-acknowledged regulatory override active for ${CUR_CC1}; requested ${CUR_HT1} (kernel/regulatory.db enforces actual operating width)."
+                elif [ "$CUR_CH1" != "auto" ] && [ "$CAPS_CH_160_OK" != "1" ] && [ "$CUR_REG_ACK" != "1" ]; then
                     if [ "$ALLOW_CH_SWITCH" = "1" ] && [ "${REC_CH160:-0}" -gt 0 ] 2>/dev/null; then
                         CUR_CH1="$REC_CH160"
                         uci set wireless."$R5G_DEV".channel="$CUR_CH1" 2>/dev/null || true
@@ -772,6 +1037,11 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
                         TARGET_HE160="0"
                         save_5g_fallback_state "$REJ_REASON" "$ADJUST_MSG" "HE160" "$TARGET_BASE" "$CUR_CC1" "$CUR_CH1"
                     fi
+                elif [ "$ALLOW_CH_SWITCH" = "1" ] && [ "${REC_CH160:-0}" -gt 0 ] 2>/dev/null && [ "$CUR_CH1" != "$REC_CH160" ] && type caps_160_block_needs_dfs >/dev/null 2>&1 && caps_160_block_needs_dfs "$CAPS_JSON" "$CUR_CH1" && ! caps_160_block_needs_dfs "$CAPS_JSON" "$REC_CH160"; then
+                    CUR_CH1="$REC_CH160"
+                    uci set wireless."$R5G_DEV".channel="$CUR_CH1" 2>/dev/null || true
+                    CUR_HT1="${_pfx5c}160"
+                    ADJUST_MSG="Switched to non-DFS Channel ${CUR_CH1} so 160 MHz starts instantly without a 60s radar scan."
                 else
                     CUR_HT1="${_pfx5c}160"
                 fi
@@ -788,21 +1058,34 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
             uci set wireless."$R5G_DEV".he160_enabled="$TARGET_HE160" 2>/dev/null || true
             uci set wireless."$R5G_DEV".htmode="$CUR_HT1" 2>/dev/null || true
         fi
+
+        # Auto-match 5 GHz TX power ceiling to active channel/width (restore 30 dBm when leaving DFS/160 MHz)
+        _eff_txp5="30"
+        if [ "$CUR_HT1" = "HE160" ] || [ "$CUR_HT1" = "VHT160" ]; then
+            if type caps_160_block_needs_dfs >/dev/null 2>&1 && caps_160_block_needs_dfs "$CAPS_JSON" "$CUR_CH1"; then
+                _eff_txp5="24"
+            fi
+        else
+            case "$CUR_CH1" in
+                52|56|60|64|100|104|108|112|116|120|124|128|132|136|140|144) _eff_txp5="24" ;;
+                auto)
+                    [ "$(uci -q get wireless."$R5G_DEV".acs_exclude_dfs)" = "0" ] && _eff_txp5="24"
+                    ;;
+            esac
+        fi
+        uci set wireless."$R5G_DEV".txpower="$_eff_txp5" 2>/dev/null || true
     fi
 
     if [ "${WWAN_ACTIVE:-0}" -eq 1 ]; then
-        uci -q delete wireless.wwan.bssid_blacklist
-        for ap_sec in "$AP2G_SEC" "$AP5G_SEC"; do
-            own_bssid=$(uci -q get wireless."$ap_sec".macaddr || true)
-            [ -n "$own_bssid" ] && uci add_list wireless.wwan.bssid_blacklist="$own_bssid"
-        done
+        . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+        type sync_wwan_bssid_blacklist >/dev/null 2>&1 && sync_wwan_bssid_blacklist
     fi
 
     NEW_SIG=$(read_uci_wifi_sig)
     uci commit wireless 2>/dev/null || true
 
     OUT_MSG="${ADJUST_MSG:-Wi-Fi settings applied successfully}"
-    CAPS_FINAL=$(probe_5g_reg_caps "${CUR_CC1:-US}" "${CUR_CH1:-auto}")
+    CAPS_FINAL=$(probe_5g_reg_caps "${CUR_CC1:-IN}" "${CUR_CH1:-auto}")
     DIAG_FINAL=$(read_5g_runtime_diag)
     [ -n "$CAPS_FINAL" ] || CAPS_FINAL='{}'
     [ -n "$DIAG_FINAL" ] || DIAG_FINAL='{}'
@@ -868,7 +1151,7 @@ ENC_2G=$(uci get "wireless.${AP2G_READ}.encryption" 2>/dev/null || echo "none")
 CH_2G=$(uci get "wireless.${R2G_READ}.channel" 2>/dev/null || echo "1")
 HT_2G=$(uci get "wireless.${R2G_READ}.htmode" 2>/dev/null || echo "HE20")
 HIDDEN_2G=$(uci get "wireless.${AP2G_READ}.hidden" 2>/dev/null || echo "0")
-CC_2G=$(uci get "wireless.${R2G_READ}.country" 2>/dev/null || echo "US")
+CC_2G=$(uci get "wireless.${R2G_READ}.country" 2>/dev/null || echo "IN")
 
 if uci -q get "wireless.${R5G_READ}" >/dev/null 2>&1; then
     R1_DIS=$(uci -q get "wireless.${R5G_READ}.disabled" || echo "0")
@@ -889,7 +1172,24 @@ BASE_HT_5G=$(uci -q get "wireless.${R5G_READ}.base_htmode" || true)
 HE160_EN_5G=$(uci -q get "wireless.${R5G_READ}.he160_enabled" || true)
 HE160_CONF_5G=$(uci -q get "wireless.${R5G_READ}.he160_confirmed" || echo "0")
 HIDDEN_5G=$(uci get "wireless.${AP5G_READ}.hidden" 2>/dev/null || echo "0")
-CC_5G=$(uci get "wireless.${R5G_READ}.country" 2>/dev/null || echo "US")
+CC_5G=$(uci get "wireless.${R5G_READ}.country" 2>/dev/null || echo "IN")
+ACS_EX_DFS_5G=$(uci -q get "wireless.${R5G_READ}.acs_exclude_dfs" || echo "1")
+BG_RADAR_5G=$(uci -q get "wireless.${R5G_READ}.background_radar" || uci -q get "wireless.${R5G_READ}.enable_background_radar" || echo "0")
+SU_BF_5G=$(uci -q get "wireless.${R5G_READ}.he_su_beamformer" || echo "1")
+MU_BF_5G=$(uci -q get "wireless.${R5G_READ}.he_mu_beamformer" || echo "1")
+TWT_5G=$(uci -q get "wireless.${R5G_READ}.he_twt_responder" || echo "1")
+BSS_COLOR_5G=$(uci -q get "wireless.${R5G_READ}.he_bss_color_enabled" || echo "1")
+ROAM_K_5G=$(uci -q get "wireless.${AP5G_READ}.ieee80211k" || echo "1")
+ROAM_R_5G=$(uci -q get "wireless.${AP5G_READ}.ieee80211r" || echo "0")
+UAPSD_5G=$(uci -q get "wireless.${AP5G_READ}.uapsd" || echo "1")
+DISASSOC_5G=$(uci -q get "wireless.${AP5G_READ}.disassoc_low_ack" || echo "0")
+ISOLATE_5G=$(uci -q get "wireless.${AP5G_READ}.isolate" || echo "0")
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+. /usr/lib/maxnet/wifi_defaults.sh 2>/dev/null || true
+DEFAULT_MAC4=$(type get_maxnet_mac4 >/dev/null 2>&1 && get_maxnet_mac4 2>/dev/null | tr 'a-f' 'A-F' || echo "")
+CUR_MODE_WIFI=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+DEF_SSID_2G=$(type get_maxnet_mode_ssid >/dev/null 2>&1 && get_maxnet_mode_ssid "2g" "$CUR_MODE_WIFI" "$DEFAULT_MAC4" || echo "MAXNET")
+DEF_SSID_5G=$(type get_maxnet_mode_ssid >/dev/null 2>&1 && get_maxnet_mode_ssid "5g" "$CUR_MODE_WIFI" "$DEFAULT_MAC4" || echo "MAXNET_5G")
 
 # Preserve existing pre-upgrade HE160 configurations seamlessly without losing user intent
 if [ -z "$HE160_EN_5G" ]; then
@@ -1000,6 +1300,17 @@ WWAN_LOCKED=0
 
 [ "$HIDDEN_2G" = "1" ] || HIDDEN_2G=0
 [ "$HIDDEN_5G" = "1" ] || HIDDEN_5G=0
+[ "$ACS_EX_DFS_5G" = "0" ] || ACS_EX_DFS_5G=1
+[ "$BG_RADAR_5G" = "1" ] || BG_RADAR_5G=0
+[ "$SU_BF_5G" = "0" ] || SU_BF_5G=1
+[ "$MU_BF_5G" = "0" ] || MU_BF_5G=1
+[ "$TWT_5G" = "0" ] || TWT_5G=1
+[ "$BSS_COLOR_5G" = "0" ] || BSS_COLOR_5G=1
+[ "$ROAM_K_5G" = "0" ] || ROAM_K_5G=1
+[ "$ROAM_R_5G" = "1" ] || ROAM_R_5G=0
+[ "$UAPSD_5G" = "0" ] || UAPSD_5G=1
+[ "$DISASSOC_5G" = "1" ] || DISASSOC_5G=0
+[ "$ISOLATE_5G" = "1" ] || ISOLATE_5G=0
 [ "$MASTER_EN" = "1" ] || MASTER_EN=0
 [ "$HW_2G" = "1" ] || HW_2G=0
 [ "$HW_5G" = "1" ] || HW_5G=0
@@ -1033,6 +1344,7 @@ jq -n \
   --arg base_ht5 "${BASE_HT_5G:-HE80}" \
   --arg he160_en "${HE160_EN_5G:-0}" \
   --arg he160_conf "${HE160_CONF_5G:-0}" \
+  --arg reg_ack5 "$(uci -q get wireless.${R5G_DEV:-radio1}.reg_override_ack 2>/dev/null || echo 0)" \
   --arg cc_5g "$CC_5G" \
   --arg act_ch5 "$ACTIVE_CH_5G" \
   --arg act_w5 "$ACTIVE_WIDTH_5G" \
@@ -1043,6 +1355,19 @@ jq -n \
   --arg caps_modes "$CAPS_HTMODES" \
   --argjson countries "$COUNTRIES_JSON" \
   --argjson hidden_5g "${HIDDEN_5G:-0}" \
+  --argjson acs_ex_dfs5 "${ACS_EX_DFS_5G:-1}" \
+  --argjson bg_radar5 "${BG_RADAR_5G:-0}" \
+  --argjson su_bf5 "${SU_BF_5G:-1}" \
+  --argjson mu_bf5 "${MU_BF_5G:-1}" \
+  --argjson twt5 "${TWT_5G:-1}" \
+  --argjson bss_color5 "${BSS_COLOR_5G:-1}" \
+  --argjson roam_k5 "${ROAM_K_5G:-1}" \
+  --argjson roam_r5 "${ROAM_R_5G:-0}" \
+  --argjson uapsd5 "${UAPSD_5G:-1}" \
+  --argjson disassoc5 "${DISASSOC_5G:-0}" \
+  --argjson isolate5 "${ISOLATE_5G:-0}" \
+  --arg def_ssid2 "$DEF_SSID_2G" \
+  --arg def_ssid5 "$DEF_SSID_5G" \
   --arg soc2g "$SOC_2G_NAME" \
   --arg soc5g "$SOC_5G_NAME" \
   --arg wwan_dev "$WWAN_DEV" \
@@ -1055,6 +1380,8 @@ jq -n \
     operation_mode: $op_mode,
     master_enabled: $master_enabled,
     country: $cc_5g,
+    default_ssid_2g: $def_ssid2,
+    default_ssid_5g: $def_ssid5,
     countries: $countries,
     repeater_lock: {
       active: ($wwan_locked == 1),
@@ -1087,10 +1414,22 @@ jq -n \
       base_htmode: $base_ht5,
       he160_enabled: ($he160_en == "1"),
       he160_confirmed: ($he160_conf == "1"),
+      reg_override_ack: ($reg_ack5 == "1"),
       country: $cc_5g,
       active_channel: $act_ch5,
       active_width: $act_w5,
       hidden: $hidden_5g,
+      acs_exclude_dfs: $acs_ex_dfs5,
+      background_radar: $bg_radar5,
+      he_su_beamformer: $su_bf5,
+      he_mu_beamformer: $mu_bf5,
+      he_twt_responder: $twt5,
+      he_bss_color_enabled: $bss_color5,
+      ieee80211k: $roam_k5,
+      ieee80211r: $roam_r5,
+      uapsd: $uapsd5,
+      disassoc_low_ack: $disassoc5,
+      isolate: $isolate5,
       diagnostics: $diag_obj,
       capabilities: ($caps_obj + {
         reg_country: $reg_cc,

@@ -1,3 +1,6 @@
+// MAXNET Router OS — maxnet-bridge
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
 /* ==============================================================================
    MAXNET CONTROLLER WINDOW BRIDGE
    Exposes all verified controller functions to global window for HTML event handlers
@@ -6,6 +9,7 @@ import {
   submitLogin,
   logoutSession,
   hideLogoutConfirm,
+  showExitConfirmModal,
   switchTab,
   toggleTheme,
   setThemeMode,
@@ -14,6 +18,23 @@ import {
   toggleCyberGlow,
   toggleDenseMode,
   toggleLiteMode,
+  toggleHideScrollbars,
+  setAccentColor,
+  toggleMultiModeSwitch,
+  saveHwGpioMap,
+  resetHwGpioMap,
+  testHwGpioPin,
+  stopHwGpioTest,
+  runAdvancedLocalBench,
+  loadAdvBenchStatus,
+  onAdvBenchTargetChange,
+  setAdvBenchMode,
+  toggleAdvBenchSeries,
+  toggleAdvIperf3Server,
+  installAdvIperf3,
+  fetchKernelTuning,
+  applyKernelTuning,
+  runKernelMemoryAction,
   toggleHapticFeedback,
   toggleAutoRefresh,
   openSettingModal,
@@ -70,7 +91,16 @@ import {
   handleAdbKeyFileUpload,
   toggleSelectAllAdbDevices,
   submitImportAdbKeys,
+  loadUsbWanConfig,
+  openEditUsbDeviceModal,
+  openUsbDeviceRecovery,
+  selectUsbTetherProto,
+  toggleUsbProtoSelector,
+  setUsbProtoSelectorExpanded,
   saveUsbWanConfig,
+  saveWanPriority,
+  assignDeviceWanPin,
+  removeDeviceWanPin,
   restartNetworkAndMultilink,
   scheduleNetworkAutoSave,
   saveSecurityPolicy,
@@ -109,9 +139,13 @@ import {
   copyDufsPassword,
   copyDufsQuickLoginUrl,
   copyDufsUrlWithCreds,
+  toggleDufsEndpointMenu,
+  selectDufsEndpointRow,
+  probeStoragePublicEndpoints,
   onSmbCredsExpandOpen,
   copySmbPassword,
   toggleTailscaleService,
+  toggleVpnAutoBoot,
   startTailscaleWebLogin,
   logoutTailscale,
   restartTailscale,
@@ -157,6 +191,7 @@ import {
   confirmBetaTesterEnable,
   checkLatestFirmwareUpdate,
   onManualFirmwareSelected,
+  onManualFirmwareSigSelected,
   clearSelectedFirmwareFile,
   openManualFlashModal,
   executeManualUploadAndFlash,
@@ -200,6 +235,39 @@ import {
   showToast,
   apiFetch,
   fetchDeviceInfo,
+  refreshVpnHubStates,
+  handleVpnHubCardClick,
+  installVpnSuitePkg,
+  fetchCloudflareConfig,
+  toggleCloudflareEnabled,
+  selectCloudflareMode,
+  controlCloudflare,
+  copyCloudflareQuickUrl,
+  openCloudflareQuickUrl,
+  onCfDashUrlInput,
+  fetchV2rayConfig,
+  selectV2rayMode,
+  toggleV2rayEnabled,
+  toggleV2rayLanProxy,
+  toggleV2rayAutoFailover,
+  saveV2rayFailoverInterval,
+  triggerV2rayFailoverNow,
+  checkV2rayLiveIp,
+  testV2raySubNodesBatch,
+  renderV2raySubNodesList,
+  saveV2raySafetyOrRotate,
+  setV2raySubFilter,
+  renderV2raySubPageList,
+  testSingleV2rayNode,
+  openV2rayNodeExport,
+  fetchV2raySubscription,
+  refreshSavedV2raySub,
+  selectV2raySubNode,
+  startV2rayCameraScan,
+  stopV2rayCameraScan,
+  scanV2rayQrImage,
+  regenerateV2rayUuid,
+  copyV2rayShareUri,
   fetchTailscale,
   fetchAdbLiveTelemetry,
   fetchWifiConfig,
@@ -302,7 +370,247 @@ import {
   toggleNotificationTrigger,
   loadNotificationTriggers,
   openNotificationSettingsModal,
-  closeNotificationSettingsModal
+  closeNotificationSettingsModal,
+  renderTopologyOperationsLegend,
+  openNotificationDetail,
+  copyNotifProof,
+  exportNotifIncident,
+  toggleSnoozeEvent,
+  setNotifFilter,
+  clearNotifSearch,
+  expandNotifTopSearch,
+  toggleNotifMoreMenu,
+  closeNotifMoreMenu,
+  collapseNotifTopSearch,
+  openTopologySettingsFromCanvas,
+  toggleTopoMoreMenu,
+  closeTopoMoreMenu,
+  onTopoDevSearch,
+  setTopoDevFilter,
+  expandTopoTopSearch,
+  collapseTopoTopSearch,
+  applyTopoStylePreset,
+  resetTopologyPrefsDefaults,
+  renderNotificationsFeed,
+  undoDeleteNotification,
+  promptClearAllNotifications,
+  closeNotifClearConfirm,
+  confirmClearAllNotifications,
+  closeNotifDetailModal,
+  markAllNotificationsRead,
+  toggleMainPageDisplayPicker,
+  selectMainPageMode,
+  applyMainPageMode,
+  renderObservatoryClients,
+  setObsView,
+  setObsRange,
+  setObsMetric,
+  setObsDevFilter,
+  renderObsLiveTable,
+  renderObsDevicesView,
+  openObsDeviceModal,
+  closeObsDeviceModal,
+  focusGlobeCountry,
+  openObsDeviceDetail,
+  goBackFromObsDeviceDetail,
+  openObsFlowDetail,
+  goBackFromObsFlowDetail,
+  loadDhcpDeviceActivity,
+  submitDeviceBlockForm,
+  toggleDeviceBlockRule,
+  deleteDeviceBlockRule,
+  prefillDeviceBlockDomain,
+  fetchAdblockSettings,
+  toggleAdblockMaster,
+  toggleAdblockPreset,
+  updateAdblockLists,
+  addAdblockDomain,
+  removeAdblockDomain,
+  unblockDomainFromHistory,
+  startSettingsTrafficPoll,
+  stopSettingsTrafficPoll,
+  startSettingsObsPoll,
+  stopSettingsObsPoll,
+  setSettingsObsRange,
+  focusSettingsGlobeCountry,
+  setGlobeViewMode,
+  toggleGlobeLivePause,
+  toggleGlobeAutoRotate,
+  zoomGlobeIn,
+  zoomGlobeOut,
+  resetGlobeMapView,
+  setGlobeTimeRange,
+  setGlobeCountrySort,
+  toggleGlobeCountrySearch,
+  togglePinGlobeCountry,
+  renderSettingsGlobeView,
+  filterTrafficByCountry,
+  switchTrafficSubTab,
+  openSettingsSiteDetail,
+  fetchSettingsSitesOnce,
+  setDnsStatusFilter,
+  quickBlockDomainFromDns,
+  setTrafficInsightsRange,
+  setTrafficRankTarget,
+  setTrafficRankMetric,
+  exportTrafficData,
+  toggleTrafficDomainGroup,
+  renderSettingsTrafficList,
+  expandTrafficTopSearch,
+  collapseTrafficTopSearch,
+  expandDhcpTopSearch,
+  collapseDhcpTopSearch,
+  expandSvcTopSearch,
+  collapseSvcTopSearch,
+  expandPkgTopSearch,
+  collapsePkgTopSearch,
+  fetchDaypartSettings,
+  switchDaypartTab,
+  openDaypartEditor,
+  closeDaypartEditor,
+  requestCloseDaypartEditor,
+  discardDaypartEditorChanges,
+  isDaypartDraftDirty,
+  syncDaypartDraftInputs,
+  renderDaypartEditor,
+  setDaypartDraftMode,
+  applyDaypartSchedulePreset,
+  applyDaypartSitePreset,
+  setDaypartDraftMsg,
+  setDaypartDraftGreeting,
+  toggleDpAuthPassVis,
+  setDaypartPageMode,
+  insertDaypartPlaceholder,
+  resetDaypartCustomHTML,
+  previewDaypartBlockPage,
+  toggleDaypartSettingsMenu,
+  closeDaypartSettingsMenu,
+  selectDaypartAttemptDevice,
+  closeDaypartAttemptDevice,
+  syncDpHtmlHighlight,
+  setDaypartStep,
+  nextDaypartStep,
+  openDaypartRandMacModal,
+  setDaypartSpeedPreset,
+  setDaypartDataPreset,
+  onDaypartDataInput,
+  switchDmDetailTab,
+  renderDmDeviceAttempts,
+  startDhcpClientsLivePoll,
+  stopDhcpClientsLivePoll,
+  renderDmDefaultProfileBanner,
+  openDmNewDeviceDefaultModal,
+  toggleDefaultNewDeviceProfile,
+  clearDefaultNewDeviceProfiles,
+  confirmDeleteCurrentDaypartTemplate,
+  confirmDeleteDaypartProfileById,
+  dpProfileTypeMeta,
+  dpProfileShortSummary,
+  setPkgStoreCat,
+  setPkgInstCat,
+  setSvcCatFilter,
+  toggleSysInfoMoreMenu,
+  closeSysInfoMoreMenu,
+  startHealthHistoryPoll,
+  stopHealthHistoryPoll,
+  refreshDeviceAndHealth,
+  switchDeviceHwTab,
+  showRouterTransitionModal,
+  updateRouterTransitionModal,
+  closeRouterTransitionModal,
+  waitForRouterAndRedirect,
+  notifyRouterConnectionLost,
+  notifyRouterConnectionRestored,
+  dismissRouterTransitionModal,
+  retryRouterTransition,
+  connectCustomRouterHost,
+  setHealthHistoryRange,
+  toggleHealthSeries,
+  fetchHealthHistory,
+  runProtectionScan,
+  dropRouterRamCaches,
+  exportHealthHistoryJson,
+  clearHealthHistory,
+  fetchHardwareInfoPanel,
+  startHardwarePoll,
+  stopHardwarePoll,
+  setHwHistoryRange,
+  toggleHwRailSeries,
+  ackHardwareOutage,
+  clearHardwarePowerLog,
+  getMaxnetLoaderHtml,
+  getMaxnetLoadErrorHtml,
+  setGroupLoadingState,
+  toggleDhcpMoreMenu,
+  closeDhcpMoreMenu,
+  toggleDmDetailMoreMenu,
+  closeDmDetailMoreMenu,
+  openDhcpSubView,
+  closeDhcpSubView,
+  setDmNetSchedMode,
+  toggleDmNetSchedDay,
+  applyDmInternetTempBlock,
+  saveDmInternetSchedule,
+  clearDmInternetSchedule,
+  stepDeviceQuotaLimit,
+  loadDeviceQuotaCard,
+  saveDeviceQuotaFromDetail,
+  resetDeviceQuotaFromDetail,
+  toggleDeviceInternetFromDetail,
+  loadDeviceDaypartSection,
+  toggleDeviceDaypartTemplate,
+  openDmAddTemplateModal,
+  queryThisDeviceInDiagnostics,
+  scanDevicePortsInDiagnostics,
+  addTemplateToDevice,
+  toggleDeviceTemplateEnabled,
+  removeTemplateFromDevice,
+  openDaypartFromDevice,
+  toggleDmSiteSchedEditor,
+  toggleDmSiteEditDay,
+  saveDmSiteRuleSchedule,
+  toggleDmSiteAddSched,
+  toggleDmSiteAddDay,
+  toggleDhcpShowOffline,
+  toggleDhcpGroupStatus,
+  toggleDhcpAutoRefresh,
+  openDeviceTrafficInSettings,
+  loadDeviceOpenPorts,
+  loadDeviceBlockControls,
+  addDeviceSiteBlockFromDetail,
+  toggleDeviceSiteBlockRule,
+  removeDeviceSiteBlockFromDetail,
+  saveDeviceBlockMessageFromDetail,
+  toggleDaypartDraftDay,
+  addDaypartDraftDomain,
+  removeDaypartDraftDomain,
+  toggleDaypartDraftDevice,
+  addDaypartManualDevice,
+  saveDaypartTemplate,
+  toggleDaypartMaster,
+  toggleDaypartHTTPSPage,
+  openDaypartCAModal,
+  toggleDaypartTemplate,
+  deleteDaypartTemplate,
+  clearDaypartLogs,
+  confirmRestoreDefaultTemplates,
+  restoreDefaultDaypartTemplates,
+  clearActiveDetectionBlocks,
+  addDaypartDetectDomain,
+  removeDaypartDetectDomain,
+  applyDaypartDetectPreset,
+  setDaypartDetectDuration,
+  refreshDmDeviceAttempts,
+  openDeviceCountryOnMap,
+  switchWifiSubTab,
+  openTrafficSortFilterModal,
+  closeTrafficSortFilterModal,
+  setTrafficSortOption,
+  setTrafficProtoFilter,
+  applyTrafficSortFilter,
+  resetTrafficSortFilter,
+  openSettingsFlowDetail,
+  closeSettingsFlowDetail
 } from './maxnet-engine.js';
 
 // Helper aliases and inline handler adapters
@@ -316,10 +624,6 @@ function filterAdbContacts(val) {
 
 function showNotificationToast(msg, isError) {
   if (typeof showToast === 'function') showToast(msg, isError ? 'error' : 'info');
-}
-
-function saveSmbGuestSetting(checked) {
-  if (typeof saveSettingModal === 'function') saveSettingModal();
 }
 
 async function powerCycleUsbHub() {
@@ -363,6 +667,7 @@ if (typeof window !== 'undefined') {
   window.submitLogin = submitLogin;
   window.logoutSession = logoutSession;
   window.hideLogoutConfirm = hideLogoutConfirm;
+  window.showExitConfirmModal = showExitConfirmModal;
   window.switchTab = switchTab;
   window.toggleTheme = toggleTheme;
   window.setThemeMode = setThemeMode;
@@ -371,6 +676,23 @@ if (typeof window !== 'undefined') {
   window.toggleCyberGlow = toggleCyberGlow;
   window.toggleDenseMode = toggleDenseMode;
   window.toggleLiteMode = toggleLiteMode;
+  window.toggleHideScrollbars = toggleHideScrollbars;
+  window.setAccentColor = setAccentColor;
+  window.toggleMultiModeSwitch = toggleMultiModeSwitch;
+  window.saveHwGpioMap = saveHwGpioMap;
+  window.resetHwGpioMap = resetHwGpioMap;
+  window.testHwGpioPin = testHwGpioPin;
+  window.stopHwGpioTest = stopHwGpioTest;
+  window.runAdvancedLocalBench = runAdvancedLocalBench;
+  window.loadAdvBenchStatus = loadAdvBenchStatus;
+  window.onAdvBenchTargetChange = onAdvBenchTargetChange;
+  window.setAdvBenchMode = setAdvBenchMode;
+  window.toggleAdvBenchSeries = toggleAdvBenchSeries;
+  window.toggleAdvIperf3Server = toggleAdvIperf3Server;
+  window.installAdvIperf3 = installAdvIperf3;
+  window.fetchKernelTuning = fetchKernelTuning;
+  window.applyKernelTuning = applyKernelTuning;
+  window.runKernelMemoryAction = runKernelMemoryAction;
   window.toggleHapticFeedback = toggleHapticFeedback;
   window.toggleAutoRefresh = toggleAutoRefresh;
   window.openSettingModal = openSettingModal;
@@ -423,7 +745,16 @@ if (typeof window !== 'undefined') {
   window.handleAdbKeyFileUpload = handleAdbKeyFileUpload;
   window.toggleSelectAllAdbDevices = toggleSelectAllAdbDevices;
   window.submitImportAdbKeys = submitImportAdbKeys;
+  window.loadUsbWanConfig = loadUsbWanConfig;
+  window.openEditUsbDeviceModal = openEditUsbDeviceModal;
+  window.openUsbDeviceRecovery = openUsbDeviceRecovery;
+  window.selectUsbTetherProto = selectUsbTetherProto;
+  window.toggleUsbProtoSelector = toggleUsbProtoSelector;
+  window.setUsbProtoSelectorExpanded = setUsbProtoSelectorExpanded;
   window.saveUsbWanConfig = saveUsbWanConfig;
+  window.saveWanPriority = saveWanPriority;
+  window.assignDeviceWanPin = assignDeviceWanPin;
+  window.removeDeviceWanPin = removeDeviceWanPin;
   window.restartNetworkAndMultilink = restartNetworkAndMultilink;
   window.scheduleNetworkAutoSave = scheduleNetworkAutoSave;
   window.saveSecurityPolicy = saveSecurityPolicy;
@@ -462,9 +793,13 @@ if (typeof window !== 'undefined') {
   window.copyDufsPassword = copyDufsPassword;
   window.copyDufsQuickLoginUrl = copyDufsQuickLoginUrl;
   window.copyDufsUrlWithCreds = copyDufsUrlWithCreds;
+  window.toggleDufsEndpointMenu = toggleDufsEndpointMenu;
+  window.selectDufsEndpointRow = selectDufsEndpointRow;
+  window.probeStoragePublicEndpoints = probeStoragePublicEndpoints;
   window.onSmbCredsExpandOpen = onSmbCredsExpandOpen;
   window.copySmbPassword = copySmbPassword;
   window.toggleTailscaleService = toggleTailscaleService;
+  window.toggleVpnAutoBoot = toggleVpnAutoBoot;
   window.startTailscaleWebLogin = startTailscaleWebLogin;
   window.logoutTailscale = logoutTailscale;
   window.restartTailscale = restartTailscale;
@@ -546,12 +881,44 @@ if (typeof window !== 'undefined') {
   window.showToast = showToast;
   window.apiFetch = apiFetch;
   window.fetchDeviceInfo = fetchDeviceInfo;
+  window.refreshVpnHubStates = refreshVpnHubStates;
+  window.handleVpnHubCardClick = handleVpnHubCardClick;
+  window.installVpnSuitePkg = installVpnSuitePkg;
+  window.fetchCloudflareConfig = fetchCloudflareConfig;
+  window.toggleCloudflareEnabled = toggleCloudflareEnabled;
+  window.selectCloudflareMode = selectCloudflareMode;
+  window.controlCloudflare = controlCloudflare;
+  window.copyCloudflareQuickUrl = copyCloudflareQuickUrl;
+  window.openCloudflareQuickUrl = openCloudflareQuickUrl;
+  window.onCfDashUrlInput = onCfDashUrlInput;
+  window.fetchV2rayConfig = fetchV2rayConfig;
+  window.selectV2rayMode = selectV2rayMode;
+  window.toggleV2rayEnabled = toggleV2rayEnabled;
+  window.toggleV2rayLanProxy = toggleV2rayLanProxy;
+  window.toggleV2rayAutoFailover = toggleV2rayAutoFailover;
+  window.saveV2rayFailoverInterval = saveV2rayFailoverInterval;
+  window.triggerV2rayFailoverNow = triggerV2rayFailoverNow;
+  window.checkV2rayLiveIp = checkV2rayLiveIp;
+  window.testV2raySubNodesBatch = testV2raySubNodesBatch;
+  window.renderV2raySubNodesList = renderV2raySubNodesList;
+  window.saveV2raySafetyOrRotate = saveV2raySafetyOrRotate;
+  window.setV2raySubFilter = setV2raySubFilter;
+  window.renderV2raySubPageList = renderV2raySubPageList;
+  window.testSingleV2rayNode = testSingleV2rayNode;
+  window.openV2rayNodeExport = openV2rayNodeExport;
+  window.fetchV2raySubscription = fetchV2raySubscription;
+  window.refreshSavedV2raySub = refreshSavedV2raySub;
+  window.selectV2raySubNode = selectV2raySubNode;
+  window.startV2rayCameraScan = startV2rayCameraScan;
+  window.stopV2rayCameraScan = stopV2rayCameraScan;
+  window.scanV2rayQrImage = scanV2rayQrImage;
+  window.regenerateV2rayUuid = regenerateV2rayUuid;
+  window.copyV2rayShareUri = copyV2rayShareUri;
   window.fetchTailscale = fetchTailscale;
   window.fetchAdbLiveTelemetry = fetchAdbLiveTelemetry;
   window.filterAdbSms = filterAdbSms;
   window.filterAdbContacts = filterAdbContacts;
   window.showNotificationToast = showNotificationToast;
-  window.saveSmbGuestSetting = saveSmbGuestSetting;
   window.powerCycleUsbHub = powerCycleUsbHub;
   window.toggleAdbUsbTethering = toggleAdbUsbTethering;
   window.loadUsbVbusStatus = loadUsbVbusStatus;
@@ -657,6 +1024,246 @@ if (typeof window !== 'undefined') {
   window.loadNotificationTriggers = loadNotificationTriggers;
   window.openNotificationSettingsModal = openNotificationSettingsModal;
   window.closeNotificationSettingsModal = closeNotificationSettingsModal;
+  window.renderTopologyOperationsLegend = renderTopologyOperationsLegend;
+  window.openNotificationDetail = openNotificationDetail;
+  window.copyNotifProof = copyNotifProof;
+  window.exportNotifIncident = exportNotifIncident;
+  window.toggleSnoozeEvent = toggleSnoozeEvent;
+  window.setNotifFilter = setNotifFilter;
+  window.clearNotifSearch = clearNotifSearch;
+  window.expandNotifTopSearch = expandNotifTopSearch;
+  window.toggleNotifMoreMenu = toggleNotifMoreMenu;
+  window.closeNotifMoreMenu = closeNotifMoreMenu;
+  window.collapseNotifTopSearch = collapseNotifTopSearch;
+  window.openTopologySettingsFromCanvas = openTopologySettingsFromCanvas;
+  window.toggleTopoMoreMenu = toggleTopoMoreMenu;
+  window.closeTopoMoreMenu = closeTopoMoreMenu;
+  window.onTopoDevSearch = onTopoDevSearch;
+  window.setTopoDevFilter = setTopoDevFilter;
+  window.expandTopoTopSearch = expandTopoTopSearch;
+  window.collapseTopoTopSearch = collapseTopoTopSearch;
+  window.applyTopoStylePreset = applyTopoStylePreset;
+  window.resetTopologyPrefsDefaults = resetTopologyPrefsDefaults;
+  window.renderNotificationsFeed = renderNotificationsFeed;
+  window.undoDeleteNotification = undoDeleteNotification;
+  window.promptClearAllNotifications = promptClearAllNotifications;
+  window.closeNotifClearConfirm = closeNotifClearConfirm;
+  window.confirmClearAllNotifications = confirmClearAllNotifications;
+  window.closeNotifDetailModal = closeNotifDetailModal;
+  window.markAllNotificationsRead = markAllNotificationsRead;
+  window.toggleMainPageDisplayPicker = toggleMainPageDisplayPicker;
+  window.selectMainPageMode = selectMainPageMode;
+  window.applyMainPageMode = applyMainPageMode;
+  window.renderObservatoryClients = renderObservatoryClients;
+  window.setObsView = setObsView;
+  window.setObsRange = setObsRange;
+  window.setObsMetric = setObsMetric;
+  window.setObsDevFilter = setObsDevFilter;
+  window.renderObsLiveTable = renderObsLiveTable;
+  window.renderObsDevicesView = renderObsDevicesView;
+  window.openObsDeviceModal = openObsDeviceModal;
+  window.closeObsDeviceModal = closeObsDeviceModal;
+  window.focusGlobeCountry = focusGlobeCountry;
+  window.openObsDeviceDetail = openObsDeviceDetail;
+  window.goBackFromObsDeviceDetail = goBackFromObsDeviceDetail;
+  window.openObsFlowDetail = openObsFlowDetail;
+  window.goBackFromObsFlowDetail = goBackFromObsFlowDetail;
+  window.loadDhcpDeviceActivity = loadDhcpDeviceActivity;
+  window.submitDeviceBlockForm = submitDeviceBlockForm;
+  window.toggleDeviceBlockRule = toggleDeviceBlockRule;
+  window.deleteDeviceBlockRule = deleteDeviceBlockRule;
+  window.prefillDeviceBlockDomain = prefillDeviceBlockDomain;
+  window.fetchAdblockSettings = fetchAdblockSettings;
+  window.toggleAdblockMaster = toggleAdblockMaster;
+  window.toggleAdblockPreset = toggleAdblockPreset;
+  window.updateAdblockLists = updateAdblockLists;
+  window.addAdblockDomain = addAdblockDomain;
+  window.removeAdblockDomain = removeAdblockDomain;
+  window.unblockDomainFromHistory = unblockDomainFromHistory;
+  window.startSettingsTrafficPoll = startSettingsTrafficPoll;
+  window.stopSettingsTrafficPoll = stopSettingsTrafficPoll;
+  window.startSettingsObsPoll = startSettingsObsPoll;
+  window.stopSettingsObsPoll = stopSettingsObsPoll;
+  window.setSettingsObsRange = setSettingsObsRange;
+  window.focusSettingsGlobeCountry = focusSettingsGlobeCountry;
+  window.setGlobeViewMode = setGlobeViewMode;
+  window.toggleGlobeLivePause = toggleGlobeLivePause;
+  window.toggleGlobeAutoRotate = toggleGlobeAutoRotate;
+  window.zoomGlobeIn = zoomGlobeIn;
+  window.zoomGlobeOut = zoomGlobeOut;
+  window.resetGlobeMapView = resetGlobeMapView;
+  window.setGlobeTimeRange = setGlobeTimeRange;
+  window.setGlobeCountrySort = setGlobeCountrySort;
+  window.toggleGlobeCountrySearch = toggleGlobeCountrySearch;
+  window.togglePinGlobeCountry = togglePinGlobeCountry;
+  window.renderSettingsGlobeView = renderSettingsGlobeView;
+  window.filterTrafficByCountry = filterTrafficByCountry;
+  window.switchTrafficSubTab = switchTrafficSubTab;
+  window.openSettingsSiteDetail = openSettingsSiteDetail;
+  window.fetchSettingsSitesOnce = fetchSettingsSitesOnce;
+  window.setDnsStatusFilter = setDnsStatusFilter;
+  window.quickBlockDomainFromDns = quickBlockDomainFromDns;
+  window.setTrafficInsightsRange = setTrafficInsightsRange;
+  window.setTrafficRankTarget = setTrafficRankTarget;
+  window.setTrafficRankMetric = setTrafficRankMetric;
+  window.exportTrafficData = exportTrafficData;
+  window.toggleTrafficDomainGroup = toggleTrafficDomainGroup;
+  window.renderSettingsTrafficList = renderSettingsTrafficList;
+  window.expandTrafficTopSearch = expandTrafficTopSearch;
+  window.collapseTrafficTopSearch = collapseTrafficTopSearch;
+  window.expandDhcpTopSearch = expandDhcpTopSearch;
+  window.collapseDhcpTopSearch = collapseDhcpTopSearch;
+  window.expandSvcTopSearch = expandSvcTopSearch;
+  window.collapseSvcTopSearch = collapseSvcTopSearch;
+  window.expandPkgTopSearch = expandPkgTopSearch;
+  window.collapsePkgTopSearch = collapsePkgTopSearch;
+  window.fetchDaypartSettings = fetchDaypartSettings;
+  window.switchDaypartTab = switchDaypartTab;
+  window.openDaypartEditor = openDaypartEditor;
+  window.closeDaypartEditor = closeDaypartEditor;
+  window.requestCloseDaypartEditor = requestCloseDaypartEditor;
+  window.discardDaypartEditorChanges = discardDaypartEditorChanges;
+  window.isDaypartDraftDirty = isDaypartDraftDirty;
+  window.syncDaypartDraftInputs = syncDaypartDraftInputs;
+  window.renderDaypartEditor = renderDaypartEditor;
+  window.setDaypartDraftMode = setDaypartDraftMode;
+  window.applyDaypartSchedulePreset = applyDaypartSchedulePreset;
+  window.applyDaypartSitePreset = applyDaypartSitePreset;
+  window.setDaypartDraftMsg = setDaypartDraftMsg;
+  window.setDaypartDraftGreeting = setDaypartDraftGreeting;
+  window.toggleDpAuthPassVis = toggleDpAuthPassVis;
+  window.setDaypartPageMode = setDaypartPageMode;
+  window.insertDaypartPlaceholder = insertDaypartPlaceholder;
+  window.resetDaypartCustomHTML = resetDaypartCustomHTML;
+  window.previewDaypartBlockPage = previewDaypartBlockPage;
+  window.toggleDaypartSettingsMenu = toggleDaypartSettingsMenu;
+  window.closeDaypartSettingsMenu = closeDaypartSettingsMenu;
+  window.selectDaypartAttemptDevice = selectDaypartAttemptDevice;
+  window.closeDaypartAttemptDevice = closeDaypartAttemptDevice;
+  window.syncDpHtmlHighlight = syncDpHtmlHighlight;
+  window.setDaypartStep = setDaypartStep;
+  window.nextDaypartStep = nextDaypartStep;
+  window.openDaypartRandMacModal = openDaypartRandMacModal;
+  window.setDaypartSpeedPreset = setDaypartSpeedPreset;
+  window.setDaypartDataPreset = setDaypartDataPreset;
+  window.onDaypartDataInput = onDaypartDataInput;
+  window.switchDmDetailTab = switchDmDetailTab;
+  window.renderDmDeviceAttempts = renderDmDeviceAttempts;
+  window.startDhcpClientsLivePoll = startDhcpClientsLivePoll;
+  window.stopDhcpClientsLivePoll = stopDhcpClientsLivePoll;
+  window.renderDmDefaultProfileBanner = renderDmDefaultProfileBanner;
+  window.openDmNewDeviceDefaultModal = openDmNewDeviceDefaultModal;
+  window.toggleDefaultNewDeviceProfile = toggleDefaultNewDeviceProfile;
+  window.clearDefaultNewDeviceProfiles = clearDefaultNewDeviceProfiles;
+  window.confirmDeleteCurrentDaypartTemplate = confirmDeleteCurrentDaypartTemplate;
+  window.confirmDeleteDaypartProfileById = confirmDeleteDaypartProfileById;
+  window.dpProfileTypeMeta = dpProfileTypeMeta;
+  window.dpProfileShortSummary = dpProfileShortSummary;
+  window.setPkgStoreCat = setPkgStoreCat;
+  window.setPkgInstCat = setPkgInstCat;
+  window.setSvcCatFilter = setSvcCatFilter;
+  window.toggleSysInfoMoreMenu = toggleSysInfoMoreMenu;
+  window.closeSysInfoMoreMenu = closeSysInfoMoreMenu;
+  window.startHealthHistoryPoll = startHealthHistoryPoll;
+  window.stopHealthHistoryPoll = stopHealthHistoryPoll;
+  window.refreshDeviceAndHealth = refreshDeviceAndHealth;
+  window.switchDeviceHwTab = switchDeviceHwTab;
+  window.showRouterTransitionModal = showRouterTransitionModal;
+  window.updateRouterTransitionModal = updateRouterTransitionModal;
+  window.closeRouterTransitionModal = closeRouterTransitionModal;
+  window.waitForRouterAndRedirect = waitForRouterAndRedirect;
+  window.notifyRouterConnectionLost = notifyRouterConnectionLost;
+  window.notifyRouterConnectionRestored = notifyRouterConnectionRestored;
+  window.dismissRouterTransitionModal = dismissRouterTransitionModal;
+  window.retryRouterTransition = retryRouterTransition;
+  window.connectCustomRouterHost = connectCustomRouterHost;
+  window.setHealthHistoryRange = setHealthHistoryRange;
+  window.toggleHealthSeries = toggleHealthSeries;
+  window.fetchHealthHistory = fetchHealthHistory;
+  window.runProtectionScan = runProtectionScan;
+  window.dropRouterRamCaches = dropRouterRamCaches;
+  window.exportHealthHistoryJson = exportHealthHistoryJson;
+  window.clearHealthHistory = clearHealthHistory;
+  window.fetchHardwareInfoPanel = fetchHardwareInfoPanel;
+  window.startHardwarePoll = startHardwarePoll;
+  window.stopHardwarePoll = stopHardwarePoll;
+  window.setHwHistoryRange = setHwHistoryRange;
+  window.toggleHwRailSeries = toggleHwRailSeries;
+  window.ackHardwareOutage = ackHardwareOutage;
+  window.clearHardwarePowerLog = clearHardwarePowerLog;
+  window.getMaxnetLoaderHtml = getMaxnetLoaderHtml;
+  window.getMaxnetLoadErrorHtml = getMaxnetLoadErrorHtml;
+  window.setGroupLoadingState = setGroupLoadingState;
+  window.toggleDhcpMoreMenu = toggleDhcpMoreMenu;
+  window.closeDhcpMoreMenu = closeDhcpMoreMenu;
+  window.toggleDmDetailMoreMenu = toggleDmDetailMoreMenu;
+  window.closeDmDetailMoreMenu = closeDmDetailMoreMenu;
+  window.openDhcpSubView = openDhcpSubView;
+  window.closeDhcpSubView = closeDhcpSubView;
+  window.setDmNetSchedMode = setDmNetSchedMode;
+  window.toggleDmNetSchedDay = toggleDmNetSchedDay;
+  window.applyDmInternetTempBlock = applyDmInternetTempBlock;
+  window.saveDmInternetSchedule = saveDmInternetSchedule;
+  window.clearDmInternetSchedule = clearDmInternetSchedule;
+  window.stepDeviceQuotaLimit = stepDeviceQuotaLimit;
+  window.loadDeviceQuotaCard = loadDeviceQuotaCard;
+  window.saveDeviceQuotaFromDetail = saveDeviceQuotaFromDetail;
+  window.resetDeviceQuotaFromDetail = resetDeviceQuotaFromDetail;
+  window.toggleDeviceInternetFromDetail = toggleDeviceInternetFromDetail;
+  window.loadDeviceDaypartSection = loadDeviceDaypartSection;
+  window.toggleDeviceDaypartTemplate = toggleDeviceDaypartTemplate;
+  window.openDmAddTemplateModal = openDmAddTemplateModal;
+  window.queryThisDeviceInDiagnostics = queryThisDeviceInDiagnostics;
+  window.scanDevicePortsInDiagnostics = scanDevicePortsInDiagnostics;
+  window.addTemplateToDevice = addTemplateToDevice;
+  window.toggleDeviceTemplateEnabled = toggleDeviceTemplateEnabled;
+  window.removeTemplateFromDevice = removeTemplateFromDevice;
+  window.openDaypartFromDevice = openDaypartFromDevice;
+  window.toggleDmSiteSchedEditor = toggleDmSiteSchedEditor;
+  window.toggleDmSiteEditDay = toggleDmSiteEditDay;
+  window.saveDmSiteRuleSchedule = saveDmSiteRuleSchedule;
+  window.toggleDmSiteAddSched = toggleDmSiteAddSched;
+  window.toggleDmSiteAddDay = toggleDmSiteAddDay;
+  window.toggleDhcpShowOffline = toggleDhcpShowOffline;
+  window.toggleDhcpGroupStatus = toggleDhcpGroupStatus;
+  window.toggleDhcpAutoRefresh = toggleDhcpAutoRefresh;
+  window.openDeviceTrafficInSettings = openDeviceTrafficInSettings;
+  window.loadDeviceOpenPorts = loadDeviceOpenPorts;
+  window.loadDeviceBlockControls = loadDeviceBlockControls;
+  window.addDeviceSiteBlockFromDetail = addDeviceSiteBlockFromDetail;
+  window.toggleDeviceSiteBlockRule = toggleDeviceSiteBlockRule;
+  window.removeDeviceSiteBlockFromDetail = removeDeviceSiteBlockFromDetail;
+  window.saveDeviceBlockMessageFromDetail = saveDeviceBlockMessageFromDetail;
+  window.toggleDaypartDraftDay = toggleDaypartDraftDay;
+  window.addDaypartDraftDomain = addDaypartDraftDomain;
+  window.removeDaypartDraftDomain = removeDaypartDraftDomain;
+  window.toggleDaypartDraftDevice = toggleDaypartDraftDevice;
+  window.addDaypartManualDevice = addDaypartManualDevice;
+  window.saveDaypartTemplate = saveDaypartTemplate;
+  window.toggleDaypartMaster = toggleDaypartMaster;
+  window.toggleDaypartHTTPSPage = toggleDaypartHTTPSPage;
+  window.openDaypartCAModal = openDaypartCAModal;
+  window.toggleDaypartTemplate = toggleDaypartTemplate;
+  window.deleteDaypartTemplate = deleteDaypartTemplate;
+  window.clearDaypartLogs = clearDaypartLogs;
+  window.confirmRestoreDefaultTemplates = confirmRestoreDefaultTemplates;
+  window.restoreDefaultDaypartTemplates = restoreDefaultDaypartTemplates;
+  window.clearActiveDetectionBlocks = clearActiveDetectionBlocks;
+  window.addDaypartDetectDomain = addDaypartDetectDomain;
+  window.removeDaypartDetectDomain = removeDaypartDetectDomain;
+  window.applyDaypartDetectPreset = applyDaypartDetectPreset;
+  window.setDaypartDetectDuration = setDaypartDetectDuration;
+  window.refreshDmDeviceAttempts = refreshDmDeviceAttempts;
+  window.openDeviceCountryOnMap = openDeviceCountryOnMap;
+  window.switchWifiSubTab = switchWifiSubTab;
+  window.openTrafficSortFilterModal = openTrafficSortFilterModal;
+  window.closeTrafficSortFilterModal = closeTrafficSortFilterModal;
+  window.setTrafficSortOption = setTrafficSortOption;
+  window.setTrafficProtoFilter = setTrafficProtoFilter;
+  window.applyTrafficSortFilter = applyTrafficSortFilter;
+  window.resetTrafficSortFilter = resetTrafficSortFilter;
+  window.openSettingsFlowDetail = openSettingsFlowDetail;
+  window.closeSettingsFlowDetail = closeSettingsFlowDetail;
 
   // Mass object assign
   Object.assign(window, {
@@ -760,6 +1367,7 @@ if (typeof window !== 'undefined') {
     submitLogin,
     logoutSession,
     hideLogoutConfirm,
+  showExitConfirmModal,
     switchTab,
     toggleTheme,
     setThemeMode,
@@ -768,6 +1376,23 @@ if (typeof window !== 'undefined') {
     toggleCyberGlow,
     toggleDenseMode,
     toggleLiteMode,
+    toggleHideScrollbars,
+    setAccentColor,
+    toggleMultiModeSwitch,
+    saveHwGpioMap,
+    resetHwGpioMap,
+    testHwGpioPin,
+    stopHwGpioTest,
+    runAdvancedLocalBench,
+    loadAdvBenchStatus,
+    onAdvBenchTargetChange,
+    setAdvBenchMode,
+    toggleAdvBenchSeries,
+    toggleAdvIperf3Server,
+    installAdvIperf3,
+    fetchKernelTuning,
+    applyKernelTuning,
+    runKernelMemoryAction,
     toggleHapticFeedback,
     toggleAutoRefresh,
     openSettingModal,
@@ -819,7 +1444,16 @@ if (typeof window !== 'undefined') {
     exportAdbKeys,
     handleAdbKeyFileUpload,
     submitImportAdbKeys,
+    loadUsbWanConfig,
+    openEditUsbDeviceModal,
+    openUsbDeviceRecovery,
+    selectUsbTetherProto,
+    toggleUsbProtoSelector,
+    setUsbProtoSelectorExpanded,
     saveUsbWanConfig,
+    saveWanPriority,
+    assignDeviceWanPin,
+    removeDeviceWanPin,
     restartNetworkAndMultilink,
     scheduleNetworkAutoSave,
     saveSecurityPolicy,
@@ -858,9 +1492,13 @@ if (typeof window !== 'undefined') {
     copyDufsPassword,
     copyDufsQuickLoginUrl,
     copyDufsUrlWithCreds,
+    toggleDufsEndpointMenu,
+    selectDufsEndpointRow,
+    probeStoragePublicEndpoints,
     onSmbCredsExpandOpen,
     copySmbPassword,
     toggleTailscaleService,
+  toggleVpnAutoBoot,
     startTailscaleWebLogin,
     logoutTailscale,
     restartTailscale,
@@ -897,6 +1535,7 @@ if (typeof window !== 'undefined') {
     toggleAutoUpdate,
     checkLatestFirmwareUpdate,
     onManualFirmwareSelected,
+    onManualFirmwareSigSelected,
     clearSelectedFirmwareFile,
     openManualFlashModal,
     executeManualUploadAndFlash,
@@ -940,12 +1579,44 @@ if (typeof window !== 'undefined') {
     showToast,
     apiFetch,
     fetchDeviceInfo,
+    refreshVpnHubStates,
+    handleVpnHubCardClick,
+    installVpnSuitePkg,
+    fetchCloudflareConfig,
+    toggleCloudflareEnabled,
+    selectCloudflareMode,
+    controlCloudflare,
+    copyCloudflareQuickUrl,
+    openCloudflareQuickUrl,
+    onCfDashUrlInput,
+    fetchV2rayConfig,
+    selectV2rayMode,
+  toggleV2rayEnabled,
+    toggleV2rayLanProxy,
+    toggleV2rayAutoFailover,
+    saveV2rayFailoverInterval,
+    triggerV2rayFailoverNow,
+    checkV2rayLiveIp,
+    testV2raySubNodesBatch,
+    renderV2raySubNodesList,
+    saveV2raySafetyOrRotate,
+    setV2raySubFilter,
+    renderV2raySubPageList,
+    testSingleV2rayNode,
+    openV2rayNodeExport,
+    fetchV2raySubscription,
+    refreshSavedV2raySub,
+    selectV2raySubNode,
+    startV2rayCameraScan,
+    stopV2rayCameraScan,
+    scanV2rayQrImage,
+    regenerateV2rayUuid,
+    copyV2rayShareUri,
     fetchTailscale,
     fetchAdbLiveTelemetry,
     filterAdbSms,
     filterAdbContacts,
     showNotificationToast,
-    saveSmbGuestSetting,
     powerCycleUsbHub,
     toggleAdbUsbTethering,
     loadUsbVbusStatus,
@@ -957,6 +1628,7 @@ export {
   submitLogin,
   logoutSession,
   hideLogoutConfirm,
+  showExitConfirmModal,
   switchTab,
   toggleTheme,
   setThemeMode,
@@ -965,6 +1637,23 @@ export {
   toggleCyberGlow,
   toggleDenseMode,
   toggleLiteMode,
+  toggleHideScrollbars,
+  setAccentColor,
+  toggleMultiModeSwitch,
+  saveHwGpioMap,
+  resetHwGpioMap,
+  testHwGpioPin,
+  stopHwGpioTest,
+  runAdvancedLocalBench,
+  loadAdvBenchStatus,
+  onAdvBenchTargetChange,
+  setAdvBenchMode,
+  toggleAdvBenchSeries,
+  toggleAdvIperf3Server,
+  installAdvIperf3,
+  fetchKernelTuning,
+  applyKernelTuning,
+  runKernelMemoryAction,
   toggleHapticFeedback,
   toggleAutoRefresh,
   openSettingModal,
@@ -1021,7 +1710,16 @@ export {
   handleAdbKeyFileUpload,
   toggleSelectAllAdbDevices,
   submitImportAdbKeys,
+  loadUsbWanConfig,
+  openEditUsbDeviceModal,
+  openUsbDeviceRecovery,
+  selectUsbTetherProto,
+  toggleUsbProtoSelector,
+  setUsbProtoSelectorExpanded,
   saveUsbWanConfig,
+  saveWanPriority,
+  assignDeviceWanPin,
+  removeDeviceWanPin,
   restartNetworkAndMultilink,
   scheduleNetworkAutoSave,
   saveSecurityPolicy,
@@ -1060,9 +1758,13 @@ export {
   copyDufsPassword,
   copyDufsQuickLoginUrl,
   copyDufsUrlWithCreds,
+  toggleDufsEndpointMenu,
+  selectDufsEndpointRow,
+  probeStoragePublicEndpoints,
   onSmbCredsExpandOpen,
   copySmbPassword,
   toggleTailscaleService,
+  toggleVpnAutoBoot,
   startTailscaleWebLogin,
   logoutTailscale,
   restartTailscale,
@@ -1108,6 +1810,7 @@ export {
   confirmBetaTesterEnable,
   checkLatestFirmwareUpdate,
   onManualFirmwareSelected,
+  onManualFirmwareSigSelected,
   clearSelectedFirmwareFile,
   openManualFlashModal,
   executeManualUploadAndFlash,
@@ -1151,12 +1854,44 @@ export {
   showToast,
   apiFetch,
   fetchDeviceInfo,
+  refreshVpnHubStates,
+  handleVpnHubCardClick,
+  installVpnSuitePkg,
+  fetchCloudflareConfig,
+  toggleCloudflareEnabled,
+  selectCloudflareMode,
+  controlCloudflare,
+  copyCloudflareQuickUrl,
+  openCloudflareQuickUrl,
+  onCfDashUrlInput,
+  fetchV2rayConfig,
+  selectV2rayMode,
+  toggleV2rayEnabled,
+  toggleV2rayLanProxy,
+  toggleV2rayAutoFailover,
+  saveV2rayFailoverInterval,
+  triggerV2rayFailoverNow,
+  checkV2rayLiveIp,
+  testV2raySubNodesBatch,
+  renderV2raySubNodesList,
+  saveV2raySafetyOrRotate,
+  setV2raySubFilter,
+  renderV2raySubPageList,
+  testSingleV2rayNode,
+  openV2rayNodeExport,
+  fetchV2raySubscription,
+  refreshSavedV2raySub,
+  selectV2raySubNode,
+  startV2rayCameraScan,
+  stopV2rayCameraScan,
+  scanV2rayQrImage,
+  regenerateV2rayUuid,
+  copyV2rayShareUri,
   fetchTailscale,
   fetchAdbLiveTelemetry,
   filterAdbSms,
   filterAdbContacts,
   showNotificationToast,
-  saveSmbGuestSetting,
   powerCycleUsbHub,
   fetchWifiConfig,
   fetchWifiClients,
@@ -1258,5 +1993,245 @@ export {
   toggleNotificationTrigger,
   loadNotificationTriggers,
   openNotificationSettingsModal,
-  closeNotificationSettingsModal
+  closeNotificationSettingsModal,
+  renderTopologyOperationsLegend,
+  openNotificationDetail,
+  copyNotifProof,
+  exportNotifIncident,
+  toggleSnoozeEvent,
+  setNotifFilter,
+  clearNotifSearch,
+  expandNotifTopSearch,
+  toggleNotifMoreMenu,
+  closeNotifMoreMenu,
+  collapseNotifTopSearch,
+  openTopologySettingsFromCanvas,
+  toggleTopoMoreMenu,
+  closeTopoMoreMenu,
+  onTopoDevSearch,
+  setTopoDevFilter,
+  expandTopoTopSearch,
+  collapseTopoTopSearch,
+  applyTopoStylePreset,
+  resetTopologyPrefsDefaults,
+  renderNotificationsFeed,
+  undoDeleteNotification,
+  promptClearAllNotifications,
+  closeNotifClearConfirm,
+  confirmClearAllNotifications,
+  closeNotifDetailModal,
+  markAllNotificationsRead,
+  toggleMainPageDisplayPicker,
+  selectMainPageMode,
+  applyMainPageMode,
+  renderObservatoryClients,
+  setObsView,
+  setObsRange,
+  setObsMetric,
+  setObsDevFilter,
+  renderObsLiveTable,
+  renderObsDevicesView,
+  openObsDeviceModal,
+  closeObsDeviceModal,
+  focusGlobeCountry,
+  openObsDeviceDetail,
+  goBackFromObsDeviceDetail,
+  openObsFlowDetail,
+  goBackFromObsFlowDetail,
+  loadDhcpDeviceActivity,
+  submitDeviceBlockForm,
+  toggleDeviceBlockRule,
+  deleteDeviceBlockRule,
+  prefillDeviceBlockDomain,
+  fetchAdblockSettings,
+  toggleAdblockMaster,
+  toggleAdblockPreset,
+  updateAdblockLists,
+  addAdblockDomain,
+  removeAdblockDomain,
+  unblockDomainFromHistory,
+  startSettingsTrafficPoll,
+  stopSettingsTrafficPoll,
+  startSettingsObsPoll,
+  stopSettingsObsPoll,
+  setSettingsObsRange,
+  focusSettingsGlobeCountry,
+  setGlobeViewMode,
+  toggleGlobeLivePause,
+  toggleGlobeAutoRotate,
+  zoomGlobeIn,
+  zoomGlobeOut,
+  resetGlobeMapView,
+  setGlobeTimeRange,
+  setGlobeCountrySort,
+  toggleGlobeCountrySearch,
+  togglePinGlobeCountry,
+  renderSettingsGlobeView,
+  filterTrafficByCountry,
+  switchTrafficSubTab,
+  openSettingsSiteDetail,
+  fetchSettingsSitesOnce,
+  setDnsStatusFilter,
+  quickBlockDomainFromDns,
+  setTrafficInsightsRange,
+  setTrafficRankTarget,
+  setTrafficRankMetric,
+  exportTrafficData,
+  toggleTrafficDomainGroup,
+  renderSettingsTrafficList,
+  expandTrafficTopSearch,
+  collapseTrafficTopSearch,
+  expandDhcpTopSearch,
+  collapseDhcpTopSearch,
+  expandSvcTopSearch,
+  collapseSvcTopSearch,
+  expandPkgTopSearch,
+  collapsePkgTopSearch,
+  fetchDaypartSettings,
+  switchDaypartTab,
+  openDaypartEditor,
+  closeDaypartEditor,
+  requestCloseDaypartEditor,
+  discardDaypartEditorChanges,
+  isDaypartDraftDirty,
+  syncDaypartDraftInputs,
+  renderDaypartEditor,
+  setDaypartDraftMode,
+  applyDaypartSchedulePreset,
+  applyDaypartSitePreset,
+  setDaypartDraftMsg,
+  setDaypartDraftGreeting,
+  toggleDpAuthPassVis,
+  setDaypartPageMode,
+  insertDaypartPlaceholder,
+  resetDaypartCustomHTML,
+  previewDaypartBlockPage,
+  toggleDaypartSettingsMenu,
+  closeDaypartSettingsMenu,
+  selectDaypartAttemptDevice,
+  closeDaypartAttemptDevice,
+  syncDpHtmlHighlight,
+  setDaypartStep,
+  nextDaypartStep,
+  openDaypartRandMacModal,
+  setDaypartSpeedPreset,
+  setDaypartDataPreset,
+  onDaypartDataInput,
+  switchDmDetailTab,
+  renderDmDeviceAttempts,
+  startDhcpClientsLivePoll,
+  stopDhcpClientsLivePoll,
+  renderDmDefaultProfileBanner,
+  openDmNewDeviceDefaultModal,
+  toggleDefaultNewDeviceProfile,
+  clearDefaultNewDeviceProfiles,
+  confirmDeleteCurrentDaypartTemplate,
+  confirmDeleteDaypartProfileById,
+  dpProfileTypeMeta,
+  dpProfileShortSummary,
+  setPkgStoreCat,
+  setPkgInstCat,
+  setSvcCatFilter,
+  toggleSysInfoMoreMenu,
+  closeSysInfoMoreMenu,
+  startHealthHistoryPoll,
+  stopHealthHistoryPoll,
+  refreshDeviceAndHealth,
+  switchDeviceHwTab,
+  showRouterTransitionModal,
+  updateRouterTransitionModal,
+  closeRouterTransitionModal,
+  waitForRouterAndRedirect,
+  notifyRouterConnectionLost,
+  notifyRouterConnectionRestored,
+  dismissRouterTransitionModal,
+  retryRouterTransition,
+  connectCustomRouterHost,
+  setHealthHistoryRange,
+  toggleHealthSeries,
+  fetchHealthHistory,
+  runProtectionScan,
+  dropRouterRamCaches,
+  exportHealthHistoryJson,
+  clearHealthHistory,
+  fetchHardwareInfoPanel,
+  startHardwarePoll,
+  stopHardwarePoll,
+  setHwHistoryRange,
+  toggleHwRailSeries,
+  ackHardwareOutage,
+  clearHardwarePowerLog,
+  getMaxnetLoaderHtml,
+  getMaxnetLoadErrorHtml,
+  setGroupLoadingState,
+  toggleDhcpMoreMenu,
+  closeDhcpMoreMenu,
+  toggleDmDetailMoreMenu,
+  closeDmDetailMoreMenu,
+  openDhcpSubView,
+  closeDhcpSubView,
+  setDmNetSchedMode,
+  toggleDmNetSchedDay,
+  applyDmInternetTempBlock,
+  saveDmInternetSchedule,
+  clearDmInternetSchedule,
+  stepDeviceQuotaLimit,
+  loadDeviceQuotaCard,
+  saveDeviceQuotaFromDetail,
+  resetDeviceQuotaFromDetail,
+  toggleDeviceInternetFromDetail,
+  loadDeviceDaypartSection,
+  toggleDeviceDaypartTemplate,
+  openDmAddTemplateModal,
+  queryThisDeviceInDiagnostics,
+  scanDevicePortsInDiagnostics,
+  addTemplateToDevice,
+  toggleDeviceTemplateEnabled,
+  removeTemplateFromDevice,
+  openDaypartFromDevice,
+  toggleDmSiteSchedEditor,
+  toggleDmSiteEditDay,
+  saveDmSiteRuleSchedule,
+  toggleDmSiteAddSched,
+  toggleDmSiteAddDay,
+  toggleDhcpShowOffline,
+  toggleDhcpGroupStatus,
+  toggleDhcpAutoRefresh,
+  openDeviceTrafficInSettings,
+  loadDeviceOpenPorts,
+  loadDeviceBlockControls,
+  addDeviceSiteBlockFromDetail,
+  toggleDeviceSiteBlockRule,
+  removeDeviceSiteBlockFromDetail,
+  saveDeviceBlockMessageFromDetail,
+  toggleDaypartDraftDay,
+  addDaypartDraftDomain,
+  removeDaypartDraftDomain,
+  toggleDaypartDraftDevice,
+  addDaypartManualDevice,
+  saveDaypartTemplate,
+  toggleDaypartMaster,
+  toggleDaypartHTTPSPage,
+  openDaypartCAModal,
+  toggleDaypartTemplate,
+  deleteDaypartTemplate,
+  clearDaypartLogs,
+  confirmRestoreDefaultTemplates,
+  restoreDefaultDaypartTemplates,
+  clearActiveDetectionBlocks,
+  addDaypartDetectDomain,
+  removeDaypartDetectDomain,
+  applyDaypartDetectPreset,
+  setDaypartDetectDuration,
+  refreshDmDeviceAttempts,
+  openDeviceCountryOnMap,
+  switchWifiSubTab,
+  openTrafficSortFilterModal,
+  closeTrafficSortFilterModal,
+  setTrafficSortOption,
+  setTrafficProtoFilter,
+  applyTrafficSortFilter,
+  resetTrafficSortFilter,
+  openSettingsFlowDetail,
+  closeSettingsFlowDetail
 };

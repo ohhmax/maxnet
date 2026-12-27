@@ -1,0 +1,143 @@
+<!-- MAXNET Router OS — Panel: acc-webui | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 7. WEBUI SETTINGS -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-webui">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-webui')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box">
+                <svg class="svg-icon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              </div>
+              <span class="acc-main-title">Interface</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge">PREFERENCES</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <div class="webui-sections-wrap" style="display:flex; flex-direction:column;">
+                <div class="setting-section-header">Interface Preferences</div>
+                <div class="mn-surface-group">
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Interface Theme</span>
+                    <span class="setting-label-sub">Visual appearance mode for Gateway dashboard</span>
+                  </div>
+                  <div class="theme-tri-toggle" id="webuiThemeTriToggle">
+                    <button type="button" class="tri-btn" id="triBtnAuto" onclick="setThemeMode('auto')" title="Follow System Appearance">Auto</button>
+                    <button type="button" class="tri-btn" id="triBtnDay" onclick="setThemeMode('day')" title="Light Appearance">Day</button>
+                    <button type="button" class="tri-btn" id="triBtnNight" onclick="setThemeMode('night')" title="Dark Appearance">Night</button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item mn-accent-row">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Accent Color</span>
+                    <span class="setting-label-sub">Applied live across switches, active tabs, highlights &amp; buttons</span>
+                  </div>
+                  <div class="mn-accent-swatches" id="webuiAccentSwatches" role="radiogroup" aria-label="Accent color">
+                    <button type="button" class="mn-accent-swatch" data-accent="orange" style="--swatch:#f97316;" onclick="setAccentColor('orange')" title="Soft Orange (Default)" aria-label="Soft Orange"><span>Orange</span></button>
+                    <button type="button" class="mn-accent-swatch" data-accent="emerald" style="--swatch:#10b981;" onclick="setAccentColor('emerald')" title="Soft Green" aria-label="Soft Green"><span>Green</span></button>
+                    <button type="button" class="mn-accent-swatch" data-accent="sky" style="--swatch:#38bdf8;" onclick="setAccentColor('sky')" title="Sky Blue" aria-label="Sky Blue"><span>Sky</span></button>
+                    <button type="button" class="mn-accent-swatch" data-accent="violet" style="--swatch:#a855f7;" onclick="setAccentColor('violet')" title="Soft Violet" aria-label="Soft Violet"><span>Violet</span></button>
+                    <button type="button" class="mn-accent-swatch" data-accent="rose" style="--swatch:#f43f5e;" onclick="setAccentColor('rose')" title="Soft Rose" aria-label="Soft Rose"><span>Rose</span></button>
+                    <button type="button" class="mn-accent-swatch" data-accent="slate" style="--swatch:#64748b;" onclick="setAccentColor('slate')" title="Cool Slate" aria-label="Cool Slate"><span>Slate</span></button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Lite Performance Mode</span>
+                    <span class="setting-label-sub">Pause background polling and disable animations/glow to cut router &amp; browser CPU load</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="toggleLiteMode" onchange="toggleLiteMode(this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Live Auto-Refresh</span>
+                    <span class="setting-label-sub">Real-time status and throughput telemetry updates</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="autoRefresh" checked onchange="toggleAutoRefresh(this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Conduit Flow Animations</span>
+                    <span class="setting-label-sub">Active packet particle motion along data pipes</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="toggleAnimFlow" checked onchange="toggleAnimFlow(this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Compact Dense Mode</span>
+                    <span class="setting-label-sub">Condensed margins and spacing for multi-display monitoring</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="toggleDenseMode" onchange="toggleDenseMode(this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowHapticFeedback">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Haptic UI Feedback</span>
+                    <span class="setting-label-sub">Vibrate mobile device on button clicks, switches, and modal actions</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="toggleHapticFeedback" checked onchange="toggleHapticFeedback(this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowCustomCursor">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Custom Cursor</span>
+                    <span class="setting-label-sub">Use MaxNet themed single-dot cursor on desktop browsers</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="toggleCustomCursor" checked onchange="toggleCustomCursor(this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowHideScrollbars">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Hide Scrollbars</span>
+                    <span class="setting-label-sub">Keep scrolling smooth without visible scrollbar tracks</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="toggleHideScrollbars" onchange="toggleHideScrollbars(this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+

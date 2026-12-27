@@ -3,10 +3,10 @@ config system
 	option timezone 'IST-5:30'
 	option zonename 'Asia/Kolkata'
 	option ttylogin '0'
-	option log_size '128'
+	option log_size '512'
 	option urandom_seed '0'
 	option zram_size_mb '256'
-	option zram_comp_algo 'lzo-rle'
+	option zram_comp_algo 'zstd'
 
 config timeserver 'ntp'
 	option enabled '1'

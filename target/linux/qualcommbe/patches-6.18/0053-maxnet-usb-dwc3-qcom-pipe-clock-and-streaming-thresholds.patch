@@ -49,25 +49,28 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
  {
  	struct device *dev = dwc->dev;
  	/* incrx_mode : for INCR burst type. */
-@@ -1139,8 +1139,23 @@
+@@ -1139,8 +1139,26 @@
  	 * result > 1, means undefined length burst mode supported.
  	 */
  	ntype = device_property_count_u32(dev, "snps,incr-burst-type-adjustment");
 -	if (ntype <= 0)
 +	if (ntype <= 0) {
 +		/* MAXNET AXI DMA Burst Acceleration by Mahendra Mali (Max):
-+		 * Enable Undefined Length INCR + INCR16 burst when not declared in DT
-+		 * to maximize AXI bus utilization and prevent FIFO starvation.
++		 * Scope INCR16 + PIPETRANSLIMIT=0xf fallback to IPQ9574 DWC3 only
++		 * to maximize AXI bus utilization without changing unrelated SoCs.
 +		 * Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
 +		 */
-+		cfg &= ~DWC3_GSBUSCFG0_INCRBRST_MASK;
-+		cfg |= DWC3_GSBUSCFG0_INCRBRSTENA | DWC3_GSBUSCFG0_INCR16BRSTENA;
-+		dwc3_writel(dwc, DWC3_GSBUSCFG0, cfg);
-+		if (dwc->dr_mode == USB_DR_MODE_HOST) {
-+			u32 bus1 = dwc3_readl(dwc, DWC3_GSBUSCFG1);
-+			bus1 &= ~(0xf << 8);
-+			bus1 |= (0xf << 8);
-+			dwc3_writel(dwc, DWC3_GSBUSCFG1, bus1);
++		if (dev->parent &&
++		    of_device_is_compatible(dev->parent->of_node, "qcom,ipq9574-dwc3")) {
++			cfg &= ~DWC3_GSBUSCFG0_INCRBRST_MASK;
++			cfg |= DWC3_GSBUSCFG0_INCRBRSTENA | DWC3_GSBUSCFG0_INCR16BRSTENA;
++			dwc3_writel(dwc, DWC3_GSBUSCFG0, cfg);
++			if (dwc->dr_mode == USB_DR_MODE_HOST) {
++				u32 bus1 = dwc3_readl(dwc, DWC3_GSBUSCFG1);
++				bus1 &= ~(0xf << 8);
++				bus1 |= (0xf << 8);
++				dwc3_writel(dwc, DWC3_GSBUSCFG1, bus1);
++			}
 +		}
  		return;
 +	}

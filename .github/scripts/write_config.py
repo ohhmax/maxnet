@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes minimal OpenWrt .config for JioRouter AX6000
 Supports both Qualcomm IPQ95xx and MediaTek Filogic architectures:
-- Qualcomm: JIDU6811, JIDU6911, JIDU6611, JIDU6411, JIDU6111
+- Qualcomm: JIDU6811, JIDU6911, JIDU6711, JIDU6611, JIDU6411, JIDU6111
 - MediaTek: JIDU6801, JIDU6401, JIDU6601, JIDU6701, JIDU6201, JIDU6101, JIDU6J01
 Specialized build: USB 3.0 High-Speed Mobile Tethering + ADB + LAN + Port 80 Web Monitor
 """
@@ -14,19 +14,18 @@ parser.add_argument("--target", choices=["qualcommbe", "mediatek"], default="qua
 args = parser.parse_args()
 
 common_packages = [
-    # Explicitly strip kernel debug symbols & bloat to keep vmlinux lean & fast
-    "CONFIG_KALLSYMS_ALL=n",
-    "CONFIG_DEBUG_INFO=n",
-    "CONFIG_DEBUG_INFO_NONE=y",
-    "CONFIG_DYNAMIC_DEBUG=n",
-    "CONFIG_SLUB_DEBUG=n",
-    "CONFIG_DEBUG_BUGVERBOSE=n",
-    "CONFIG_LOCK_DEBUGGING_SUPPORT=n",
+    # Explicitly strip kernel debug symbols & bloat via OpenWrt CONFIG_KERNEL_* symbols
+    # (KALLSYMS_ALL, DEBUG_BUGVERBOSE, LOCK_DEBUGGING_SUPPORT stay off in generic/target config-6.18)
+    "# CONFIG_KERNEL_DEBUG_INFO is not set",
+    "CONFIG_KERNEL_DEBUG_INFO_NONE=y",
+    "# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set",
+    "# CONFIG_KERNEL_DYNAMIC_DEBUG is not set",
+    "# CONFIG_KERNEL_SLUB_DEBUG is not set",
+    "# CONFIG_KERNEL_SLUB_DEBUG_ON is not set",
 
-    # GPIO, LEDs, Buttons & Triggers
+    # GPIO, LEDs, Buttons (netdev LED trigger is built-in via CONFIG_LEDS_TRIGGER_NETDEV=y)
     "CONFIG_PACKAGE_kmod-leds-gpio=y",
     "CONFIG_PACKAGE_kmod-gpio-button-hotplug=y",
-    "CONFIG_PACKAGE_kmod-ledtrig-netdev=y",
 
     # High-Performance USB 3.0 & Mobile Tethering / 5G Cellular Dongle Stack (RNDIS + NCM + CDC Ether + QMI + MBIM + RMNET)
     "CONFIG_PACKAGE_kmod-usb3=y",
@@ -57,7 +56,8 @@ common_packages = [
     "CONFIG_PACKAGE_e2fsprogs=y",
     "CONFIG_PACKAGE_tune2fs=y",
     "CONFIG_PACKAGE_dosfstools=y",
-    "CONFIG_PACKAGE_exfatprogs=y",
+    "CONFIG_PACKAGE_exfat-mkfs=y",
+    "CONFIG_PACKAGE_exfat-fsck=y",
     "CONFIG_PACKAGE_smartmontools=y",
     "CONFIG_PACKAGE_psmisc=y",
     "CONFIG_PACKAGE_ntfs-3g=y",
@@ -75,7 +75,7 @@ common_packages = [
 
     # Networking, Firewall & Hardware Flow Offloading
     "CONFIG_PACKAGE_firewall4=y",
-    "CONFIG_PACKAGE_nftables=y",
+    "CONFIG_PACKAGE_nftables-json=y",
     "CONFIG_PACKAGE_kmod-nft-offload=y",
     "CONFIG_PACKAGE_relayd=y",
     "CONFIG_PACKAGE_kmod-tcp-bbr=y",
@@ -93,6 +93,7 @@ common_packages = [
     # JSON processing & CLI utilities
     "CONFIG_PACKAGE_jq=y",
     "CONFIG_PACKAGE_openssl-util=y",
+    "CONFIG_PACKAGE_usign=y",
 
     # CLI Management & System tools (NO LuCI WebUI)
     "CONFIG_PACKAGE_busybox=y",
@@ -132,6 +133,7 @@ if args.target == "qualcommbe":
         "# CONFIG_TARGET_PER_DEVICE_ROOTFS is not set",
         "CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6j11-6811=y",
         "CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6j11-6911=y",
+        "CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6j11-6711=y",
         "CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6j11-6611=y",
         "CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6j11-6411=y",
         "CONFIG_TARGET_DEVICE_qualcommbe_ipq95xx_DEVICE_jiorouter_ax6000-jidu6j11-6111=y",
@@ -147,13 +149,10 @@ if args.target == "qualcommbe":
         "CONFIG_PACKAGE_kmod-usb-dwc3=y",
         "CONFIG_PACKAGE_kmod-usb-dwc3-qcom=y",
 
-        # Essential built-in SoC clock controllers, ethernet & PPE flow acceleration
-        "CONFIG_PACKAGE_kmod-qcom-gcc-ipq9574=y",
-        "CONFIG_PACKAGE_kmod-qcom-nsscc-ipq9574=y",
+        # Essential built-in SoC clock controllers (CONFIG_IPQ_GCC_9574=y), ethernet & PPE flow acceleration
+        # Note: kmod-qcom-gcc-ipq9574, kmod-qcom-nsscc-ipq9574 & kmod-shortcut-fe* are absent in OpenWrt 554f401
         "CONFIG_PACKAGE_kmod-pcs-qcom-ipq9574=y",
         "CONFIG_PACKAGE_kmod-qcom-ppe=y",
-        "CONFIG_PACKAGE_kmod-shortcut-fe=y",
-        "CONFIG_PACKAGE_kmod-shortcut-fe-cm=y",
 
         # Qualcomm ath11k Wi-Fi 6 Subsystem (Modular Loading for Zero Idle RAM)
         "CONFIG_PACKAGE_kmod-qrtr=y",

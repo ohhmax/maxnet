@@ -1093,6 +1093,9 @@ dnsmasq_start()
 	append_parm "$cfg" "max_ttl" "--max-ttl"
 	append_parm "$cfg" "min_cache_ttl" "--min-cache-ttl"
 	append_parm "$cfg" "max_cache_ttl" "--max-cache-ttl"
+	append_parm "$cfg" "neg_ttl" "--neg-ttl"
+	append_parm "$cfg" "use_stale_cache" "--use-stale-cache"
+	append_parm "$cfg" "fast_dns_retry" "--fast-dns-retry"
 	append_parm "$cfg" "pxe_prompt" "--pxe-prompt"
 	append_parm "$cfg" "tftp_unique_root" "--tftp-unique-root"
 	config_list_foreach "$cfg" "pxe_service" append_pxe_service
@@ -1333,8 +1336,6 @@ add_interface_trigger()
 
 	config_get interface "$1" interface
 	config_get_bool ignore "$1" ignore 0
-	network_get_device ifname "$interface" || ignore=0
-
 	[ -n "$interface" ] && [ $ignore -eq 0 ] && trigger_interfaces="$trigger_interfaces $interface"
 }
 
@@ -1422,7 +1423,8 @@ start_service() {
 }
 
 reload_service() {
-	restart "$@"
+	rc_procd start_service "$@"
+	procd_send_signal dnsmasq "$@"
 }
 
 stop_service() {

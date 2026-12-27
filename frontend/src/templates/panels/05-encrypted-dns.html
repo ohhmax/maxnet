@@ -1,0 +1,197 @@
+<!-- MAXNET Router OS — Panel: acc-encrypted-dns | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- DEDICATED ENCRYPTED DNS (DoT / DoH) VIEW -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-encrypted-dns">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-encrypted-dns')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#8b5cf6;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><rect x="9.5" y="10.5" width="5" height="4.5" rx="1"/><path d="M10.5 10.5V9a1.5 1.5 0 0 1 3 0v1.5"/></svg>
+              </div>
+              <span class="acc-main-title">Encrypted DNS (DoT / DoH)</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge" id="ednsHeaderBadge">OFF</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body" data-mn-polished="1">
+              <div class="setting-section-header">Status &amp; Engines</div>
+              <div class="mn-surface-group">
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold" id="ednsStatusTitle">Standard Unencrypted DNS</span>
+                    <span class="setting-label-sub" id="ednsStatusSub">DNS queries are sent over plain UDP port 53</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <span class="mn-pill mn-pill-mono mn-pill-neutral" id="ednsStatusPill">OFF</span>
+                  </div>
+                </div>
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">DoH Engine (https-dns-proxy)</span>
+                    <span class="setting-label-sub" id="ednsDohEngineSub">Checking status...</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button type="button" class="mn-btn" id="btnInstallDoh" onclick="installEdnsEngine('doh')" style="display:none; font-size:11px; padding:5px 10px;">Install</button>
+                    <span class="mn-pill mn-pill-mono mn-pill-neutral" id="ednsDohEnginePill">--</span>
+                  </div>
+                </div>
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">DoT Engine (stubby)</span>
+                    <span class="setting-label-sub" id="ednsDotEngineSub">Checking status...</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button type="button" class="mn-btn" id="btnInstallDot" onclick="installEdnsEngine('dot')" style="display:none; font-size:11px; padding:5px 10px;">Install</button>
+                    <span class="mn-pill mn-pill-mono mn-pill-neutral" id="ednsDotEnginePill">--</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-section-header">Protocol Mode</div>
+              <div class="mn-surface-group">
+                <div class="setting-row-item setting-clickable-row" id="ednsModeOff" onclick="selectEdnsMode('off')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Off (Standard DNS)</span>
+                    <span class="setting-label-sub">Use normal ISP or custom LAN/WAN DNS servers</span>
+                  </div>
+                  <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                </div>
+                <div class="setting-row-item setting-clickable-row" id="ednsModeDoh" onclick="selectEdnsMode('doh')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">DNS-over-HTTPS (DoH)</span>
+                    <span class="setting-label-sub">Encrypted over HTTPS port 443 &middot; Works even if ISP blocks port 853</span>
+                  </div>
+                  <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                </div>
+                <div class="setting-row-item setting-clickable-row" id="ednsModeDot" onclick="selectEdnsMode('dot')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">DNS-over-TLS (DoT)</span>
+                    <span class="setting-label-sub">Encrypted over dedicated TLS port 853 &middot; Low latency via Stubby</span>
+                  </div>
+                  <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                </div>
+              </div>
+
+              <div id="ednsConfigSections" style="display:none;">
+                <div class="setting-section-header">DNS Provider</div>
+                <div class="mn-surface-group">
+                  <div class="setting-row-item setting-clickable-row" data-edns-prov="cloudflare" onclick="selectEdnsProvider('cloudflare')">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Cloudflare (1.1.1.1)</span>
+                      <span class="setting-label-sub">Fastest privacy-first encrypted DNS</span>
+                    </div>
+                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                  </div>
+                  <div class="setting-row-item setting-clickable-row" data-edns-prov="cloudflare_sec" onclick="selectEdnsProvider('cloudflare_sec')">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Cloudflare Malware Block (1.1.1.2)</span>
+                      <span class="setting-label-sub">Blocks malware and phishing domains automatically</span>
+                    </div>
+                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                  </div>
+                  <div class="setting-row-item setting-clickable-row" data-edns-prov="quad9" onclick="selectEdnsProvider('quad9')">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Quad9 Security (9.9.9.9)</span>
+                      <span class="setting-label-sub">Swiss non-profit threat blocking DNS</span>
+                    </div>
+                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                  </div>
+                  <div class="setting-row-item setting-clickable-row" data-edns-prov="google" onclick="selectEdnsProvider('google')">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Google DNS (8.8.8.8)</span>
+                      <span class="setting-label-sub">High-availability global anycast DNS</span>
+                    </div>
+                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                  </div>
+                  <div class="setting-row-item setting-clickable-row" data-edns-prov="adguard" onclick="selectEdnsProvider('adguard')">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">AdGuard DNS (Ad + Tracker Block)</span>
+                      <span class="setting-label-sub">Blocks ads, trackers, and malicious domains upstream</span>
+                    </div>
+                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                  </div>
+                  <div class="setting-row-item setting-clickable-row" data-edns-prov="nextdns" onclick="selectEdnsProvider('nextdns')">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">NextDNS (Profile ID)</span>
+                      <span class="setting-label-sub">Use your personal NextDNS rules &amp; analytics</span>
+                    </div>
+                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                  </div>
+                  <div class="setting-row-item setting-clickable-row" data-edns-prov="custom" onclick="selectEdnsProvider('custom')">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Custom Server</span>
+                      <span class="setting-label-sub">Enter your own DoH HTTPS URL or DoT IP &amp; TLS host</span>
+                    </div>
+                    <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                  </div>
+
+                  <div id="ednsNextDnsWrap" style="display:none; padding:12px 16px; border-top:1px solid var(--border-main);">
+                    <label class="mh-label" for="ednsNextDnsId" style="margin-bottom:4px; display:block;">NextDNS Profile ID</label>
+                    <input type="text" id="ednsNextDnsId" class="mh-input" maxlength="16" placeholder="e.g. a1b2c3" style="width:100%; box-sizing:border-box; font-family:var(--font-mono);">
+                  </div>
+
+                  <div id="ednsCustomWrap" style="display:none; padding:12px 16px; border-top:1px solid var(--border-main);">
+                    <div id="ednsCustomDohField" style="margin-bottom:10px;">
+                      <label class="mh-label" for="ednsCustomDohUrl" style="margin-bottom:4px; display:block;">DoH Endpoint URL (HTTPS)</label>
+                      <input type="text" id="ednsCustomDohUrl" class="mh-input" placeholder="https://dns.example.com/dns-query" style="width:100%; box-sizing:border-box; font-family:var(--font-mono);">
+                    </div>
+                    <div id="ednsCustomDotField" style="margin-bottom:10px; display:none;">
+                      <label class="mh-label" for="ednsCustomDotHost" style="margin-bottom:4px; display:block;">DoT TLS Auth Hostname</label>
+                      <input type="text" id="ednsCustomDotHost" class="mh-input" placeholder="dns.example.com" style="width:100%; box-sizing:border-box; font-family:var(--font-mono);">
+                    </div>
+                    <div>
+                      <label class="mh-label" for="ednsCustomIps" style="margin-bottom:4px; display:block;">Server / Bootstrap IP(s)</label>
+                      <input type="text" id="ednsCustomIps" class="mh-input" placeholder="1.1.1.1, 1.0.0.1" style="width:100%; box-sizing:border-box; font-family:var(--font-mono);">
+                    </div>
+                  </div>
+                </div>
+
+                <div class="setting-section-header">Security Options</div>
+                <div class="mn-surface-group">
+                  <div class="setting-row-item">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Force Clients to Router DNS</span>
+                      <span class="setting-label-sub">Redirect hardcoded LAN port 53 queries into encrypted DNS</span>
+                    </div>
+                    <div class="toggle-wrap-cell">
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="ednsForceToggle">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                  </div>
+                  <div class="setting-row-item">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Fallback to Standard DNS</span>
+                      <span class="setting-label-sub">Allow plain ISP DNS if encrypted upstream is unreachable</span>
+                    </div>
+                    <div class="toggle-wrap-cell">
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="ednsFallbackToggle">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-section-header">Actions &amp; Test</div>
+              <div class="mn-surface-group">
+                <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                  <button type="button" class="mn-btn" id="btnEdnsTest" onclick="testEncryptedDns()">Test DNS Latency</button>
+                  <div style="display:flex; gap:8px;">
+                    <button type="button" class="mn-btn mn-btn-danger" id="btnEdnsDisable" onclick="disableEncryptedDns()" style="display:none;">Turn Off</button>
+                    <button type="button" class="mn-btn" id="btnEdnsApply" onclick="applyEncryptedDns()" style="background:var(--mn-accent, #38bdf8); color:var(--mn-accent-fg, #04111a); border-color:transparent; font-weight:700;">Apply DNS</button>
+                  </div>
+                </div>
+                <div id="ednsTestResult" style="display:none; font-size:12px; font-family:var(--font-mono); color:var(--text-muted); padding:10px 16px; border-top:1px solid var(--border-main);"></div>
+              </div>
+              <div style="font-size:11.5px; color:var(--text-dim); padding:10px 4px 0; line-height:1.45;">
+                Encrypted DNS works alongside MaxNet Adblock seamlessly (dnsmasq filters ads locally first, then forwards allowed lookups over HTTPS/TLS). Only one engine runs at a time to keep router RAM free.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PPPoE BROADBAND CLIENT & SERVER PANEL -->

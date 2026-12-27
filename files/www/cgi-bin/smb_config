@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — smb_config
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
@@ -66,7 +71,15 @@ elif [ -s /tmp/storage_status.json ] && [ "$(jq -r '.total_drives // 0' /tmp/sto
     TOTAL_SPACE=$(jq -r '.drives[0].total_space // "--"' /tmp/storage_status.json 2>/dev/null)
     FREE_SPACE=$(jq -r '.drives[0].free_space // "--"' /tmp/storage_status.json 2>/dev/null)
     MOUNT_POINT=$(jq -r '.drives[0].mount // "/mnt/storage"' /tmp/storage_status.json 2>/dev/null)
-    SHARE_NAME=$(jq -r '.drives[0].share_name // .drives[0].partition // "sda"' /tmp/storage_status.json 2>/dev/null)
+    case "$MOUNT_POINT" in
+        /mnt|/mnt/*)
+            case "$MOUNT_POINT" in *..*|*'
+'*) MOUNT_POINT="/mnt/storage" ;; esac
+            ;;
+        *) MOUNT_POINT="/mnt/storage" ;;
+    esac
+    SHARE_NAME=$(jq -r '.drives[0].share_name // .drives[0].partition // "sda"' /tmp/storage_status.json 2>/dev/null | tr -cd 'A-Za-z0-9._- ')
+    [ -n "$SHARE_NAME" ] || SHARE_NAME="storage"
 else
     DF_OUT=$(df -h /mnt/storage 2>/dev/null | tail -n1)
     [ -z "$DF_OUT" ] && DF_OUT=$(df -h / 2>/dev/null | tail -n1)
@@ -91,8 +104,10 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     if [ "$ACTION" = "toggle" ]; then
         ENABLE_REQ=$(echo "$POST_DATA" | jq -r ".enable // empty" 2>/dev/null)
         if [ "$ENABLE_REQ" = "true" ]; then
-            mkdir -p /mnt/storage 2>/dev/null
-            chmod 775 /mnt/storage 2>/dev/null
+            if [ ! -L /mnt/storage ]; then
+                mkdir -p /mnt/storage 2>/dev/null
+                chmod 775 /mnt/storage 2>/dev/null
+            fi
             rm -f /etc/maxnet_smb_manual_off 2>/dev/null || true
             uci set samba4.@samba[0].enabled="1" 2>/dev/null
             uci commit samba4 2>/dev/null
@@ -116,8 +131,10 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
                 /etc/init.d/samba4 disable >/dev/null 2>&1
                 killall smbd 2>/dev/null || true
             else
-                mkdir -p /mnt/storage 2>/dev/null
-                chmod 775 /mnt/storage 2>/dev/null
+                if [ ! -L /mnt/storage ]; then
+                    mkdir -p /mnt/storage 2>/dev/null
+                    chmod 775 /mnt/storage 2>/dev/null
+                fi
                 rm -f /etc/maxnet_smb_manual_off 2>/dev/null || true
                 uci set samba4.@samba[0].enabled="1" 2>/dev/null
                 uci commit samba4 2>/dev/null
@@ -132,7 +149,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         if pgrep smbd >/dev/null || [ "$samba_enabled" = "1" ]; then
             RUNNING=true
         fi
-        printf "{\"status\":\"ok\",\"running\":%s,\"smb_running\":%s,\"message\":\"SMB service state updated\"}\n" "$RUNNING" "$RUNNING"
+        jq -cn --argjson running "$RUNNING" --argjson smb_running "$RUNNING" '{status:"ok",running:$running,smb_running:$smb_running,message:"SMB service state updated"}'
         exit 0
     fi
 
@@ -169,10 +186,11 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             printf "%s\n%s\n" "$DEF_PASS" "$DEF_PASS" | smbpasswd -s -a "maxnet" >/dev/null 2>&1
             uci set samba4.pendrive.users="maxnet"
             uci set samba4.pendrive.guest_ok="no"
+            # force_root=1 is required for FAT/exFAT mount write permissions; access is restricted to valid users when guest_ok=no
             uci set samba4.pendrive.force_root="1"
             uci commit samba4
             printf '0\n' > /etc/maxnet_smb_custom 2>/dev/null || rm -f /etc/maxnet_smb_custom
-            jq -cn --arg pass "$DEF_PASS" '{username:"maxnet",password:$pass,custom:false}' > /etc/maxnet_smb.json.tmp 2>/dev/null && chmod 600 /etc/maxnet_smb.json.tmp 2>/dev/null && mv -f /etc/maxnet_smb.json.tmp /etc/maxnet_smb.json 2>/dev/null || true
+            jq -cn --arg pass "$DEF_PASS" '{username:"maxnet",password:$pass,custom:false}' > "/etc/maxnet_smb.json.tmp.$$" 2>/dev/null && chmod 600 "/etc/maxnet_smb.json.tmp.$$" 2>/dev/null && mv -f "/etc/maxnet_smb.json.tmp.$$" /etc/maxnet_smb.json 2>/dev/null || rm -f "/etc/maxnet_smb.json.tmp.$$" 2>/dev/null
             /etc/init.d/samba4 restart >/dev/null 2>&1
             /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
         }
@@ -198,10 +216,11 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             printf "%s\n%s\n" "$NEW_PASS" "$NEW_PASS" | smbpasswd -s -a "$NEW_USER" >/dev/null 2>&1
             uci set samba4.pendrive.users="$NEW_USER"
             uci set samba4.pendrive.guest_ok="no"
+            # force_root=1 is required for FAT/exFAT mount write permissions; access is restricted to valid users when guest_ok=no
             uci set samba4.pendrive.force_root="1"
             uci commit samba4
             printf '1\n' > /etc/maxnet_smb_custom 2>/dev/null || true
-            jq -cn --arg u "$NEW_USER" --arg p "$NEW_PASS" '{username:$u,password:$p,custom:true}' > /etc/maxnet_smb.json.tmp 2>/dev/null && chmod 600 /etc/maxnet_smb.json.tmp 2>/dev/null && mv -f /etc/maxnet_smb.json.tmp /etc/maxnet_smb.json 2>/dev/null || true
+            jq -cn --arg u "$NEW_USER" --arg p "$NEW_PASS" '{username:$u,password:$p,custom:true}' > "/etc/maxnet_smb.json.tmp.$$" 2>/dev/null && chmod 600 "/etc/maxnet_smb.json.tmp.$$" 2>/dev/null && mv -f "/etc/maxnet_smb.json.tmp.$$" /etc/maxnet_smb.json 2>/dev/null || rm -f "/etc/maxnet_smb.json.tmp.$$" 2>/dev/null
             /etc/init.d/samba4 restart >/dev/null 2>&1
             /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
         }
@@ -222,8 +241,8 @@ if [ "$QUERY_ACTION" = "toggle" ]; then
         /etc/init.d/samba4 disable >/dev/null 2>&1
         killall smbd 2>/dev/null || true
     else
-        mkdir -p /mnt/pendrive /mnt/storage 2>/dev/null
-        chmod 755 /mnt/pendrive /mnt/storage 2>/dev/null
+        [ ! -L /mnt/pendrive ] && mkdir -p /mnt/pendrive 2>/dev/null && chmod 755 /mnt/pendrive 2>/dev/null
+        [ ! -L /mnt/storage ] && mkdir -p /mnt/storage 2>/dev/null && chmod 755 /mnt/storage 2>/dev/null
         uci set samba4.@samba[0].enabled="1" 2>/dev/null
         uci commit samba4 2>/dev/null
         /etc/init.d/samba4 enable >/dev/null 2>&1
@@ -236,7 +255,7 @@ if [ "$QUERY_ACTION" = "toggle" ]; then
     if pgrep smbd >/dev/null || [ "$samba_enabled" = "1" ]; then
         RUNNING=true
     fi
-    printf "{\"status\":\"ok\",\"running\":%s,\"smb_running\":%s,\"message\":\"SMB service state toggled\"}\n" "$RUNNING" "$RUNNING"
+    jq -cn --argjson running "$RUNNING" --argjson smb_running "$RUNNING" '{status:"ok",running:$running,smb_running:$smb_running,message:"SMB service state toggled"}'
     exit 0
 fi
 

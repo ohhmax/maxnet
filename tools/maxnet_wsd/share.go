@@ -1,3 +1,7 @@
+// MAXNET Router OS — share
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -49,19 +53,106 @@ type sharePinAttemptState struct {
 	BlockedTill time.Time
 }
 
+type shareSessionEntry struct {
+	Token   string
+	PinHash string
+	Expires time.Time
+}
+
+const maxShareSessions = 1024
+
 var (
 	sharePinMu            sync.Mutex
 	sharePinAttempts      = map[string]*sharePinAttemptState{}
+	shareSessMu           sync.Mutex
+	shareSessions         = map[string]shareSessionEntry{}
 	lastShareDlFlush      time.Time
 	pendingShareDlUpdates = map[string]int64{}
 )
 
 func shareClientIPKey(r *http.Request, token string) string {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
-	if err != nil || host == "" {
-		host = strings.TrimSpace(r.RemoteAddr)
+	host := clientHostOnly(r.RemoteAddr)
+	// Trust X-Real-IP only when delivered by our local reverse proxy (which strips untrusted client headers).
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			if parsed := net.ParseIP(strings.Trim(xri, "[]")); parsed != nil {
+				host = parsed.String()
+			}
+		}
 	}
 	return host + "|" + token
+}
+
+func isShareRequestHTTPS(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	host := clientHostOnly(r.RemoteAddr)
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+	}
+	return false
+}
+
+func issueShareSession(token, pinHash string) (string, error) {
+	var raw [24]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	sid := base64.RawURLEncoding.EncodeToString(raw[:])
+	now := time.Now()
+	shareSessMu.Lock()
+	defer shareSessMu.Unlock()
+	if len(shareSessions) >= maxShareSessions {
+		for k, ent := range shareSessions {
+			if now.After(ent.Expires) {
+				delete(shareSessions, k)
+			}
+		}
+		if len(shareSessions) >= maxShareSessions {
+			// Evict oldest expiring entry to stay strictly bounded.
+			var oldestKey string
+			var oldestExp time.Time
+			for k, ent := range shareSessions {
+				if oldestKey == "" || ent.Expires.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = ent.Expires
+				}
+			}
+			if oldestKey != "" {
+				delete(shareSessions, oldestKey)
+			}
+		}
+	}
+	shareSessions[sid] = shareSessionEntry{
+		Token:   token,
+		PinHash: pinHash,
+		Expires: now.Add(time.Hour),
+	}
+	return sid, nil
+}
+
+func verifyShareSessionCookie(cookieVal, token, pinHash string) bool {
+	if cookieVal == "" || token == "" || pinHash == "" {
+		return false
+	}
+	now := time.Now()
+	shareSessMu.Lock()
+	defer shareSessMu.Unlock()
+	ent, ok := shareSessions[cookieVal]
+	if !ok {
+		return false
+	}
+	if now.After(ent.Expires) {
+		delete(shareSessions, cookieVal)
+		return false
+	}
+	tokOK := subtle.ConstantTimeCompare([]byte(ent.Token), []byte(token)) == 1
+	pinOK := subtle.ConstantTimeCompare([]byte(ent.PinHash), []byte(pinHash)) == 1
+	return tokOK && pinOK
 }
 
 func isSharePinRateLimited(r *http.Request, token string) (bool, int) {
@@ -95,8 +186,31 @@ func recordSharePinFailure(r *http.Request, token string) {
 	now := time.Now()
 	sharePinMu.Lock()
 	defer sharePinMu.Unlock()
+	if len(sharePinAttempts) > 256 {
+		for ek, st := range sharePinAttempts {
+			if now.After(st.BlockedTill) && now.Sub(st.WindowStart) > 5*time.Minute {
+				delete(sharePinAttempts, ek)
+			}
+		}
+	}
 	st, ok := sharePinAttempts[k]
-	if !ok || now.Sub(st.WindowStart) > 5*time.Minute {
+	if !ok {
+		if len(sharePinAttempts) >= 512 {
+			var oldestKey string
+			var oldestTime time.Time
+			for ek, est := range sharePinAttempts {
+				if oldestKey == "" || est.WindowStart.Before(oldestTime) {
+					oldestKey = ek
+					oldestTime = est.WindowStart
+				}
+			}
+			if oldestKey != "" {
+				delete(sharePinAttempts, oldestKey)
+			}
+		}
+		st = &sharePinAttemptState{WindowStart: now}
+		sharePinAttempts[k] = st
+	} else if now.Sub(st.WindowStart) > 5*time.Minute {
 		st = &sharePinAttemptState{WindowStart: now}
 		sharePinAttempts[k] = st
 	}
@@ -147,7 +261,9 @@ func loadPublicSharesLocked(nowMs int64) ([]storedShareEntry, bool) {
 		return nil, false
 	}
 	var all []storedShareEntry
-	_ = json.Unmarshal(data, &all)
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, false
+	}
 	active := make([]storedShareEntry, 0, len(all))
 	changed := false
 	for _, s := range all {
@@ -295,7 +411,6 @@ func detectTailscaleFunnelBase(storagePort int) string {
 	if err := json.NewDecoder(io.LimitReader(scResp.Body, 262144)).Decode(&sc); err != nil {
 		return updateFunnelCache("")
 	}
-	portToken := fmt.Sprintf(":%d", storagePort)
 	lanIP := detectShareIPv4Fn()
 	// Check Funnel web handlers targeting local storage (/s or /)
 	for hostPort, allowed := range sc.AllowFunnel {
@@ -311,9 +426,22 @@ func detectTailscaleFunnelBase(storagePort int) string {
 			if pathPrefix != "/s" && pathPrefix != "/s/" && pathPrefix != "/" {
 				continue
 			}
-			px := strings.ToLower(strings.TrimSpace(h.Proxy))
-			if strings.Contains(px, portToken) &&
-				(strings.Contains(px, "127.0.0.1") || strings.Contains(px, "localhost") || strings.Contains(px, "[::1]") || (lanIP != "" && strings.Contains(px, lanIP))) {
+			px := strings.TrimSpace(h.Proxy)
+			u, err := url.Parse(px)
+			if err != nil {
+				continue
+			}
+			pHost := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
+			pPort := u.Port()
+			if pPort == "" {
+				if strings.EqualFold(u.Scheme, "https") {
+					pPort = "443"
+				} else if strings.EqualFold(u.Scheme, "http") {
+					pPort = "80"
+				}
+			}
+			if pPort == fmt.Sprintf("%d", storagePort) &&
+				(pHost == "127.0.0.1" || pHost == "localhost" || pHost == "::1" || (lanIP != "" && pHost == strings.ToLower(lanIP))) {
 				matchesLocalStorage = true
 				break
 			}
@@ -343,18 +471,32 @@ func formatShareHostURL(scheme, host, port, token, escapedName string) string {
 }
 
 func buildShareURLSetForRequest(r *http.Request, ent publicShareEntry) shareURLSet {
-	hostOnly := strings.Trim(hostWithoutPort(r.Host), "[]")
+	rawHost := strings.TrimSpace(r.Host)
+	hostOnly := strings.Trim(hostWithoutPort(rawHost), "[]")
 	reqPort := ""
-	if _, p, err := net.SplitHostPort(strings.TrimSpace(r.Host)); err == nil && p != "" {
+	if _, p, err := net.SplitHostPort(rawHost); err == nil && p != "" {
 		reqPort = p
 	}
 	cfg := loadDufsDiskConfig()
-	port := fmt.Sprintf("%d", cfg.Port)
-	if cfg.Port <= 0 {
-		port = "5000"
+	storagePortNum := 5000
+	if cfg.Port > 0 {
+		storagePortNum = cfg.Port
 	}
+	storagePort := fmt.Sprintf("%d", storagePortNum)
+
+	peerIP := clientHostOnly(r.RemoteAddr)
+	isLoopbackPeer := peerIP == "127.0.0.1" || peerIP == "::1"
+	isProxiedHTTPS := r.TLS != nil ||
+		(isLoopbackPeer && (strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") ||
+			strings.TrimSpace(r.Header.Get("CF-Connecting-IP")) != "" ||
+			strings.TrimSpace(r.Header.Get("Tailscale-Funnel-Request")) == "?1"))
+	reqPortOut := storagePort
 	if reqPort != "" && reqPort != "80" && reqPort != "443" && reqPort != "7682" {
-		port = reqPort
+		reqPortOut = reqPort
+	} else if isProxiedHTTPS {
+		reqPortOut = "443"
+	} else if reqPort == "80" {
+		reqPortOut = "80"
 	}
 	if hostOnly == "" {
 		hostOnly = detectShareIPv4Fn()
@@ -375,27 +517,27 @@ func buildShareURLSetForRequest(r *http.Request, ent publicShareEntry) shareURLS
 		ipv6Host = detectShareIPv6Fn()
 	}
 
+	httpPortOut := reqPortOut
+	httpsPortOut := reqPortOut
+	if reqPortOut == "443" {
+		httpPortOut = storagePort
+	} else if reqPortOut == "80" {
+		httpsPortOut = storagePort
+	}
 	out := shareURLSet{
-		HttpURL:    formatShareHostURL("http", hostOnly, port, ent.Token, escapedName),
-		HttpsURL:   formatShareHostURL("https", hostOnly, port, ent.Token, escapedName),
+		HttpURL:    formatShareHostURL("http", hostOnly, httpPortOut, ent.Token, escapedName),
+		HttpsURL:   formatShareHostURL("https", hostOnly, httpsPortOut, ent.Token, escapedName),
 		PublicIPv6: ipv6Host,
 	}
 	if ipv4Host != "" {
-		out.HttpURLv4 = formatShareHostURL("http", ipv4Host, port, ent.Token, escapedName)
-		out.HttpsURLv4 = formatShareHostURL("https", ipv4Host, port, ent.Token, escapedName)
+		out.HttpURLv4 = formatShareHostURL("http", ipv4Host, storagePort, ent.Token, escapedName)
+		out.HttpsURLv4 = formatShareHostURL("https", ipv4Host, storagePort, ent.Token, escapedName)
 	}
 	if ipv6Host != "" {
-		out.HttpURLv6 = formatShareHostURL("http", ipv6Host, port, ent.Token, escapedName)
-		out.HttpsURLv6 = formatShareHostURL("https", ipv6Host, port, ent.Token, escapedName)
+		out.HttpURLv6 = formatShareHostURL("http", ipv6Host, storagePort, ent.Token, escapedName)
+		out.HttpsURLv6 = formatShareHostURL("https", ipv6Host, storagePort, ent.Token, escapedName)
 	}
-	portNum := 5000
-	if cfg.Port > 0 {
-		portNum = cfg.Port
-	}
-	if pVal, err := strconv.Atoi(port); err == nil && pVal > 0 {
-		portNum = pVal
-	}
-	if fBase := strings.TrimRight(detectTailscaleFunnelBaseFn(portNum), "/"); fBase != "" {
+	if fBase := strings.TrimRight(detectTailscaleFunnelBaseFn(storagePortNum), "/"); fBase != "" {
 		out.FunnelURL = fmt.Sprintf("%s/s/%s/%s", fBase, ent.Token, escapedName)
 	}
 	return out
@@ -412,7 +554,12 @@ func handleFileShare(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if !authorizeDufsOrSessionRequest(r) {
+	if r.Method == http.MethodPost || r.Method == http.MethodDelete {
+		if !authorizeShareWriteRequest(r, r.Method == http.MethodDelete) {
+			writeZipJSONError(w, http.StatusUnauthorized, "Unauthorized")
+			return
+		}
+	} else if !authorizeNonGuestStorageRequest(r) {
 		writeZipJSONError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
@@ -731,14 +878,19 @@ func handlePublicShareDownload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		clearSharePinFailure(r, found.Token)
+		sid, sErr := issueShareSession(found.Token, found.PinHash)
+		if sErr != nil {
+			http.Error(w, "Session error", http.StatusInternalServerError)
+			return
+		}
 		http.SetCookie(w, &http.Cookie{
 			Name:     cookieName,
-			Value:    found.PinHash,
+			Value:    sid,
 			Path:     "/s/" + found.Token,
 			MaxAge:   3600,
 			HttpOnly: true,
-			SameSite: http.SameSiteStrictMode,
-			Secure:   r.TLS != nil,
+			SameSite: http.SameSiteLaxMode,
+			Secure:   isShareRequestHTTPS(r),
 		})
 		http.Redirect(w, r, r.URL.RequestURI(), http.StatusSeeOther)
 		return
@@ -759,7 +911,7 @@ func handlePublicShareDownload(w http.ResponseWriter, r *http.Request) {
 				recordSharePinFailure(r, found.Token)
 			}
 		} else if c, err := r.Cookie(cookieName); err == nil && found.PinHash != "" {
-			authorized = subtle.ConstantTimeCompare([]byte(c.Value), []byte(found.PinHash)) == 1
+			authorized = verifyShareSessionCookie(c.Value, found.Token, found.PinHash)
 		}
 		if !authorized {
 			if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") && r.Method == http.MethodGet {

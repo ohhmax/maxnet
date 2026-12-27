@@ -304,8 +304,12 @@ function isPdfExt(name) {
   return /\.pdf$/i.test(String(name || ''));
 }
 
+function isSvgExt(name) {
+  return /\.svgz?$/i.test(String(name || ''));
+}
+
 function isNewTabDocExt(name) {
-  return /\.(txt|log|conf|sh|md|csv|ini|ya?ml|json|js|ts|css|html?|xml|pdf|svg)$/i.test(String(name || ''));
+  return /\.(txt|log|conf|sh|md|csv|ini|ya?ml|json|js|ts|css|pdf)$/i.test(String(name || ''));
 }
 
 function formatHttpErr(status, fallbackMsg) {
@@ -917,9 +921,12 @@ async function spaNavigate(rawUrl, pushHistory = true) {
   let targetUrl;
   try {
     targetUrl = new URL(rawUrl, window.location.origin);
+    if (targetUrl.origin !== window.location.origin || targetUrl.pathname.startsWith('//')) {
+      clearTimeout(timeoutId);
+      return;
+    }
   } catch (e) {
     clearTimeout(timeoutId);
-    window.location.href = rawUrl;
     return;
   }
   const qVal = targetUrl.searchParams.get('q') || '';
@@ -1496,7 +1503,7 @@ function openQuickHtmlEditorPrompt() {
         const starter = /\.html?$/i.test(name)
           ? '<!doctype html>\n<html>\n<head>\n  <meta charset="utf-8">\n  <style>\n    body { font-family: sans-serif; padding: 24px; background: #0f172a; color: #f8fafc; }\n    .card { padding: 20px; border-radius: 14px; background: #1e293b; border: 1px solid #334155; }\n  </style>\n</head>\n<body>\n  <div class="card">\n    <h2>Live WebUI Preview</h2>\n    <p>Edit code on the left to see instant updates.</p>\n  </div>\n</body>\n</html>\n'
           : '';
-        const putRes = await fetch(itemUrlForRel(rel, false), { method: 'PUT', credentials: 'same-origin', body: new Blob([starter], { type: 'text/plain' }) });
+        const putRes = await fetch(itemUrlForRel(rel, false), { method: 'PUT', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: new Blob([starter], { type: 'text/plain' }) });
         if (!putRes.ok) {
           showToast(formatHttpErr(putRes.status, 'Unable to create file'), 'error');
           return false;
@@ -2885,16 +2892,20 @@ async function openItem(relPath, isDir) {
             <a href="${escapeHtml(fastDlUrl)}" download="${escapeHtml(fname)}" class="dufs-speed-pill" style="text-decoration:none;">Download</a>
             <a href="${escapeHtml(directUrl)}" target="_blank" rel="noopener noreferrer" class="dufs-speed-pill is-active" style="text-decoration:none;">Open Tab</a>
           </div>
-          <iframe class="dufs-sandbox-frame" src="${escapeHtml(directUrl)}" title="${escapeHtml(fname)}"></iframe>
+          <iframe class="dufs-sandbox-frame" sandbox="" referrerpolicy="no-referrer" src="${escapeHtml(directUrl)}" title="${escapeHtml(fname)}"></iframe>
         </div>
       `
     });
     return;
   }
 
-  if (isHtmlDocExt(fname) || isTextExt(fname)) {
+  if (isHtmlDocExt(fname) || isSvgExt(fname) || isTextExt(fname)) {
     if (typeof window.openWorkspaceEditor === 'function') {
       await window.openWorkspaceEditor(relPath);
+      return;
+    }
+    if (isHtmlDocExt(fname) || isSvgExt(fname)) {
+      triggerFastDownload(relPath);
       return;
     }
   }
@@ -3014,7 +3025,7 @@ function promptNewFolder() {
         showToast('Folder name required', 'error');
         return false;
       }
-      const res = await fetch(itemUrlInCurrent(name, true), { method: 'MKCOL', credentials: 'same-origin' });
+      const res = await fetch(itemUrlInCurrent(name, true), { method: 'MKCOL', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
       if (!res.ok) {
         showToast(formatHttpErr(res.status, 'Failed to create folder (' + res.status + ')'), 'error');
         return false;
@@ -3052,7 +3063,7 @@ function promptNewFile() {
         return false;
       }
       const blob = new Blob([body], { type: 'text/plain' });
-      const res = await fetch(itemUrlInCurrent(name, false), { method: 'PUT', credentials: 'same-origin', body: blob });
+      const res = await fetch(itemUrlInCurrent(name, false), { method: 'PUT', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' }, body: blob });
       if (!res.ok) {
         showToast(formatHttpErr(res.status, 'Failed to create file (' + res.status + ')'), 'error');
         return false;
@@ -3086,7 +3097,7 @@ function promptRename(relPath) {
       if (!newName || newName === curName) return;
       const srcUrl = itemUrlForRel(relPath, isDir);
       const dstUrl = itemUrlForRel(joinRel(dir, newName), isDir);
-      const res = await fetch(srcUrl, { method: 'MOVE', credentials: 'same-origin', headers: { Destination: dstUrl } });
+      const res = await fetch(srcUrl, { method: 'MOVE', credentials: 'same-origin', headers: { Destination: dstUrl, 'X-Requested-With': 'XMLHttpRequest' } });
       if (!res.ok) {
         showToast(formatHttpErr(res.status, 'Rename failed (' + res.status + ')'), 'error');
         return false;
@@ -3198,9 +3209,9 @@ function promptDeleteItems(items) {
     for (const rel of items) {
       const isDirHint = entryMap.get(rel) === true;
       try {
-        let res = await fetch(itemUrlForRel(rel, isDirHint), { method: 'DELETE', credentials: 'same-origin' });
+        let res = await fetch(itemUrlForRel(rel, isDirHint), { method: 'DELETE', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
         if (!res.ok && (res.status === 404 || res.status === 405 || res.status === 409)) {
-          res = await fetch(itemUrlForRel(rel, !isDirHint), { method: 'DELETE', credentials: 'same-origin' });
+          res = await fetch(itemUrlForRel(rel, !isDirHint), { method: 'DELETE', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
         }
         if (res.ok) {
           okCnt++;
@@ -3349,26 +3360,23 @@ async function openTrashBinModal() {
   }
 }
 
-function buildPublicShareDisplayUrl(shareObj, ipVer) {
+function buildPublicShareDisplayUrl(shareObj) {
   if (!shareObj) return '';
+  const sh = shareObj.share || shareObj;
+  const tok = sh && sh.token ? String(sh.token) : '';
+  const name = sh && sh.name ? String(sh.name) : '';
+  if (tok && name && typeof window !== 'undefined' && window.location && window.location.origin) {
+    return `${window.location.origin}/s/${encodeURIComponent(tok)}/${encodeURIComponent(name)}`;
+  }
   const wantHttps = window.location.protocol === 'https:';
-  if (ipVer === 'ipv6') {
-    if (wantHttps && shareObj.https_url_v6) return shareObj.https_url_v6;
-    return shareObj.http_url_v6 || shareObj.https_url_v6 || '';
-  }
-  if (ipVer === 'ipv4') {
-    if (wantHttps && shareObj.https_url_v4) return shareObj.https_url_v4;
-    if (shareObj.http_url_v4 || shareObj.https_url_v4) return shareObj.http_url_v4 || shareObj.https_url_v4 || '';
-  }
-  if (wantHttps && shareObj.https_url) return shareObj.https_url;
-  return shareObj.http_url || shareObj.https_url || '';
+  const cand = wantHttps && shareObj.https_url ? shareObj.https_url : (shareObj.http_url || shareObj.https_url || '');
+  return /^https?:\/\//i.test(String(cand)) ? String(cand) : '';
 }
 
 async function openPublicShareModal(relPath) {
   const fname = relPath.split('/').pop() || 'File';
   let activeToken = '';
   let activeExpiryHours = 24;
-  let activeIpVer = window.location.hostname.includes(':') ? 'ipv6' : 'ipv4';
 
   const upsertShare = async (payload) => {
     const res = await wsdFetch('/files/share', {
@@ -3392,10 +3400,7 @@ async function openPublicShareModal(relPath) {
 
     let lastResObj = first;
     const renderBody = (resObj, chosenHours) => {
-      const hasV6 = !!(resObj.https_url_v6 || resObj.http_url_v6);
-      const hasV4 = !!(resObj.https_url_v4 || resObj.http_url_v4 || resObj.https_url || resObj.http_url);
-      if (activeIpVer === 'ipv6' && !hasV6) activeIpVer = 'ipv4';
-      const shareUrl = buildPublicShareDisplayUrl(resObj, activeIpVer) || buildPublicShareDisplayUrl(resObj);
+      const shareUrl = buildPublicShareDisplayUrl(resObj);
       const hasPin = !!resObj.share?.has_pin;
       const qrHtml = (typeof window.generateQrSvg === 'function')
         ? window.generateQrSvg(shareUrl, 168)
@@ -3409,17 +3414,11 @@ async function openPublicShareModal(relPath) {
       const statusBadge = resObj.reused
         ? '<span class="dufs-ext-badge cat-dir" style="margin-right:6px;">REUSED EXISTING</span>'
         : '';
-      const ipSwitcherHtml = (hasV4 && hasV6) ? `
-          <div style="display:flex; align-items:center; justify-content:center; gap:6px; flex-wrap:wrap;" role="group" aria-label="Share IP Version">
-            <button type="button" class="dufs-speed-pill${activeIpVer === 'ipv4' ? ' is-active' : ''}" data-share-ipver="ipv4">IPv4 (LAN)</button>
-            <button type="button" class="dufs-speed-pill${activeIpVer === 'ipv6' ? ' is-active' : ''}" data-share-ipver="ipv6">IPv6 (Public)</button>
-          </div>` : '';
       return `
         <div class="dufs-share-card">
           <div style="font-size:12px; color:var(--text-muted); text-align:center;">
             ${statusBadge}${hasPin ? 'Protected with PIN: viewers must enter your PIN for ' : 'Anyone with network reachability and this link or QR code can access '}<strong>${escapeHtml(fname)}</strong>.
           </div>
-          ${ipSwitcherHtml}
           <div class="dufs-share-qr-wrap">${qrHtml}</div>
           <div class="dufs-share-url-row">
             <input type="text" id="dufsShareUrlInp" class="dufs-share-url-input" readonly value="${escapeHtml(shareUrl)}">
@@ -3456,16 +3455,6 @@ async function openPublicShareModal(relPath) {
         bindShareHandlers();
         if (toastMsg) showToast(toastMsg);
       };
-      bodyEl.querySelectorAll('[data-share-ipver]').forEach(btn => {
-        if (btn.disabled) return;
-        btn.addEventListener('click', () => {
-          const v = btn.getAttribute('data-share-ipver') || 'ipv4';
-          if (v === activeIpVer) return;
-          activeIpVer = v;
-          bodyEl.innerHTML = renderBody(lastResObj, activeExpiryHours);
-          bindShareHandlers();
-        });
-      });
       document.getElementById('dufsShareCopyBtn')?.addEventListener('click', () => {
         const val = document.getElementById('dufsShareUrlInp')?.value || '';
         if (val) copyTextSafe(val, 'Public link copied!');
@@ -3523,29 +3512,19 @@ async function openSharesManagerModal() {
     const res = await wsdFetch('/files/share');
     if (!res.ok) return;
     const data = await res.json();
-    let listIpVer = window.location.hostname.includes(':') ? 'ipv6' : 'ipv4';
 
     const renderList = (shares) => {
       if (!Array.isArray(shares) || shares.length === 0) {
         return '<div class="mn-empty-state">No active public links. Use the menu on any file to create a link and QR code.</div>';
       }
-      const anyV4 = shares.some(s => s && (s.https_url_v4 || s.http_url_v4 || s.https_url || s.http_url));
-      const anyV6 = shares.some(s => s && (s.https_url_v6 || s.http_url_v6));
-      if (listIpVer === 'ipv6' && !anyV6) listIpVer = 'ipv4';
       const missingCount = shares.filter(s => s && s.missing).length;
-      const ipMgrPills = (anyV4 && anyV6) ? `
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-            <button type="button" class="dufs-speed-pill${listIpVer === 'ipv4' ? ' is-active' : ''}" data-mgr-ipver="ipv4">IPv4</button>
-            <button type="button" class="dufs-speed-pill${listIpVer === 'ipv6' ? ' is-active' : ''}" data-mgr-ipver="ipv6">IPv6 (Public)</button>
-          </div>` : '<div></div>';
-      const topBar = (anyV4 && anyV6 || missingCount > 0) ? `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
-          ${ipMgrPills}
-          ${missingCount > 0 ? `<button type="button" id="dufsCleanMissingSharesBtn" class="dufs-btn dufs-btn-danger" style="height:30px;padding:0 12px;font-size:11px;">Clean Missing (${missingCount})</button>` : ''}
+      const topBar = missingCount > 0 ? `
+        <div style="display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+          <button type="button" id="dufsCleanMissingSharesBtn" class="dufs-btn dufs-btn-danger" style="height:30px;padding:0 12px;font-size:11px;">Clean Missing (${missingCount})</button>
         </div>
       ` : '';
       return topBar + '<div class="dufs-share-list">' + shares.map(s => {
-        const shareUrl = buildPublicShareDisplayUrl(s, listIpVer) || buildPublicShareDisplayUrl(s);
+        const shareUrl = buildPublicShareDisplayUrl(s);
         const expText = s.expires_at > 0 ? ('Expires ' + fmtDate(s.expires_at)) : 'Never expires';
         const dlText = (s.downloads || 0) + ' download' + (s.downloads === 1 ? '' : 's');
         const dirText = formatParentFolderLabel(s.rel_path);
@@ -3572,16 +3551,6 @@ async function openSharesManagerModal() {
     const bindHandlers = (curShares) => {
       const bodyEl = document.getElementById('dufsModalBody');
       if (!bodyEl) return;
-      bodyEl.querySelectorAll('[data-mgr-ipver]').forEach(btn => {
-        if (btn.disabled) return;
-        btn.addEventListener('click', () => {
-          const v = btn.getAttribute('data-mgr-ipver') || 'ipv4';
-          if (v === listIpVer) return;
-          listIpVer = v;
-          bodyEl.innerHTML = renderList(curShares);
-          bindHandlers(curShares);
-        });
-      });
       bodyEl.querySelectorAll('[data-sh-copy]').forEach(btn => {
         if (btn.disabled) return;
         btn.addEventListener('click', () => copyTextSafe(btn.getAttribute('data-sh-copy') || '', 'Link copied!'));
@@ -3744,7 +3713,7 @@ async function createPickerFolder() {
   const name = (inp?.value || '').trim().replace(/[\\/]/g, '');
   if (!name) return;
   const target = joinRel(pickerState.path, name);
-  const res = await fetch(itemUrlForRel(target, true), { method: 'MKCOL', credentials: 'same-origin' });
+  const res = await fetch(itemUrlForRel(target, true), { method: 'MKCOL', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
   if (!res.ok) {
     showToast('Unable to create folder (' + res.status + ')', 'error');
     return;
@@ -4214,7 +4183,7 @@ async function ensureDirTree(relParent) {
       continue;
     }
     if (createdDirsCache.has(acc)) continue;
-    const res = await fetch(itemUrlForRel(acc, true), { method: 'MKCOL', credentials: 'same-origin' });
+    const res = await fetch(itemUrlForRel(acc, true), { method: 'MKCOL', credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
     if (res.ok || res.status === 405 || res.status === 301) {
       createdDirsCache.add(acc);
     } else {
@@ -4240,6 +4209,7 @@ async function uploadSingleRecord(rec) {
 
     xhr.open('PUT', targetUrl, true);
     xhr.withCredentials = true;
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
     xhr.upload.onprogress = (ev) => {
       if (!ev.lengthComputable) return;
       rec.loaded = Math.min(rec.size || ev.total, ev.loaded);

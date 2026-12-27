@@ -14,7 +14,7 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
 ---
 --- a/drivers/usb/core/hub.c
 +++ b/drivers/usb/core/hub.c
-@@ -177,6 +177,18 @@
+@@ -177,6 +177,22 @@
  	if (!udev->bos)
  		return 0;
  
@@ -25,8 +25,12 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
 +	 */
 +	if (udev->descriptor.bDeviceClass == USB_CLASS_COMM ||
 +	    udev->descriptor.bDeviceClass == USB_CLASS_WIRELESS_CONTROLLER ||
-+	    udev->descriptor.bDeviceClass == USB_CLASS_MISC ||
++	    (udev->descriptor.bDeviceClass == USB_CLASS_MISC &&
++	     udev->descriptor.bDeviceSubClass == 0x02 &&
++	     udev->descriptor.bDeviceProtocol == 0x01) ||
 +	    (udev->actconfig && udev->actconfig->desc.bNumInterfaces > 0 &&
++	     udev->actconfig->interface[0] &&
++	     udev->actconfig->interface[0]->cur_altsetting &&
 +	     udev->actconfig->interface[0]->cur_altsetting->desc.bInterfaceClass == USB_CLASS_COMM))
 +		return 0;
 +

@@ -1,0 +1,620 @@
+<!-- MAXNET Router OS — Panel: acc-sys-info | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- UNIFIED DEVICE, HEALTH, HARDWARE, LED, USB, GPIO, KERNEL & BUILD PANEL -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-sys-info">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-sys-info')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#38bdf8;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" ry="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+              </div>
+              <span class="acc-main-title">Device &amp; Hardware</span>
+            </div>
+            <div class="acc-right-action">
+              <button type="button" class="round-action-btn" onclick="event.stopPropagation(); refreshDeviceAndHealth();" title="Refresh Device &amp; Hardware" style="width:28px; height:28px; min-width:28px; margin-right:8px;">
+                <svg viewBox="0 0 24 24" style="width:13px; height:13px;"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+              </button>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body di-body" data-mn-polished="1">
+              <div class="tr-sticky-tabs-wrap">
+                <div class="tr-view-tabs tr-view-tabs-2" id="dhwViewTabs">
+                  <button type="button" class="tr-view-tab is-active" data-dhw-tab="overview" onclick="switchDeviceHwTab('overview')">Overview</button>
+                  <button type="button" class="tr-view-tab" data-dhw-tab="settings" onclick="switchDeviceHwTab('settings')">Settings</button>
+                </div>
+              </div>
+
+              <!-- TAB 1: OVERVIEW (ALL READ-ONLY TELEMETRY, ZERO DUPLICATION) -->
+              <div id="dhwTabOverview" style="display:flex; flex-direction:column;">
+                <!-- CONSOLIDATED HERO CARD (SINGLE HEALTH RING + 8 KPI TILES) -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Overview</div>
+                  <div class="di-hero-card di-prot-hero">
+                    <div class="di-prot-top" style="align-items:center;">
+                      <div class="di-prot-ring-wrap" aria-label="Health Score">
+                        <svg viewBox="0 0 72 72" class="di-prot-ring-svg">
+                          <circle class="di-prot-ring-bg" cx="36" cy="36" r="30"/>
+                          <circle class="di-prot-ring-fg" id="diProtRingFg" cx="36" cy="36" r="30" stroke-dasharray="188.5" stroke-dashoffset="18.8"/>
+                        </svg>
+                        <div class="di-prot-ring-val">
+                          <b id="diProtScoreVal">--%</b>
+                          <span>HEALTH</span>
+                        </div>
+                      </div>
+                      <div style="min-width:0; flex:1;">
+                        <b id="diHeroBoardTitle" style="font-size:15px; display:block;">Device &amp; Hardware</b>
+                        <span class="di-hero-sub" id="deviceHealthSummarySub">System, power &amp; sensor status</span>
+                      </div>
+                      <button type="button" class="di-hero-rgb-chip" onclick="switchDeviceHwTab('settings'); setTimeout(()=>openSettingModal('led_profile'), 120);" title="Live RGB Status LED — tap to change LED theme">
+                        <span class="di-hero-rgb-orb" id="diHeroRgbLed"></span>
+                        <span class="di-hero-rgb-meta">
+                          <b>RGB LED</b>
+                          <small id="diHeroRgbText">Auto</small>
+                        </span>
+                      </button>
+                    </div>
+                    <div class="di-kpi-grid di-kpi-clean">
+                      <div class="di-kpi-tile"><span class="di-kpi-ico"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg></span><b id="diKpiCpu">--%</b><span>CPU</span></div>
+                      <div class="di-kpi-tile"><span class="di-kpi-ico"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10v4M10 10v4M14 10v4M18 10v4"/></svg></span><b id="diKpiRam">--%</b><span>RAM</span></div>
+                      <div class="di-kpi-tile"><span class="di-kpi-ico"><svg viewBox="0 0 24 24"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg></span><b id="diKpiZram">--%</b><span>ZRAM</span></div>
+                      <div class="di-kpi-tile"><span class="di-kpi-ico"><svg viewBox="0 0 24 24"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg></span><b id="diKpiTemp">--</b><span>Temp</span></div>
+                      <div class="di-kpi-tile"><span class="di-kpi-ico"><svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span><b id="hwKpiPower">--</b><span>Power</span></div>
+                      <div class="di-kpi-tile"><span class="di-kpi-ico"><svg viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span><b id="hwKpiOutages">0</b><span>Outages</span></div>
+                      <div class="di-kpi-tile"><span class="di-kpi-ico"><svg viewBox="0 0 24 24"><path d="M4 12h4l2-5 4 10 2-5h4"/></svg></span><b id="hwKpiRails">--</b><span>Rails</span></div>
+                      <div class="di-kpi-tile"><span class="di-kpi-ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="18" r="2"/><path d="M12 16V4M9 7l3-3 3 3M12 12l4-2v-1M12 14l-4-2v-1"/></svg></span><b id="hwKpiUsbDraw">--</b><span>USB Draw</span></div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- UNIFIED PROFESSIONAL HEALTH & PERFORMANCE GRAPH (ALL METRICS IN ONE CHART) -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">
+                    <span>System Telemetry Graph</span>
+                    <span id="diHistStoragePill" style="font-size:10px; color:var(--text-dim); font-family:var(--font-mono); font-weight:600;">tmpfs · -- / 96 KB</span>
+                  </div>
+                  <div class="mn-surface-group di-chart-card di-unified-chart-card">
+                    <div class="di-chart-head">
+                      <div class="di-multi-legend" id="diMultiLegend">
+                        <button type="button" class="di-leg-pill is-active" data-series="cpu" onclick="toggleHealthSeries('cpu')"><i style="background:#38bdf8;"></i>CPU <b id="diLegValCpu">--%</b></button>
+                        <button type="button" class="di-leg-pill is-active" data-series="mem" onclick="toggleHealthSeries('mem')"><i style="background:#10b981;"></i>RAM <b id="diLegValMem">--%</b></button>
+                        <button type="button" class="di-leg-pill is-active" data-series="zram" onclick="toggleHealthSeries('zram')"><i style="background:#a855f7;"></i>ZRAM <b id="diLegValZram">--%</b></button>
+                        <button type="button" class="di-leg-pill is-active" data-series="temp" onclick="toggleHealthSeries('temp')"><i style="background:#f59e0b;"></i>Temp <b id="diLegValTemp">--</b></button>
+                        <button type="button" class="di-leg-pill is-active" data-series="net" onclick="toggleHealthSeries('net')"><i style="background:#06b6d4;"></i>Net <b id="diLegValNet">--</b></button>
+                      </div>
+                      <div class="obs-seg" id="diHealthRangeSeg">
+                        <button type="button" class="is-active" data-hrange="live" onclick="setHealthHistoryRange('live')">Live</button>
+                        <button type="button" data-hrange="1h" onclick="setHealthHistoryRange('1h')">1h</button>
+                        <button type="button" data-hrange="24h" onclick="setHealthHistoryRange('24h')">24h</button>
+                        <button type="button" data-hrange="7d" onclick="setHealthHistoryRange('7d')">7d</button>
+                      </div>
+                    </div>
+                    <div class="di-svg-wrap" style="height:192px;">
+                      <svg id="diMultiChartSvg" viewBox="0 0 680 192" preserveAspectRatio="none"></svg>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- CPU -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">CPU</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item pkg-expand-row">
+                      <div class="pkg-home-row-left" style="width:100%;">
+                        <span class="pkg-color-ico is-sky is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/></svg>
+                        </span>
+                        <div class="setting-label-col" style="flex:1; min-width:0;">
+                          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                            <span class="setting-label-bold">Processor &amp; Usage</span>
+                            <span class="di-val-pill is-sky" id="diCpuPctPill">--%</span>
+                          </div>
+                          <span class="setting-label-sub" id="sysCpuModel">Detecting SoC...</span>
+                          <div class="di-meter-track"><i id="diCpuBarFill" class="is-sky" style="width:0%;"></i></div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left" style="width:100%;">
+                        <span class="pkg-color-ico is-indigo is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                        </span>
+                        <div class="setting-label-col" style="flex:1; min-width:0;">
+                          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                            <span class="setting-label-bold">Frequency</span>
+                            <span class="di-val-pill is-violet" id="diCpuFreqVal">--</span>
+                          </div>
+                          <span class="setting-label-sub" id="diCpuFreqSub">Clock speed scaling status</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left" style="width:100%;">
+                        <span class="pkg-color-ico is-emerald is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+                        </span>
+                        <div class="setting-label-col" style="flex:1; min-width:0;">
+                          <span class="setting-label-bold">Load Average</span>
+                          <span class="setting-label-sub" id="sysLoadAvg" style="font-family:var(--font-mono);">--</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- MEMORY -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Memory</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item pkg-expand-row">
+                      <div class="pkg-home-row-left" style="width:100%;">
+                        <span class="pkg-color-ico is-emerald is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10v4M10 10v4M14 10v4M18 10v4"/></svg>
+                        </span>
+                        <div class="setting-label-col" style="flex:1; min-width:0;">
+                          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                            <span class="setting-label-bold">Physical RAM</span>
+                            <span class="di-val-pill is-emerald" id="diRamPctPill">--%</span>
+                          </div>
+                          <span class="setting-label-sub" id="sysRamSub">--</span>
+                          <div class="di-meter-track"><i id="diRamBarFill" class="is-emerald" style="width:0%;"></i></div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item pkg-expand-row">
+                      <div class="pkg-home-row-left" style="width:100%;">
+                        <span class="pkg-color-ico is-violet is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
+                        </span>
+                        <div class="setting-label-col" style="flex:1; min-width:0;">
+                          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                            <span class="setting-label-bold">ZRAM</span>
+                            <span class="di-val-pill is-violet" id="diZramPctPill">--%</span>
+                          </div>
+                          <span class="setting-label-sub" id="sysZramSub">--</span>
+                          <div class="di-meter-track"><i id="diZramBarFill" class="is-violet" style="width:0%;"></i></div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- THERMAL SENSORS -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">
+                    <span>Thermal Sensors</span>
+                    <span id="sysThermalCount" style="font-size:11px; color:var(--text-dim); font-family:var(--font-mono); font-weight:normal;">0 Zones</span>
+                  </div>
+                  <div id="sysThermalsContainer" class="di-thermal-grid mn-surface-group" style="padding:10px;">
+                    <!-- Populated dynamically via renderDeviceInfoThermals -->
+                  </div>
+                </div>
+
+                <!-- STORAGE -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Storage</div>
+                  <div id="sysStorageContainer" class="mn-surface-group">
+                    <!-- Populated dynamically via renderDeviceInfoStorage -->
+                  </div>
+                </div>
+
+                <!-- NETWORK PORTS -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Network Ports</div>
+                  <div id="sysPortsContainer" class="mn-surface-group">
+                    <!-- Populated dynamically via renderDeviceInfoPorts -->
+                  </div>
+                </div>
+
+                <!-- NETWORK ADDRESSES -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">
+                    <span>Network</span>
+                    <span style="font-size:10.5px; color:var(--text-dim); font-weight:500;">Tap row to copy</span>
+                  </div>
+                  <div id="sysNetworkContainer" class="mn-surface-group">
+                    <!-- Populated dynamically via renderDeviceInfoNetwork -->
+                  </div>
+                </div>
+
+                <!-- POWER OUTAGE HISTORY -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">
+                    <span>Power Outage History</span>
+                    <span id="hwPowerStatusMeta" style="font-size:10px; color:var(--text-dim); font-family:var(--font-mono); font-weight:600;">--</span>
+                  </div>
+                  <div class="mn-surface-group" id="hwPowerStateContainer">
+                    <div class="mn-center-loader"><svg class="maxnet-router-mark mn-loader-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g class="router-m-group"><g fill="none" stroke-linecap="round"><circle class="wifi-dot mono-fill" cx="240" cy="144" r="6"/><path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5"/><path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5"/></g><rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)"/><rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)"/><path class="mono-fill" d="M 102 108 L 150 108 L 240 198 L 330 108 L 378 108 L 378 232 L 332 232 L 332 162 L 240 244 L 148 162 L 148 232 L 102 232 Z"/><rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19"/><circle class="cutout-fill led-1" cx="314" cy="263" r="3"/><circle class="cutout-fill led-2" cx="328" cy="263" r="3"/><circle class="cutout-fill led-pwr" cx="352" cy="263" r="4.5"/></g></svg><span class="mn-loader-text">Loading...</span></div>
+                  </div>
+                </div>
+
+                <!-- LIVE VOLTAGE & CURRENT / USB POWER GRAPHS -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">
+                    <span>Voltage &amp; Current Graphs</span>
+                    <span id="hwHistStoragePill" style="font-size:10px; color:var(--text-dim); font-family:var(--font-mono); font-weight:600;">tmpfs · -- / 32 KB</span>
+                  </div>
+                  <div class="mn-surface-group di-chart-card">
+                    <div class="di-chart-head">
+                      <div class="di-multi-legend" id="hwRailLegend"></div>
+                      <div class="obs-seg" id="hwRangeSeg">
+                        <button type="button" class="is-active" data-hwrange="live" onclick="setHwHistoryRange('live')">Live</button>
+                        <button type="button" data-hwrange="1h" onclick="setHwHistoryRange('1h')">1h</button>
+                      </div>
+                    </div>
+                    <div class="di-mini-head" style="margin-top:2px;">
+                      <span class="di-mini-title"><i style="background:#f59e0b;"></i>Voltage Rails <span style="opacity:.65; font-weight:500;">(V)</span></span>
+                      <b id="hwVoltRangeVal" style="font-size:10.5px; color:var(--text-dim);">--</b>
+                    </div>
+                    <div class="di-svg-wrap" style="height:132px;">
+                      <svg id="hwVoltChartSvg" viewBox="0 0 680 132" preserveAspectRatio="none"></svg>
+                    </div>
+                  </div>
+                </div>
+                <div class="di-charts-grid" style="margin-bottom:12px;">
+                  <div class="di-mini-chart di-span-full">
+                    <div class="di-mini-head">
+                      <span class="di-mini-title"><i style="background:#06b6d4;"></i><span id="hwCurrChartTitle">Current / USB Power Budget</span> <span style="opacity:.65; font-weight:500;">(mA)</span></span>
+                      <b id="hwCurrLatestVal">-- mA</b>
+                    </div>
+                    <div class="di-svg-wrap" style="height:86px;">
+                      <svg id="hwCurrChartSvg" viewBox="0 0 640 86" preserveAspectRatio="none"></svg>
+                    </div>
+                    <div id="hwCurrChartNote" style="font-size:10.5px; color:var(--text-dim); margin-top:4px;">Checking inline current sensors...</div>
+                  </div>
+                </div>
+
+                <!-- POWER RAILS, VOLTAGE & CURRENT SENSORS -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Voltage, Current &amp; Power Rails</div>
+                  <div id="hwPowerRailsContainer" class="mn-surface-group">
+                    <div class="mn-center-loader"><svg class="maxnet-router-mark mn-loader-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g class="router-m-group"><g fill="none" stroke-linecap="round"><circle class="wifi-dot mono-fill" cx="240" cy="144" r="6"/><path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5"/><path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5"/></g><rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)"/><rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)"/><path class="mono-fill" d="M 102 108 L 150 108 L 240 198 L 330 108 L 378 108 L 378 232 L 332 232 L 332 162 L 240 244 L 148 162 L 148 232 L 102 232 Z"/><rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19"/><circle class="cutout-fill led-1" cx="314" cy="263" r="3"/><circle class="cutout-fill led-2" cx="328" cy="263" r="3"/><circle class="cutout-fill led-pwr" cx="352" cy="263" r="4.5"/></g></svg><span class="mn-loader-text">Loading...</span></div>
+                  </div>
+                </div>
+
+                <!-- ATTACHED USB HARDWARE & BUSES -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">USB Buses &amp; Devices</div>
+                  <div id="hwUsbDevicesContainer" class="mn-surface-group">
+                    <div class="mn-center-loader"><svg class="maxnet-router-mark mn-loader-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g class="router-m-group"><g fill="none" stroke-linecap="round"><circle class="wifi-dot mono-fill" cx="240" cy="144" r="6"/><path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5"/><path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5"/></g><rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)"/><rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)"/><path class="mono-fill" d="M 102 108 L 150 108 L 240 198 L 330 108 L 378 108 L 378 232 L 332 232 L 332 162 L 240 244 L 148 162 L 148 232 L 102 232 Z"/><rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19"/><circle class="cutout-fill led-1" cx="314" cy="263" r="3"/><circle class="cutout-fill led-2" cx="328" cy="263" r="3"/><circle class="cutout-fill led-pwr" cx="352" cy="263" r="4.5"/></g></svg><span class="mn-loader-text">Loading...</span></div>
+                  </div>
+                </div>
+
+                <!-- RADIOS, LED CHANNELS & GPIOS -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Radios, LED Channels &amp; Buttons</div>
+                  <div id="hwInventoryContainer" class="mn-surface-group">
+                    <div class="mn-center-loader"><svg class="maxnet-router-mark mn-loader-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g class="router-m-group"><g fill="none" stroke-linecap="round"><circle class="wifi-dot mono-fill" cx="240" cy="144" r="6"/><path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5"/><path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5"/></g><rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)"/><rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)"/><path class="mono-fill" d="M 102 108 L 150 108 L 240 198 L 330 108 L 378 108 L 378 232 L 332 232 L 332 162 L 240 244 L 148 162 L 148 232 L 102 232 Z"/><rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19"/><circle class="cutout-fill led-1" cx="314" cy="263" r="3"/><circle class="cutout-fill led-2" cx="328" cy="263" r="3"/><circle class="cutout-fill led-pwr" cx="352" cy="263" r="4.5"/></g></svg><span class="mn-loader-text">Loading...</span></div>
+                  </div>
+                </div>
+
+                <!-- KERNEL TELEMETRY (UNIQUE STATS ONLY) -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Kernel Telemetry</div>
+                  <div id="hwKernelTelemetryInfo" class="mn-surface-group">
+                    <div class="mn-center-loader"><svg class="maxnet-router-mark mn-loader-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g class="router-m-group"><g fill="none" stroke-linecap="round"><circle class="wifi-dot mono-fill" cx="240" cy="144" r="6"/><path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5"/><path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5"/></g><rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)"/><rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)"/><path class="mono-fill" d="M 102 108 L 150 108 L 240 198 L 330 108 L 378 108 L 378 232 L 332 232 L 332 162 L 240 244 L 148 162 L 148 232 L 102 232 Z"/><rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19"/><circle class="cutout-fill led-1" cx="314" cy="263" r="3"/><circle class="cutout-fill led-2" cx="328" cy="263" r="3"/><circle class="cutout-fill led-pwr" cx="352" cy="263" r="4.5"/></g></svg><span class="mn-loader-text">Loading...</span></div>
+                  </div>
+                </div>
+
+                <!-- SYSTEM & BUILD (MERGED FROM SYSTEM & FIRMWARE + ABOUT THIS BUILD) -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">System &amp; Build</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <div class="snc-icon-box" style="width:32px; height:32px; min-width:32px; padding:4px; background:var(--card-inner); border:1px solid var(--border-main); border-radius:9px; color:var(--text-main);">
+                          <svg class="topo-brand-logo maxnet-router-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="MaxNet" style="width:100%; height:100%; display:block; stroke:none; fill:none;">
+                            <g class="router-m-group">
+                              <g fill="none" stroke-linecap="round">
+                                <circle fill="var(--text-main)" stroke="none" cx="240" cy="144" r="6" />
+                                <path stroke="var(--text-main)" fill="none" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5" />
+                                <path stroke="var(--text-main)" fill="none" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5" />
+                                <path stroke="var(--text-main)" fill="none" d="M 197 101 A 60 60 0 0 1 283 101" stroke-width="6.5" />
+                              </g>
+                              <rect fill="var(--text-main)" stroke="none" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)" />
+                              <rect fill="var(--text-main)" stroke="none" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)" />
+                              <path fill="var(--text-main)" stroke="none" d="M 108 248 L 130 112 L 160 112 L 240 196 L 320 112 L 350 112 L 372 248 L 340 248 L 324 148 L 240 230 L 156 148 L 140 248 Z" />
+                              <polygon fill="var(--card-inner)" stroke="none" points="107,204 152,177 150,186 105,213" />
+                              <path stroke="var(--card-inner)" fill="none" d="M 144 126 L 240 214 L 336 126" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
+                              <rect fill="var(--text-main)" stroke="none" x="94" y="244" width="292" height="38" rx="19" />
+                              <rect fill="var(--card-inner)" stroke="none" x="122" y="259" width="36" height="8" rx="4" />
+                              <circle fill="var(--card-inner)" stroke="none" cx="314" cy="263" r="2.8" />
+                              <circle fill="var(--card-inner)" stroke="none" cx="327" cy="263" r="2.8" />
+                              <circle fill="var(--card-inner)" stroke="none" cx="340" cy="263" r="2.8" />
+                              <circle fill="var(--card-inner)" stroke="none" cx="356" cy="263" r="4.2" />
+                              <rect fill="var(--text-main)" stroke="none" x="128" y="285" width="26" height="4" rx="2" />
+                              <rect fill="var(--text-main)" stroke="none" x="326" y="285" width="26" height="4" rx="2" />
+                            </g>
+                          </svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">MaxNet Version</span>
+                          <span class="setting-label-sub" id="aboutBuildVersion" style="font-family:var(--font-mono);">--</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-indigo is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Router Model</span>
+                          <span class="setting-label-sub" id="sysBoardModel">MAXNET Gateway AX6000</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-rose is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Kernel Version</span>
+                          <span class="setting-label-sub" id="sysKernelVersion" style="font-family:var(--font-mono);">Linux 6.18</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-emerald is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Uptime &amp; Clock</span>
+                          <span class="setting-label-sub" id="sysUptimeClock">--</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- TAB 2: SETTINGS (ONLY CONTROLS & TUNING, NO INFO WALLS) -->
+              <div id="dhwTabSettings" style="display:none; flex-direction:column;">
+                <!-- STATUS LED SETUP -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Status LED Setup</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-emerald is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Intelligent Status LED Policy</span>
+                          <span class="setting-label-sub">Red on boot, blinking blue awaiting internet, green online, purple on 3s menu</span>
+                        </div>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch">
+                          <input type="checkbox" id="hwLedAutoToggle" checked onchange="toggleHwLedAuto(this.checked)">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+                    <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('led_profile')">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-violet is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">LED Operating Profile</span>
+                          <span class="setting-label-sub" id="disp_led_profile">Auto Gateway Intelligence &bull; Dynamic network &amp; boot state</span>
+                        </div>
+                      </div>
+                      <div class="setting-control-col"><svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                    <div class="setting-row-item setting-clickable-row" id="rowHwLedQuiet" onclick="openSettingModal('led_quiet_hours')">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-indigo is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">LED Quiet Hours (Night Schedule)</span>
+                          <span class="setting-label-sub" id="disp_led_quiet_hours">Disabled &bull; LEDs active 24/7</span>
+                        </div>
+                      </div>
+                      <div class="setting-control-col"><svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- USB POWER & VBUS CONTROL -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">USB Power &amp; VBUS Control</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-cyan is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><path d="M12 2v7"/><path d="M8 7v3a4 4 0 0 0 8 0V7"/><path d="M6 7h12"/><path d="M10 17l2 5 2-5"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">USB Port Power (VBUS)</span>
+                          <span class="setting-label-sub" id="usbVbusPowerSub">Turn USB 5V VBUS power ON or OFF</span>
+                        </div>
+                      </div>
+                      <div class="toggle-wrap-cell">
+                        <label class="toggle-switch" title="Turn USB VBUS Power ON or OFF">
+                          <input type="checkbox" id="usbVbusPowerToggle" checked onchange="toggleUsbVbusPower(this.checked, this)">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-amber is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Power Cycle USB (VBUS)</span>
+                          <span class="setting-label-sub">Cut and restore USB port power to recover hung modems or drives</span>
+                        </div>
+                      </div>
+                      <div class="setting-control-col">
+                        <button type="button" class="round-action-btn" title="Power Cycle USB Hub (VBUS Reset)" onclick="powerCycleUsbHub()" style="color:#f59e0b; border-color:rgba(245,158,11,0.35);">
+                          <svg viewBox="0 0 24 24"><path d="M12 2v7"/><path d="M8 7v3a4 4 0 0 0 8 0V7"/><path d="M6 7h12"/><path d="M10 17l2 5 2-5"/><circle cx="12" cy="14" r="1"/></svg>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- RESET BUTTON GESTURES -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Reset Button Gestures</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('reset_press_10s')">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-rose is-sm" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg></span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Long Press (25 Seconds)</span>
+                          <span class="setting-label-sub" id="disp_reset_press_10s">Factory Reset (25s hold &bull; Cannot be disabled)</span>
+                        </div>
+                      </div>
+                      <div class="setting-control-col"><svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                    <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('reset_single_click')">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-sky is-sm" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/></svg></span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Single Click (&lt; 2 Seconds)</span>
+                          <span class="setting-label-sub" id="disp_reset_single_click">Disabled</span>
+                        </div>
+                      </div>
+                      <div class="setting-control-col"><svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                    <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('reset_double_click')">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-emerald is-sm" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><circle cx="16" cy="12" r="4"/></svg></span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Double Click (2x Push within 2s)</span>
+                          <span class="setting-label-sub" id="disp_reset_double_click">Switch Main Router &lt;-&gt; AP Mode (Default)</span>
+                        </div>
+                      </div>
+                      <div class="setting-control-col"><svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                    <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('reset_triple_click')">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-violet is-sm" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.5"/><circle cx="12" cy="12" r="2.5"/><circle cx="19" cy="12" r="2.5"/></svg></span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Triple Click (3x Push within 2s)</span>
+                          <span class="setting-label-sub" id="disp_reset_triple_click">Disabled</span>
+                        </div>
+                      </div>
+                      <div class="setting-control-col"><svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                    <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px;">
+                      <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                        <div class="pkg-home-row-left">
+                          <span class="pkg-color-ico is-emerald is-sm" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 12h16"/><path d="m14 6 6 6-6 6"/><circle cx="6" cy="12" r="2" fill="currentColor" stroke="none"/></svg></span>
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Multi-Push Mode Switcher (1x–6x)</span>
+                            <span class="setting-label-sub">3s hold = Purple LED menu &bull; 1x–6x push &bull; 3s confirm &bull; 25s Reset</span>
+                          </div>
+                        </div>
+                        <div class="toggle-wrap-cell">
+                          <label class="toggle-switch">
+                            <input type="checkbox" id="hwMultiModeToggle" onchange="toggleMultiModeSwitch(this.checked)">
+                            <span class="toggle-slider"></span>
+                          </label>
+                        </div>
+                      </div>
+                      <div class="mn-mode-legend-grid">
+                        <span class="mn-mode-chip"><b>1x</b> Router · MAXNET-XXXX</span>
+                        <span class="mn-mode-chip"><b>2x</b> Mesh · MAXNET-MS-XXXX</span>
+                        <span class="mn-mode-chip"><b>3x</b> AP · MAXNET-AP-XXXX</span>
+                        <span class="mn-mode-chip"><b>4x</b> Repeater · MAXNET-RP-XXXX</span>
+                        <span class="mn-mode-chip"><b>5x</b> Bridge · MAXNET-BR-XXXX</span>
+                        <span class="mn-mode-chip"><b>6x</b> WISP · MAXNET-WS-XXXX</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- GPIO PIN MAPPING (USB VBUS & STATUS LEDS) -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">GPIO Pin Mapping (VBUS &amp; LEDs)</div>
+                  <div id="hwGpioMapContainer" class="mn-surface-group mn-gpio-card">
+                    <div class="mn-gpio-row">
+                      <div class="mn-gpio-meta">
+                        <span class="mn-gpio-dot is-vbus"></span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">USB VBUS Pin</span>
+                          <span class="setting-label-sub" id="hwGpioVbusHint">Use switch in USB Power section above</span>
+                        </div>
+                      </div>
+                      <div class="mn-gpio-ctrl">
+                        <input type="number" id="hwGpioVbusInput" class="mn-kern-select mn-gpio-in" placeholder="Auto" min="0" max="2048" aria-label="USB VBUS GPIO pin number">
+                        <span class="mn-gpio-pin-tag">PIN</span>
+                      </div>
+                    </div>
+                    <div class="mn-gpio-row">
+                      <div class="mn-gpio-meta">
+                        <span class="mn-gpio-dot is-red"></span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Red LED</span>
+                          <span class="setting-label-sub" id="hwGpioRedHint">Auto-detect</span>
+                        </div>
+                      </div>
+                      <div class="mn-gpio-ctrl">
+                        <input type="number" id="hwGpioRedInput" class="mn-kern-select mn-gpio-in" placeholder="Auto" min="0" max="2048">
+                        <label class="toggle-switch toggle-switch-sm" title="Live test Red LED ON/OFF">
+                          <input type="checkbox" id="hwGpioTestRed" onchange="testHwGpioPin('red', this.checked, this)">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+                    <div class="mn-gpio-row">
+                      <div class="mn-gpio-meta">
+                        <span class="mn-gpio-dot is-green"></span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Green LED</span>
+                          <span class="setting-label-sub" id="hwGpioGreenHint">Auto-detect</span>
+                        </div>
+                      </div>
+                      <div class="mn-gpio-ctrl">
+                        <input type="number" id="hwGpioGreenInput" class="mn-kern-select mn-gpio-in" placeholder="Auto" min="0" max="2048">
+                        <label class="toggle-switch toggle-switch-sm" title="Live test Green LED ON/OFF">
+                          <input type="checkbox" id="hwGpioTestGreen" onchange="testHwGpioPin('green', this.checked, this)">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+                    <div class="mn-gpio-row">
+                      <div class="mn-gpio-meta">
+                        <span class="mn-gpio-dot is-blue"></span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Blue LED</span>
+                          <span class="setting-label-sub" id="hwGpioBlueHint">Auto-detect</span>
+                        </div>
+                      </div>
+                      <div class="mn-gpio-ctrl">
+                        <input type="number" id="hwGpioBlueInput" class="mn-kern-select mn-gpio-in" placeholder="Auto" min="0" max="2048">
+                        <label class="toggle-switch toggle-switch-sm" title="Live test Blue LED ON/OFF">
+                          <input type="checkbox" id="hwGpioTestBlue" onchange="testHwGpioPin('blue', this.checked, this)">
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                    </div>
+                    <div class="mn-kern-actions mn-gpio-foot">
+                      <span class="mn-gpio-chips" id="hwGpioChipsHint">Chip info loading...</span>
+                      <div class="mn-gpio-btns">
+                        <button type="button" class="mh-btn btn-ghost" id="hwGpioRestoreBtn" onclick="stopHwGpioTest()" style="display:none; font-size:11px; padding:6px 10px;">Restore LEDs</button>
+                        <button type="button" class="mh-btn btn-ghost" onclick="resetHwGpioMap()" style="font-size:11px; padding:7px 12px;">Auto-Detect</button>
+                        <button type="button" class="mn-btn mn-btn-primary" onclick="saveHwGpioMap()" style="font-size:12px; height:34px; padding:0 16px;">Save &amp; Apply</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- KERNEL LIVE TUNING (CONTROLS ONLY) -->
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Kernel Live Tuning</div>
+                  <div id="hwKernelTuningContainer" class="mn-surface-group">
+                    <div class="mn-center-loader"><svg class="maxnet-router-mark mn-loader-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g class="router-m-group"><g fill="none" stroke-linecap="round"><circle class="wifi-dot mono-fill" cx="240" cy="144" r="6"/><path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5"/><path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5"/></g><rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)"/><rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)"/><path class="mono-fill" d="M 102 108 L 150 108 L 240 198 L 330 108 L 378 108 L 378 232 L 332 232 L 332 162 L 240 244 L 148 162 L 148 232 L 102 232 Z"/><rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19"/><circle class="cutout-fill led-1" cx="314" cy="263" r="3"/><circle class="cutout-fill led-2" cx="328" cy="263" r="3"/><circle class="cutout-fill led-pwr" cx="352" cy="263" r="4.5"/></g></svg><span class="mn-loader-text">Loading...</span></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>

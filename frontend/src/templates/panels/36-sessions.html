@@ -1,0 +1,27 @@
+<!-- MAXNET Router OS — Panel: acc-sessions | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 8. DEDICATED ACTIVE SESSIONS & SECURITY VIEW -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-sessions">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-sessions')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#ef4444;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+              </div>
+              <span class="acc-main-title">Active Sessions &amp; Sign Out</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge emerald" id="sessionsStatusBadge">AUTHENTICATED</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <div class="mn-grp-block">
+                <div class="setting-section-header">Active Sessions</div>
+                <div id="activeSessionsFlatList" class="mn-surface-group">
+                  <!-- Populated dynamically via fetchActiveSessions with active device on top -->
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+

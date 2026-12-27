@@ -1,3 +1,7 @@
+// MAXNET Router OS — main
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -31,8 +35,23 @@ const (
 )
 
 type WSClient struct {
-	conn net.Conn
-	mu   sync.Mutex
+	conn      net.Conn
+	mu        sync.Mutex
+	hidden    bool
+	send      chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (c *WSClient) close() {
+	c.closeOnce.Do(func() {
+		if c.done != nil {
+			close(c.done)
+		}
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
+	})
 }
 
 type Hub struct {
@@ -45,38 +64,85 @@ var hub = &Hub{
 }
 
 func (h *Hub) Add(c *WSClient) {
+	if c.send == nil {
+		c.send = make(chan []byte, 8)
+	}
+	if c.done == nil {
+		c.done = make(chan struct{})
+	}
 	h.mu.Lock()
 	h.clients[c] = true
 	h.mu.Unlock()
+	h.startWriter(c)
+}
+
+func (h *Hub) TryReserve(maxClients int) (*WSClient, bool) {
+	c := &WSClient{
+		send: make(chan []byte, 8),
+		done: make(chan struct{}),
+	}
+	h.mu.Lock()
+	if len(h.clients) >= maxClients {
+		h.mu.Unlock()
+		return nil, false
+	}
+	h.clients[c] = true
+	h.mu.Unlock()
+	return c, true
+}
+
+func (h *Hub) startWriter(c *WSClient) {
+	go func() {
+		for {
+			select {
+			case <-c.done:
+				return
+			case msg := <-c.send:
+				c.mu.Lock()
+				conn := c.conn
+				var err error
+				if conn != nil {
+					err = sendWSFrame(conn, msg)
+				}
+				c.mu.Unlock()
+				if err != nil {
+					h.Remove(c)
+					return
+				}
+			}
+		}
+	}()
 }
 
 func (h *Hub) Remove(c *WSClient) {
 	h.mu.Lock()
-	if _, ok := h.clients[c]; ok {
+	_, ok := h.clients[c]
+	if ok {
 		delete(h.clients, c)
-		_ = c.conn.Close()
 	}
 	h.mu.Unlock()
+	if ok {
+		c.close()
+	}
 }
 
 func (h *Hub) Broadcast(msg []byte) {
 	h.mu.RLock()
-	clients := make([]*WSClient, 0, len(h.clients))
+	defer h.mu.RUnlock()
 	for c := range h.clients {
-		clients = append(clients, c)
-	}
-	h.mu.RUnlock()
-	for _, c := range clients {
-		go func(client *WSClient) {
-			// Drop tick cleanly if previous write is still draining to avoid goroutine pileups
-			if !client.mu.TryLock() {
-				return
+		select {
+		case c.send <- msg:
+		default:
+			// Drop oldest queued message so slow tabs never accumulate goroutines or stall broadcasts
+			select {
+			case <-c.send:
+			default:
 			}
-			defer client.mu.Unlock()
-			if err := sendWSFrame(client.conn, msg); err != nil {
-				go h.Remove(client)
+			select {
+			case c.send <- msg:
+			default:
 			}
-		}(c)
+		}
 	}
 }
 
@@ -84,6 +150,21 @@ func (h *Hub) Count() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return len(h.clients)
+}
+
+func (h *Hub) VisibleCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	n := 0
+	for c := range h.clients {
+		c.mu.Lock()
+		vis := !c.hidden
+		c.mu.Unlock()
+		if vis {
+			n++
+		}
+	}
+	return n
 }
 
 func sendWSFrame(conn net.Conn, payload []byte) error {
@@ -188,17 +269,27 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Enforce active client cap atomically BEFORE hijacking HTTP connection.
+	const maxWSClients = 32
+	client, ok := hub.TryReserve(maxWSClients)
+	if !ok {
+		http.Error(w, `{"error":"Too many connections"}`, http.StatusTooManyRequests)
+		return
+	}
+
 	h := sha1.New()
 	h.Write([]byte(key + wsGUID))
 	accept := base64.StdEncoding.EncodeToString(h.Sum(nil))
 
 	hj, ok := w.(http.Hijacker)
 	if !ok {
+		hub.Remove(client)
 		http.Error(w, "Webserver doesn't support hijacking", http.StatusInternalServerError)
 		return
 	}
 	conn, bufrw, err := hj.Hijack()
 	if err != nil {
+		hub.Remove(client)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -209,13 +300,16 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		"Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
 
 	if _, err := bufrw.WriteString(handshake); err != nil {
+		hub.Remove(client)
 		_ = conn.Close()
 		return
 	}
 	_ = bufrw.Flush()
 
-	client := &WSClient{conn: conn}
-	hub.Add(client)
+	client.mu.Lock()
+	client.conn = conn
+	client.mu.Unlock()
+	hub.startWriter(client)
 	defer hub.Remove(client)
 
 	// Send initial greeting & full status snapshot
@@ -226,13 +320,22 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	client.mu.Unlock()
 
 	const maxWSFrameBytes = 64 * 1024
+	const wsReadTimeout = 120 * time.Second
 
-	// Reader loop for keepalive pings / incoming client commands
-	reader := bufio.NewReader(conn)
+	// Reader loop for keepalive pings / incoming client commands (preserve any pipelined bytes buffered during HTTP upgrade)
+	reader := bufrw.Reader
+	lastAuthCheck := time.Now()
 	for {
+		_ = conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
 		b1, err := reader.ReadByte()
 		if err != nil {
 			break
+		}
+		if time.Since(lastAuthCheck) > 30*time.Second {
+			if !isTokenValid(token) {
+				break
+			}
+			lastAuthCheck = time.Now()
 		}
 		b2, err := reader.ReadByte()
 		if err != nil {
@@ -298,12 +401,20 @@ func handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		} else if opcode == 0x01 { // Text
 			var req map[string]interface{}
 			if err := json.Unmarshal(payload, &req); err == nil {
-				if act, ok := req["action"].(string); ok && (act == "status" || act == "sync") {
-					fullStatus := getFullStatusSnapshot()
-					if len(fullStatus) > 0 {
-						client.mu.Lock()
-						_ = sendWSFrame(conn, fullStatus)
-						client.mu.Unlock()
+				if act, ok := req["action"].(string); ok {
+					if act == "vis" {
+						if hid, ok2 := req["hidden"].(bool); ok2 {
+							client.mu.Lock()
+							client.hidden = hid
+							client.mu.Unlock()
+						}
+					} else if act == "status" || act == "sync" {
+						fullStatus := getFullStatusSnapshot()
+						if len(fullStatus) > 0 {
+							client.mu.Lock()
+							_ = sendWSFrame(conn, fullStatus)
+							client.mu.Unlock()
+						}
 					}
 				}
 			}
@@ -330,7 +441,7 @@ type TelemetryPayload struct {
 	ActiveUplink  string  `json:"active_uplink"`
 }
 
-var (
+type telemetrySampler struct {
 	prevWork         uint64
 	prevTotal        uint64
 	cpuMu            sync.Mutex
@@ -339,11 +450,16 @@ var (
 	prevTime         time.Time
 	prevTrafficIface string
 	trafficMu        sync.Mutex
+}
+
+var (
+	defaultTelemetrySampler telemetrySampler
+	apTelemetrySampler      telemetrySampler
 )
 
-func readCPU() float64 {
-	cpuMu.Lock()
-	defer cpuMu.Unlock()
+func (s *telemetrySampler) readCPU() float64 {
+	s.cpuMu.Lock()
+	defer s.cpuMu.Unlock()
 	f, err := os.Open("/proc/stat")
 	if err != nil {
 		return 0
@@ -372,19 +488,26 @@ func readCPU() float64 {
 			work := user + nice + sys + irq + softirq
 			total := work + idle + iowait
 
-			if prevTotal > 0 && total > prevTotal {
-				dWork := float64(work - prevWork)
-				dTotal := float64(total - prevTotal)
-				prevWork = work
-				prevTotal = total
-				pct := (dWork / dTotal) * 100
+			if s.prevTotal > 0 && total > s.prevTotal {
+				var dWork uint64
+				if work >= s.prevWork {
+					dWork = work - s.prevWork
+				}
+				dTotal := float64(total - s.prevTotal)
+				s.prevWork = work
+				s.prevTotal = total
+				pct := (float64(dWork) / dTotal) * 100
 				return math.Round(pct*10) / 10
 			}
-			prevWork = work
-			prevTotal = total
+			s.prevWork = work
+			s.prevTotal = total
 		}
 	}
 	return 0
+}
+
+func readCPU() float64 {
+	return defaultTelemetrySampler.readCPU()
 }
 
 func readMem() (ramPct float64, usedMb, totalMb int, zramPct float64) {
@@ -423,8 +546,11 @@ func readMem() (ramPct float64, usedMb, totalMb int, zramPct float64) {
 		memAvail = memFree + buffers + cached
 	}
 	totalMb = int(memTotal / 1024)
+	if memAvail > memTotal {
+		memAvail = memTotal
+	}
 	usedMb = int((memTotal - memAvail) / 1024)
-	if memTotal > 0 {
+	if totalMb > 0 {
 		ramPct = math.Round((float64(usedMb)/float64(totalMb))*1000) / 10
 	}
 	if swapTotal > 0 {
@@ -537,7 +663,7 @@ func computeTrafficRateMbps(prevIface, activeIface string, prevT, now time.Time,
 	return rx, tx
 }
 
-func readTraffic() (rxMbps, txMbps float64, totalRx, totalTx uint64, activeIface string) {
+func (s *telemetrySampler) readTraffic() (rxMbps, txMbps float64, totalRx, totalTx uint64, activeIface string) {
 	activeIface = detectActiveUplinkIface()
 
 	f, err := os.Open("/proc/net/dev")
@@ -556,18 +682,22 @@ func readTraffic() (rxMbps, txMbps float64, totalRx, totalTx uint64, activeIface
 				totalRx, _ = strconv.ParseUint(parts[0], 10, 64)
 				totalTx, _ = strconv.ParseUint(parts[8], 10, 64)
 
-				trafficMu.Lock()
-				rxMbps, txMbps = computeTrafficRateMbps(prevTrafficIface, activeIface, prevTime, now, prevRx, totalRx, prevTx, totalTx)
-				prevTrafficIface = activeIface
-				prevRx = totalRx
-				prevTx = totalTx
-				prevTime = now
-				trafficMu.Unlock()
+				s.trafficMu.Lock()
+				rxMbps, txMbps = computeTrafficRateMbps(s.prevTrafficIface, activeIface, s.prevTime, now, s.prevRx, totalRx, s.prevTx, totalTx)
+				s.prevTrafficIface = activeIface
+				s.prevRx = totalRx
+				s.prevTx = totalTx
+				s.prevTime = now
+				s.trafficMu.Unlock()
 				break
 			}
 		}
 	}
 	return
+}
+
+func readTraffic() (rxMbps, txMbps float64, totalRx, totalTx uint64, activeIface string) {
+	return defaultTelemetrySampler.readTraffic()
 }
 
 func readClientsCount() int {
@@ -585,25 +715,14 @@ func readClientsCount() int {
 	return cnt
 }
 
-func getTelemetrySnapshot() TelemetryPayload {
-	cpu := readCPU()
+func (s *telemetrySampler) snapshot() TelemetryPayload {
+	cpu := s.readCPU()
 	ramPct, usedMb, totalMb, zramPct := readMem()
 	temp := readTemp()
-	rxM, txM, totRx, totTx, activeIf := readTraffic()
+	rxM, txM, totRx, totTx, activeIf := s.readTraffic()
 	clients := readClientsCount()
 
-	fw := firmwareVer
-	if data, err := os.ReadFile("/etc/maxnet_version"); err == nil {
-		lines := strings.Split(string(data), "\n")
-		for _, l := range lines {
-			if strings.HasPrefix(l, "VERSION=") {
-				v := strings.TrimPrefix(l, "VERSION=")
-				if v != "" {
-					fw = "v" + strings.TrimPrefix(v, "v")
-				}
-			}
-		}
-	}
+	fw := getCachedFirmwareVer()
 
 	comb := math.Round((rxM+txM)*100) / 100
 
@@ -627,6 +746,39 @@ func getTelemetrySnapshot() TelemetryPayload {
 	}
 }
 
+var (
+	fwVerCacheMu sync.Mutex
+	fwVerCacheV  string
+	fwVerCacheTS int64
+)
+
+func getCachedFirmwareVer() string {
+	now := time.Now().Unix()
+	fwVerCacheMu.Lock()
+	defer fwVerCacheMu.Unlock()
+	if fwVerCacheV != "" && now-fwVerCacheTS < 60 {
+		return fwVerCacheV
+	}
+	fw := firmwareVer
+	if data, err := os.ReadFile("/etc/maxnet_version"); err == nil {
+		for _, l := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(l, "VERSION=") {
+				v := strings.TrimSpace(strings.TrimPrefix(l, "VERSION="))
+				if v != "" {
+					fw = "v" + strings.TrimPrefix(v, "v")
+				}
+			}
+		}
+	}
+	fwVerCacheV = fw
+	fwVerCacheTS = now
+	return fw
+}
+
+func getTelemetrySnapshot() TelemetryPayload {
+	return defaultTelemetrySampler.snapshot()
+}
+
 func findActiveSessionToken() string {
 	entries, err := os.ReadDir("/tmp/sessions")
 	if err != nil {
@@ -640,12 +792,59 @@ func findActiveSessionToken() string {
 		if strings.HasPrefix(name, ".") || len(name) != 32 {
 			continue
 		}
+		if !isTokenValid(name) {
+			continue
+		}
 		return name
 	}
 	return ""
 }
 
+var (
+	statusCacheMu       sync.Mutex
+	statusCacheData     []byte
+	statusCacheAt       time.Time
+	statusCacheInflight bool
+	statusCacheWaitCh   chan struct{}
+)
+
+const fullStatusCacheTTL = 6 * time.Second
+
 func getFullStatusSnapshot() []byte {
+	statusCacheMu.Lock()
+	if len(statusCacheData) > 0 && time.Since(statusCacheAt) < fullStatusCacheTTL {
+		out := statusCacheData
+		statusCacheMu.Unlock()
+		return out
+	}
+	if statusCacheInflight {
+		ch := statusCacheWaitCh
+		statusCacheMu.Unlock()
+		<-ch
+		statusCacheMu.Lock()
+		out := statusCacheData
+		statusCacheMu.Unlock()
+		return out
+	}
+	ch := make(chan struct{})
+	statusCacheInflight = true
+	statusCacheWaitCh = ch
+	statusCacheMu.Unlock()
+
+	data := fetchFullStatusSnapshotUncached()
+
+	statusCacheMu.Lock()
+	if len(data) > 0 {
+		statusCacheData = data
+		statusCacheAt = time.Now()
+	}
+	statusCacheInflight = false
+	close(ch)
+	statusCacheMu.Unlock()
+	return data
+}
+
+func fetchFullStatusSnapshotUncached() []byte {
 	tok := findActiveSessionToken()
 	if tok == "" {
 		return nil
@@ -687,25 +886,101 @@ func (c *peekConn) Read(p []byte) (int, error) {
 
 type dualTLSListener struct {
 	net.Listener
-	tlsCfg *tls.Config
+	tlsCfg    *tls.Config
+	initOnce  sync.Once
+	conns     chan net.Conn
+	done      chan struct{}
+	closeOnce sync.Once
+	acceptErr error
+	errMu     sync.Mutex
+}
+
+func (l *dualTLSListener) ensureStarted() {
+	l.initOnce.Do(func() {
+		l.conns = make(chan net.Conn, 64)
+		l.done = make(chan struct{})
+		peekSem := make(chan struct{}, 64)
+		go func() {
+			defer l.closeOnce.Do(func() { close(l.done) })
+			for {
+				conn, err := l.Listener.Accept()
+				if err != nil {
+					l.errMu.Lock()
+					l.acceptErr = err
+					l.errMu.Unlock()
+					return
+				}
+				select {
+				case peekSem <- struct{}{}:
+				default:
+					_ = conn.Close()
+					continue
+				}
+				go func(c net.Conn) {
+					defer func() { <-peekSem }()
+					_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+					br := bufio.NewReader(c)
+					first, pErr := br.Peek(1)
+					_ = c.SetReadDeadline(time.Time{})
+					if pErr != nil {
+						_ = c.Close()
+						return
+					}
+					var wrapped net.Conn
+					if len(first) == 1 && first[0] == 0x16 && l.tlsCfg != nil {
+						wrapped = tls.Server(&peekConn{Conn: c, r: br}, l.tlsCfg)
+					} else {
+						wrapped = &peekConn{Conn: c, r: br}
+					}
+					select {
+					case l.conns <- wrapped:
+					case <-l.done:
+						_ = wrapped.Close()
+					}
+				}(conn)
+			}
+		}()
+	})
 }
 
 func (l *dualTLSListener) Accept() (net.Conn, error) {
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
+	l.ensureStarted()
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.done:
+		l.errMu.Lock()
+		err := l.acceptErr
+		l.errMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return nil, net.ErrClosed
 	}
-	br := bufio.NewReader(conn)
-	first, err := br.Peek(1)
-	if err == nil && len(first) == 1 && first[0] == 0x16 && l.tlsCfg != nil {
-		return tls.Server(&peekConn{Conn: conn, r: br}, l.tlsCfg), nil
-	}
-	return &peekConn{Conn: conn, r: br}, nil
+}
+
+func (l *dualTLSListener) Close() error {
+	l.ensureStarted()
+	err := l.Listener.Close()
+	l.closeOnce.Do(func() { close(l.done) })
+	return err
+}
+
+func runCmdTimeout(timeout time.Duration, name string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).Run()
+}
+
+func outputCmdTimeout(timeout time.Duration, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).Output()
 }
 
 func main() {
-	// Self-protect from kernel OOM killer immediately on start/respawn
-	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("-1000"), 0644)
+	// Clamp OOM score to -100 (matches rc.local & watchdog) to avoid kernel OOM deadlock on 512 MB routers
+	_ = os.WriteFile("/proc/self/oom_score_adj", []byte("-100"), 0644)
 
 	// Initialize CPU and Traffic baselines
 	readCPU()
@@ -717,6 +992,17 @@ func main() {
 	registerStorageRoutes(http.DefaultServeMux)
 	registerMeshHandlers()
 	registerLANNameHandlers()
+	registerObservatoryRoutes(http.DefaultServeMux)
+	registerHealthAndHardwareRoutes(http.DefaultServeMux)
+	registerDeviceInspectRoutes(http.DefaultServeMux)
+	registerDiagRoutes(http.DefaultServeMux)
+	registerPerfBenchRoutes(http.DefaultServeMux)
+	startDeviceNetScheduleLoop()
+	startDeviceQuotaLoop()
+	startObservatoryManager()
+	startHealthHistoryManager()
+	startAdblockAndBlocksManager()
+	startDaypartManager()
 	go startMeshDiscoveryServer()
 	go startMeshAutoDiscoveryLoop()
 	go startUSBADBProxy()
@@ -733,7 +1019,7 @@ func main() {
 		if data, err := os.ReadFile("/etc/maxnet_version"); err == nil {
 			for _, l := range strings.Split(string(data), "\n") {
 				if strings.HasPrefix(l, "VERSION=") {
-					fw = strings.TrimPrefix(l, "VERSION=")
+					fw = strings.Trim(strings.TrimSpace(strings.TrimPrefix(l, "VERSION=")), `"'`)
 				}
 			}
 		}
@@ -750,7 +1036,7 @@ func main() {
 		defer ticker.Stop()
 		counter := 0
 		for range ticker.C {
-			if hub.Count() == 0 {
+			if hub.VisibleCount() == 0 {
 				continue
 			}
 			counter++
@@ -769,7 +1055,7 @@ func main() {
 		}
 	}()
 
-	ln, err := net.Listen("tcp", wsPort)
+	ln, err := listenDualStack(wsPort)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Server listen failed: %v\n", err)
 		os.Exit(1)
@@ -785,9 +1071,16 @@ func main() {
 		fmt.Printf("[MAXNET-WSD] WebSocket Real-Time Telemetry Engine listening on %s (WS, WSS ready on cert)\n", wsPort)
 	}
 
+	// :7682 remains LAN-bound for peer-to-peer mesh RPC (10.0.0.1 <-> 10.0.0.229); fw4 blocks untrusted wwan/non-RFC1918 input.
+	secWrap := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		applyWebSecurityHeaders(w, r)
+		withGoAPICSRFGuard(http.DefaultServeMux).ServeHTTP(w, r)
+	})
 	srv := &http.Server{
+		Handler:           secWrap,
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		ErrorLog:          newRateLimitedTLSServerLogger(),
 	}
 	if err := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); err != nil {
 		fmt.Fprintf(os.Stderr, "Server failed: %v\n", err)

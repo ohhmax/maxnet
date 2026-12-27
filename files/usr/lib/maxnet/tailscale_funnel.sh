@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — tailscale_funnel
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Shared Tailscale Funnel controller for /cgi-bin/tailscale, /etc/init.d/tailscale, and /cgi-bin/device.
 
 TS_FUNNEL_CONF="/etc/tailscale_funnel.json"
@@ -112,6 +117,75 @@ apply_tailscale_funnel() {
         ''|*[!0-9]*) TS_FUNNEL_ERR="Invalid target port (must be 1-65535)."; return 1 ;;
     esac
     [ "$tport" -ge 1 ] && [ "$tport" -le 65535 ] || { TS_FUNNEL_ERR="Target port out of range (1-65535)."; return 1; }
+    local _dufs_p _dufs_bp _th_norm _is_local_th _lan_ip _oct_ok _tv6
+    _dufs_p=$(jq -r '.port // 5000' /etc/dufs.json 2>/dev/null || echo 5000)
+    case "$_dufs_p" in ''|*[!0-9]*) _dufs_p=5000 ;; esac
+    _dufs_bp=$((_dufs_p + 1))
+    _th_norm=$(printf '%s' "$thost" | tr 'A-Z' 'a-z' | tr -d '[]')
+    if printf '%s' "$_th_norm" | grep -Eq '^[0-9a-fx.]+$'; then
+        if printf '%s' "$_th_norm" | grep -Eq '^[0-9]+$|^0[0-9x]|\.(0[0-9]|0x)'; then
+            TS_FUNNEL_ERR="Non-canonical numeric host address blocked."
+            return 1
+        fi
+        if printf '%s' "$_th_norm" | grep -Eq '^[0-9.]+$'; then
+            _oct_ok=$(printf '%s' "$_th_norm" | awk -F. 'NF==4 && $1<=255 && $2<=255 && $3<=255 && $4<=255 {print 1}')
+            [ "$_oct_ok" = "1" ] || { TS_FUNNEL_ERR="Invalid IPv4 target host address."; return 1; }
+        fi
+    fi
+    _is_local_th=0
+    case "$_th_norm" in
+        0.*|127.*|localhost|*.localhost) _is_local_th=1 ;;
+        *:*)
+            _tv6=$(printf '%s\n' "$_th_norm" | awk '
+                function expand(s,   a, b, l, r, nl, nr, i, n, tail, oct, out) {
+                    if (s == "" || s ~ /[^0-9a-f:.]/ || index(s, ":::") > 0) return ""
+                    if (index(s, "::") > 0) {
+                        i = index(s, "::"); l = substr(s, 1, i - 1); r = substr(s, i + 2)
+                        if (index(r, "::") > 0) return ""
+                        nl = (l == "") ? 0 : split(l, a, ":"); nr = (r == "") ? 0 : split(r, b, ":")
+                    } else { nl = split(s, a, ":"); nr = 0 }
+                    n = 0; for (i = 1; i <= nl; i++) out[++n] = a[i]
+                    if (nr > 0 && index(b[nr], ".") > 0) {
+                        tail = b[nr]; nr--
+                        if (split(tail, oct, ".") != 4) return ""
+                        for (i = 1; i <= 4; i++) if (oct[i] !~ /^[0-9]+$/ || oct[i] + 0 > 255) return ""
+                        b[++nr] = sprintf("%04x", oct[1] * 256 + oct[2]); b[++nr] = sprintf("%04x", oct[3] * 256 + oct[4])
+                    } else if (nr == 0 && n > 0 && index(out[n], ".") > 0) {
+                        tail = out[n]; n--
+                        if (split(tail, oct, ".") != 4) return ""
+                        for (i = 1; i <= 4; i++) if (oct[i] !~ /^[0-9]+$/ || oct[i] + 0 > 255) return ""
+                        out[++n] = sprintf("%04x", oct[1] * 256 + oct[2]); out[++n] = sprintf("%04x", oct[3] * 256 + oct[4])
+                    }
+                    if (index(s, "::") > 0) { if (n + nr >= 8) return ""; while (n + nr < 8) out[++n] = "0000" }
+                    for (i = 1; i <= nr; i++) out[++n] = b[i]
+                    if (n != 8) return ""
+                    res = ""
+                    for (i = 1; i <= 8; i++) {
+                        if (length(out[i]) < 1 || length(out[i]) > 4 || out[i] ~ /[^0-9a-f]/) return ""
+                        while (length(out[i]) < 4) out[i] = "0" out[i]
+                        res = (i == 1) ? out[i] : res ":" out[i]
+                    }
+                    return res
+                }
+                {
+                    e = expand($0)
+                    if (e == "" || e ~ /^0000:0000:0000:0000:0000:0000:/ || e ~ /^0000:0000:0000:0000:0000:ffff:7f/ || e ~ /^0000:0000:0000:0000:0000:ffff:00/ || e ~ /^fe[89ab]/) { print "local"; exit }
+                    print "ok"
+                }
+            ')
+            [ "$_tv6" = "local" ] && _is_local_th=1
+            ;;
+    esac
+    _lan_ip=$(ts_funnel_default_lan_ip)
+    [ -n "$_lan_ip" ] && [ "$_th_norm" = "$(printf '%s' "$_lan_ip" | tr 'A-Z' 'a-z')" ] && _is_local_th=1
+    if [ "$_is_local_th" -eq 1 ]; then
+        case "$tport" in
+            7681|7682|8080|5001|5037|15600|5354|"$_dufs_bp")
+                TS_FUNNEL_ERR="Exposing internal router service ports via Funnel is blocked."
+                return 1
+                ;;
+        esac
+    fi
 
     st_json=$(curl -s --max-time 2 --unix-socket "$TS_SOCK" http://local-tailscaled.sock/localapi/v0/status 2>/dev/null || true)
     bstate=$(printf '%s' "$st_json" | jq -r '.BackendState // ""' 2>/dev/null)
@@ -171,8 +245,8 @@ emit_tailscale_funnel_json() {
     printf '%s' "$st_json" | jq -e 'type == "object"' >/dev/null 2>&1 || st_json="{}"
     printf '%s' "$sc_json" | jq -e 'type == "object"' >/dev/null 2>&1 || sc_json="null"
     jq -cn --argjson cfg "$cfg" --argjson st "$st_json" --argjson sc "$sc_json" --arg err "$TS_FUNNEL_ERR" '
-        (($st.Self.DNSName // "") | sub("\\.$"; "")) as $dns |
-        (($st.CurrentTailnet.MagicDNSSuffix // "") | sub("^\\."; "") | sub("\\.$"; "")) as $magic |
+        (($st.Self.DNSName // "") | rtrimstr(".")) as $dns |
+        (($st.CurrentTailnet.MagicDNSSuffix // "") | ltrimstr(".") | rtrimstr(".")) as $magic |
         (if ($dns | contains(".")) then ($dns | split(".")[0]) else ($st.Self.HostName // "") end) as $sub |
         (if ($dns | contains(".")) then ("." + ($dns | split(".")[1:] | join("."))) elif ($magic != "") then ("." + $magic) else "" end) as $dom_suffix |
         ((($st.Self.CapMap // {}) | has("funnel"))) as $acl_ok |

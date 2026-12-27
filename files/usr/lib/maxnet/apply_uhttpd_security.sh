@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — apply_uhttpd_security
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Ensure uhttpd stays strictly on localhost backend and verify :80 + :443 web listeners.
 HTTPS_MODE="${1:-}"
 SEC_FILE="/etc/maxnet_security.json"

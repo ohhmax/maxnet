@@ -1,3 +1,8 @@
+# ==============================================================================
+# MAXNET Router OS — trafficd_loop
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Long-running traffic & 30-day device history accumulator for MAXNET (runs with conntrack_common.awk).
 
 BEGIN {
@@ -111,8 +116,10 @@ BEGIN {
         if (m != "WAN") delete saved_tx[m];
       }
       delete saved_name;
+      delete saved_port;
       delete dev_first_seen;
       delete dev_last_seen;
+      delete mac_to_name;
       delete prev_flow_tx;
       delete prev_flow_rx;
       last_flushed_tot = -1;
@@ -352,7 +359,6 @@ BEGIN {
     }
     printf "\n  }\n}\n" >> tmp_json;
     close(tmp_json);
-    system("mv -f /tmp/traffic_stats.tmp /tmp/traffic_stats.json");
 
     tmp_tsv = "/tmp/traffic_totals.tmp";
     printf "# MAC IP RX_BYTES TX_BYTES NAME\n" > tmp_tsv;
@@ -365,7 +371,7 @@ BEGIN {
       printf "%s %s %.0f %.0f %s\n", m, ip, saved_rx[m], saved_tx[m], clean_tsv_name(name) >> tmp_tsv;
     }
     close(tmp_tsv);
-    system("mv -f /tmp/traffic_totals.tmp /tmp/traffic_totals.tsv");
+    system("mv -f /tmp/traffic_stats.tmp /tmp/traffic_stats.json && mv -f /tmp/traffic_totals.tmp /tmp/traffic_totals.tsv");
 
     # Update live RAM 30d history every ~30s (zero flash wear)
     if (tick == 1 || tick % 3 == 0) {
@@ -378,7 +384,8 @@ BEGIN {
 
         ip = (m in mac_to_ip) ? mac_to_ip[m] : ((m in mac_to_ip6) ? mac_to_ip6[m] : "");
         name = (m in mac_to_name) ? mac_to_name[m] : ((m in saved_name && saved_name[m] != "") ? saved_name[m] : "Device");
-        port = (m in mac_port) ? mac_port[m] : "LAN";
+        if (m in mac_port && mac_port[m] != "") saved_port[m] = mac_port[m];
+        port = (m in mac_port && mac_port[m] != "") ? mac_port[m] : ((m in saved_port && saved_port[m] != "") ? saved_port[m] : "LAN");
         rx_15 = (m in saved_rx) ? saved_rx[m] : 0;
         tx_15 = (m in saved_tx) ? saved_tx[m] : 0;
         tot_15 = rx_15 + tx_15;
@@ -393,7 +400,26 @@ BEGIN {
       system("mv -f /tmp/device_history_30d.tmp /tmp/device_history_30d.json");
     }
 
-    # Flush to persistent flash every ~5m only when WAN or client traffic counters changed
+    # Flush to persistent flash every ~5m only when WAN or client traffic counters changed (and prune expired keys)
+    if (tick % 30 == 0) {
+      delete exp_macs;
+      for (m in dev_last_seen) {
+        if (m != "WAN" && m != "" && (now - dev_last_seen[m] > RETENTION_30D)) exp_macs[m] = 1;
+      }
+      for (m in saved_rx) {
+        if (m != "WAN" && m != "" && (m in dev_last_seen) && (now - dev_last_seen[m] > RETENTION_30D)) exp_macs[m] = 1;
+      }
+      for (m in exp_macs) {
+        delete saved_rx[m];
+        delete saved_tx[m];
+        delete saved_name[m];
+        delete saved_port[m];
+        delete dev_first_seen[m];
+        delete dev_last_seen[m];
+        delete mac_to_name[m];
+      }
+      delete exp_macs;
+    }
     cur_tot = lifetime_rx + lifetime_tx + dev_bytes_sum;
     if (tick % 30 == 0 && cur_tot != last_flushed_tot) {
       last_flushed_tot = cur_tot;
@@ -411,11 +437,11 @@ BEGIN {
       printf "}\n" >> tmp_lt;
       close(tmp_lt);
       system("mv -f /tmp/traffic_lifetime.tmp /etc/traffic_lifetime.json");
-      system("cp -f /tmp/device_history_30d.json /etc/device_history_30d.json 2>/dev/null || true");
-      system("cp -f /tmp/traffic_totals.tsv /etc/traffic_totals.tsv && cp -f /tmp/traffic_stats.json /etc/traffic_stats.json && sync");
+      system("cp -f /tmp/device_history_30d.json /etc/device_history_30d.json.tmp 2>/dev/null && mv -f /etc/device_history_30d.json.tmp /etc/device_history_30d.json 2>/dev/null || true");
+      system("cp -f /tmp/traffic_totals.tsv /etc/traffic_totals.tsv.tmp && mv -f /etc/traffic_totals.tsv.tmp /etc/traffic_totals.tsv && cp -f /tmp/traffic_stats.json /etc/traffic_stats.json.tmp && mv -f /etc/traffic_stats.json.tmp /etc/traffic_stats.json");
     }
 
-    system("sleep 10");
+    system("sleep 15");
   }
 }
 END {

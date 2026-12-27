@@ -1,0 +1,204 @@
+<!-- MAXNET Router OS — Panel: acc-smb-storage | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- NETWORK STORAGE & SAMBA 4 SHARE -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-smb-storage">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-smb-storage')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#c084fc;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+              </div>
+              <span class="acc-main-title">Storage Manager</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge emerald" id="smbStatusBadge">ONLINE</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <!-- HIDDEN FORM BINDINGS FOR SAMBA & DUFS -->
+              <div style="display:none;">
+                <input type="text" id="smbUsernameInput" value="maxnet">
+                <input type="password" id="smbPasswordInput" value="">
+                <input type="number" id="dufsPortInput" value="5000">
+                <input type="text" id="dufsPathInput" value="/mnt/storage">
+                <input type="text" id="dufsAllowUpload" value="true">
+                <input type="text" id="dufsAllowDelete" value="true">
+                <input type="text" id="dufsUserInput" value="">
+                <input type="password" id="dufsPassInput" value="">
+              </div>
+
+              <!-- 1. CONNECTED USB STORAGE -->
+              <div class="setting-section-header">USB Storage</div>
+
+              <div class="setting-row-item">
+                <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+                  <div style="width:32px; height:32px; border-radius:9px; background:rgba(16,185,129,0.12); color:#10b981; display:flex; align-items:center; justify-content:center; flex-shrink:0;" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" style="width:17px; height:17px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round;"><rect x="7" y="8" width="10" height="12" rx="2"/><path d="M9 8V4h6v4"/><line x1="12" y1="12" x2="12" y2="16"/></svg>
+                  </div>
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold" id="smbDevTitle">Connected USB</span>
+                    <span class="setting-label-sub" id="smbDevState">Checking USB storage...</span>
+                  </div>
+                </div>
+                <div class="setting-control-col">
+                  <span class="setting-label-sub" id="smbCapacityBadge" style="font-family:var(--font-mono); font-weight:700; color:var(--text-main);">--</span>
+                </div>
+              </div>
+
+              <div id="smbExtraDrivesList" style="display:none; flex-direction:column; margin-top:2px;"></div>
+
+              <div class="setting-section-divider"></div>
+
+              <!-- 2. PERSONAL CLOUD (WEB STORAGE) -->
+              <div class="setting-section-header">Personal Cloud</div>
+
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Personal Cloud</span>
+                  <span class="setting-label-sub">WebUI to access and manage USB storage files &bull; <span id="dufsServiceSub">Port 5000</span></span>
+                </div>
+                <div class="setting-control-col">
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="dufsMasterToggle" onchange="toggleDufsService(this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-row-item mn-qa-row" id="dufsQuickAccessRow" style="align-items:center; gap:10px; position:relative;">
+                <div class="setting-label-col" style="min-width:0; flex:1;">
+                  <span class="setting-label-bold">Quick Access</span>
+                  <button type="button" id="dufsQuickHostTrigger" class="mn-qa-url-trigger" onclick="toggleDufsEndpointMenu(event)" title="Select host or subnet URL" aria-haspopup="listbox" aria-expanded="false">
+                    <svg class="mn-qa-chevron" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+                    <span class="mn-endpoint-url" id="dufsWebdavUrlText">Loading direct login link...</span>
+                  </button>
+                </div>
+                <div class="setting-control-col mn-endpoint-actions">
+                  <button type="button" id="btnCopyDufsQuick" class="round-action-btn" onclick="copyDufsQuickLoginUrl()" title="Copy URL" aria-label="Copy Quick Access URL">
+                    <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  </button>
+                  <button type="button" id="btnShowDufsQr" class="round-action-btn" onclick="openSettingModal('dufs_url')" title="QR Code" aria-label="Show QR Code">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="3" height="3"/><line x1="21" y1="14" x2="21" y2="17"/><line x1="14" y1="21" x2="21" y2="21"/><line x1="21" y1="19" x2="21" y2="21"/></svg>
+                  </button>
+                  <button type="button" id="btnOpenDufsDirect" class="round-action-btn" onclick="openDufsPortal()" title="Open in Browser" aria-label="Open in Browser">
+                    <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="setting-section-divider"></div>
+
+              <!-- 3. SAMBA FILE SHARING (SEPARATE GROUP) -->
+              <div class="setting-section-header">Samba File Sharing</div>
+
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Samba File Sharing</span>
+                  <span class="setting-label-sub">Share USB files with Windows Explorer, macOS Finder, and Android</span>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="smbMasterToggle" onchange="toggleSmbService(this.checked)">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Network Share Access</span>
+                  <span class="setting-label-sub" id="smbShareAddressText">smb://router/sda</span>
+                </div>
+                <div class="setting-control-col">
+                  <button type="button" class="round-action-btn" onclick="copySmbPath()" title="Copy Share Path" aria-label="Copy Share Path">
+                    <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="setting-section-divider"></div>
+
+              <!-- 4. UNIFIED SECURITY & PERMISSIONS -->
+              <div class="setting-section-header">Security &amp; Permissions</div>
+
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Access Permissions</span>
+                  <span class="setting-label-sub" id="disp_dufs_permissions">Read &bull; Write &bull; Delete</span>
+                </div>
+                <div class="setting-control-col">
+                  <div class="mn-perm-checks">
+                    <label class="mn-perm-chk mn-perm-locked" title="Read &amp; Download enabled">
+                      <input type="checkbox" id="dufsPermReadChk" checked disabled>
+                      <span>Read</span>
+                    </label>
+                    <label class="mn-perm-chk" title="Allow file upload &amp; create">
+                      <input type="checkbox" id="dufsPermWriteChk" checked onchange="onDufsPermCheckboxChange()">
+                      <span>Write</span>
+                    </label>
+                    <label class="mn-perm-chk" title="Allow file delete">
+                      <input type="checkbox" id="dufsPermDeleteChk" checked onchange="onDufsPermCheckboxChange()">
+                      <span>Delete</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Guest Anonymous Access</span>
+                  <span class="setting-label-sub">Allow LAN access to Personal Cloud and Samba without login prompt</span>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="smbGuestToggle" onchange="saveSmbGuestSetting(this.checked)">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="setting-row-item setting-clickable-row" id="dufsCredsRow" onclick="toggleStorageExpandPanel('dufsCredsExpandPanel', 'dufsCredsChevron', onDufsCredsExpandOpen)">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Storage Credentials</span>
+                  <span class="setting-label-sub" id="disp_dufs_auth">maxnet &bull; Protected (Personal Cloud &amp; Samba)</span>
+                </div>
+                <div class="setting-control-col" style="display:flex; align-items:center; gap:6px;">
+                  <button type="button" id="btnQuickCopyDufsPass" class="round-action-btn" onclick="event.stopPropagation(); copyDufsPassword()" title="Copy Password" aria-label="Copy Password">
+                    <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  </button>
+                  <svg class="acc-chevron" id="dufsCredsChevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                </div>
+              </div>
+
+              <div id="dufsCredsExpandPanel" class="mn-expand-panel" style="display:none;">
+                <div>
+                  <label class="mn-expand-field-label" for="dufsInlineUserInput">Username</label>
+                  <input type="text" id="dufsInlineUserInput" class="mh-input" value="maxnet" placeholder="maxnet" style="width:100%; padding:9px 12px; font-size:13px; font-family:var(--font-mono);">
+                </div>
+                <div>
+                  <label class="mn-expand-field-label" for="dufsInlinePassInput">Password</label>
+                  <div class="mn-secret-input-row">
+                    <input type="password" id="dufsInlinePassInput" class="mh-input" value="" placeholder="Enter password">
+                    <button type="button" id="btnToggleDufsPassEye" class="round-action-btn" onclick="toggleSecretInputEye('dufsInlinePassInput', this)" title="Show / Hide Password" aria-label="Show or Hide Password">
+                      <svg viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </button>
+                    <button type="button" id="btnCopyDufsInlinePass" class="round-action-btn" onclick="copyModalSecretValue('dufsInlinePassInput', 'Storage password copied')" title="Copy Password" aria-label="Copy Password">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                    <button type="button" id="btnCopyDufsInlineUrlCreds" class="round-action-btn" onclick="copyDufsUrlWithCreds()" title="Copy WebDAV URL with Credentials" aria-label="Copy WebDAV URL with Credentials">
+                      <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="smbActionStatus" style="font-size:11.5px; color:var(--text-dim); min-height:14px;"></div>
+                <div class="mn-expand-actions">
+                  <button type="button" id="btnSaveDufsCreds" class="mn-btn mn-btn-primary" onclick="saveInlineDufsAuth()">Save Credentials</button>
+                  <button type="button" id="btnResetDufsCreds" class="mn-btn" onclick="resetDufsDefaultAuth()">Reset Default</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+

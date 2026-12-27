@@ -1,9 +1,16 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — 30-wan-gateway
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET WAN Gateway Host Route & Subnet Overlap Resolver
 [ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+case "$INTERFACE" in loopback|lan) exit 0 ;; esac
 
-GATEWAY=$(ubus call network.interface."$INTERFACE" status 2>/dev/null | jq -r '.route[]? | select(.target == "0.0.0.0") | .nexthop' 2>/dev/null | head -n 1)
-L3_DEV=$(ubus call network.interface."$INTERFACE" status 2>/dev/null | jq -r '.l3_device // .device // empty' 2>/dev/null)
+_ST=$(ubus -t 2 call network.interface."$INTERFACE" status 2>/dev/null)
+GATEWAY=$(printf '%s' "$_ST" | jq -r '(.route[]? | select(.target == "0.0.0.0") | .nexthop) // (.inactive.route[]? | select(.target == "0.0.0.0") | .nexthop) // empty' 2>/dev/null | head -n 1)
+L3_DEV=$(printf '%s' "$_ST" | jq -r '.l3_device // .device // empty' 2>/dev/null)
 
 if [ -n "$GATEWAY" ] && [ "$GATEWAY" != "null" ] && [ -n "$L3_DEV" ]; then
     ip route replace "$GATEWAY/32" dev "$L3_DEV" scope link

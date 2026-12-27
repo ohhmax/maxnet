@@ -8,7 +8,7 @@
   <!-- Primary Meta Tags -->
   <meta name="title" content="MaxNet - Unofficial Community OpenWrt Firmware for Jio AirFiber IDU">
   <meta name="description" content="MaxNet is an unofficial, community firmware based on OpenWrt (Linux 6.18) for Jio AirFiber IDU routers on Qualcomm IPQ95xx and MediaTek MT7986A hardware (JIDU6911, JIDU6811, JIDU6801, JIDU6101, JIDU6J01).">
-  <meta name="keywords" content="MaxNet, OpenWrt, Jio AirFiber IDU firmware, JIDU6911, JIDU6811, JIDU6611, JIDU6411, JIDU6111, JIDU6801, JIDU6401, JIDU6101, JIDU6J01, Qualcomm IPQ9554, Qualcomm IPQ9574, MediaTek MT7986A, ADB, Multi-WAN USB, Mahendra Mali, OpenWrt 6.18">
+  <meta name="keywords" content="MaxNet, OpenWrt, Jio AirFiber IDU firmware, JIDU6911, JIDU6811, JIDU6711, JIDU6611, JIDU6411, JIDU6111, JIDU6801, JIDU6401, JIDU6601, JIDU6701, JIDU6201, JIDU6101, JIDU6J01, Qualcomm IPQ9554, Qualcomm IPQ9574, MediaTek MT7986A, ADB, Multi-WAN USB, Mahendra Mali, OpenWrt 6.18">
   <meta name="author" content="Mahendra Mali (Max)">
   <meta name="publisher" content="Mahendra Mali (Max)">
   <link rel="canonical" href="https://ohhmax.github.io/maxnet/">
@@ -76,7 +76,7 @@
         "alternateName": "MaxNet Community OpenWrt Firmware",
         "applicationCategory": "NetworkingApplication",
         "operatingSystem": "Linux",
-        "softwareVersion": "2.2.69",
+        "softwareVersion": "2.2.70",
         "image": "https://ohhmax.github.io/maxnet/assets/images/og-banner.png",
         "screenshot": "https://ohhmax.github.io/maxnet/assets/images/og-banner.png",
         "author": {
@@ -117,7 +117,7 @@
             "name": "Which router models are supported by MaxNet?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "JIDU6911 (Qualcomm IPQ9574) and JIDU6801 (MediaTek MT7986A) are hardware-tested. Additional profiles (JIDU6811, JIDU6611, JIDU6411, JIDU6111, JIDU6101, JIDU6401, JIDU6J01) are included in the repository as untested/community targets."
+              "text": "JIDU6911 (Qualcomm IPQ9574) and JIDU6801 (MediaTek MT7986A) are hardware-tested. Additional profiles (JIDU6811, JIDU6711, JIDU6611, JIDU6411, JIDU6111, JIDU6101, JIDU6201, JIDU6401, JIDU6601, JIDU6701, JIDU6J01) are included in the repository as untested/community targets."
             }
           },
           {
@@ -636,7 +636,7 @@
                 <div class="spec-head">Untested Profiles in Repo</div>
                 <span class="spec-status-pill">Untested</span>
               </div>
-              <div class="spec-models">IPQ95xx: 6811, 6611, 6411, 6111 &bull; MTK: 6101, 6401, 6J01 (6601/6701/6201)</div>
+              <div class="spec-models">IPQ95xx: 6811, 6711, 6611, 6411, 6111 &bull; MTK: 6101, 6401, 6J01 (6601/6701/6201)</div>
               <div class="spec-desc">Defined in DTS and <code>.github/scripts/add_device*.py</code>, plus standalone <code>ipq9570-kiwi-dvk.dts</code> (unregistered). Note: <code>JIDU6101</code> derives from upstream OpenWrt with swapped chassis LAN labels.</div>
             </div>
           </div>
@@ -796,7 +796,7 @@
         <div class="footer-meta-group">
           <span class="footer-copy">&copy; <span id="footerYear">2026</span> <svg class="footer-brand-icon maxnet-router-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="MAXNET Icon"><g><rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)"/><rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)"/><path class="mono-fill" d="M 108 248 L 130 112 L 160 112 L 240 196 L 320 112 L 350 112 L 372 248 L 340 248 L 324 148 L 240 230 L 156 148 L 140 248 Z"/><rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19"/></g></svg>MAXNET</span>
           <span class="footer-dot">&bull;</span>
-          <span class="footer-version" id="footerVersion" title="Latest Firmware Release">v2.2.69</span>
+          <span class="footer-version" id="footerVersion" title="Latest Firmware Release">v2.2.70</span>
           <span class="footer-dot">&bull;</span>
           <span class="footer-time"><span id="lastSeenValue">1 day ago</span></span>
         </div>

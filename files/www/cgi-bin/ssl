@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — ssl
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET SSL & Automated ACME Certificate Controller
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
@@ -39,7 +44,11 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
         # Run acme.sh in background or synchronously
         mkdir -p /etc/acme
         LOG_FILE="/tmp/acme_issue.log"
+        _old_um=$(umask)
+        umask 077
         echo "[$(date)] Starting ACME DNS-01 issuance for ${FULL_DOMAIN}..." > "$LOG_FILE"
+        chmod 600 "$LOG_FILE" 2>/dev/null || true
+        umask "$_old_um"
 
         /usr/bin/acme.sh --issue --dns dns_duckdns -d "$FULL_DOMAIN" --home /etc/acme >> "$LOG_FILE" 2>&1
         ISSUE_STATUS=$?
@@ -61,7 +70,7 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             uci commit dhcp
 
             # Add to /etc/hosts
-            sed -i "/${FULL_DOMAIN}/d" /etc/hosts 2>/dev/null
+            awk -v dom="$FULL_DOMAIN" 'index($0, dom) == 0' /etc/hosts > "/etc/hosts.tmp.$$" 2>/dev/null && mv -f "/etc/hosts.tmp.$$" /etc/hosts || rm -f "/etc/hosts.tmp.$$"
             echo "${LAN_IP} ${FULL_DOMAIN}" >> /etc/hosts
 
             # Save configuration record
@@ -75,8 +84,8 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
 
             jq -cn --arg d "$FULL_DOMAIN" '{status:"ok",domain:$d,message:"Public Let'\''s Encrypt certificate successfully issued and active!"}'
         else
-            ERR_SNIP=$(tail -n 10 "$LOG_FILE" | tr '\n' ' ' | sed 's/"/\\"/g')
-            echo "{\"status\":\"error\",\"error\":\"ACME verification failed. Details: ${ERR_SNIP}\"}"
+            ERR_SNIP=$(tail -n 10 "$LOG_FILE" 2>/dev/null | sed -E 's/([Tt]oken|[Kk]ey|[Pp]ass(word)?)=[^&[:space:]"'\'']*/\1=[REDACTED]/g' | tr '\n' ' ')
+            jq -cn --arg err "ACME verification failed. Details: $ERR_SNIP" '{status:"error",error:$err}'
         fi
         exit 0
     fi
@@ -105,15 +114,13 @@ else
 fi
 
 CUSTOM_CONF=$(cat /etc/ssl_custom_config.json 2>/dev/null || echo '{}')
+printf '%s' "$CUSTOM_CONF" | jq -e 'type == "object"' >/dev/null 2>&1 || CUSTOM_CONF='{}'
 
-cat << EOF
-{
-  "status": "ok",
-  "subject": "${SUBJECT}",
-  "issuer": "${ISSUER}",
-  "expires": "${EXPIRES}",
-  "san": "${SAN}",
-  "is_lets_encrypt": ${IS_LETS_ENCRYPT},
-  "custom_config": ${CUSTOM_CONF}
-}
-EOF
+jq -n \
+    --arg subject "${SUBJECT:-}" \
+    --arg issuer "${ISSUER:-}" \
+    --arg expires "${EXPIRES:-}" \
+    --arg san "${SAN:-}" \
+    --argjson is_lets_encrypt "$IS_LETS_ENCRYPT" \
+    --argjson custom_config "$CUSTOM_CONF" \
+    '{status:"ok",subject:$subject,issuer:$issuer,expires:$expires,san:$san,is_lets_encrypt:$is_lets_encrypt,custom_config:$custom_config}'

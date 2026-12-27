@@ -1,0 +1,39 @@
+<!-- MAXNET Router OS — Panel: acc-v2ray-sub | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 4A-4. V2RAY SUBSCRIPTION SERVERS DEDICATED SECTION -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-v2ray-sub">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-v2ray-sub')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#6366f1;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.5"/></svg>
+              </div>
+              <span class="acc-main-title">Subscription Servers</span>
+            </div>
+            <div class="acc-right-action">
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <div class="setting-section-header">Subscription Source</div>
+              <div class="mn-surface-group" style="padding:12px;">
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <input type="text" id="v2raySubPageUrlInput" class="mh-input" placeholder="https://.../servers.txt" style="flex:1; min-width:0; padding:8px 10px; font-size:12px; font-family:var(--font-mono);">
+                  <button type="button" class="round-action-btn" id="v2raySubPageRefreshBtn" onclick="fetchV2raySubscription(document.getElementById('v2raySubPageUrlInput')?.value)" title="Refresh Subscription" aria-label="Refresh Subscription">
+                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                  </button>
+                </div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; align-items:center;">
+                  <button type="button" class="topo-pref-pill is-active" id="v2SubFiltAll" onclick="setV2raySubFilter('all')">All</button>
+                  <button type="button" class="topo-pref-pill" id="v2SubFiltOk" onclick="setV2raySubFilter('alive')">Working</button>
+                  <button type="button" class="topo-pref-pill" id="v2SubFiltFail" onclick="setV2raySubFilter('fail')">Failed</button>
+                  <button type="button" class="mn-btn mn-btn-secondary" id="v2raySubPageTestBtn" onclick="testV2raySubNodesBatch(10)" style="margin-left:auto; height:28px; padding:0 10px; font-size:11px; border-radius:999px;">Test Top 10</button>
+                </div>
+                <input type="text" id="v2raySubPageSearchInput" class="mh-input" placeholder="Search name, host or protocol..." oninput="renderV2raySubPageList(this.value)" style="width:100%; box-sizing:border-box; margin-top:8px; padding:7px 10px; font-size:11.5px;">
+                <div id="v2raySubPageMeta" style="font-size:11px; color:var(--text-dim); margin-top:6px;">0 servers</div>
+              </div>
+              <div class="setting-section-header" style="margin-top:10px;">Available Servers</div>
+              <div id="v2raySubPageList" style="display:flex; flex-direction:column; gap:8px; margin-top:4px;"></div>
+            </div>
+          </div>
+        </div>
+

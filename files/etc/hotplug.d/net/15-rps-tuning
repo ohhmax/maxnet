@@ -6,11 +6,30 @@
 qdir="/sys/class/net/${INTERFACE}/queues"
 [ -d "$qdir" ] || exit 0
 
-# Spread RX software flow steering across all 4 CPU cores with 4096 flow buckets
-for q in "$qdir"/rx-*; do
-    [ -f "$q/rps_cpus" ] && echo f > "$q/rps_cpus" 2>/dev/null || true
-    [ -f "$q/rps_flow_cnt" ] && echo 16384 > "$q/rps_flow_cnt" 2>/dev/null || true
-done
+# Spread RX software flow steering across cores; isolate USB SoftIRQs to CPUs 1-2 (mask 6) sparing CPU0 Wi-Fi & CPU3 xHCI IRQ
+_rps_mask="f"
+case "$INTERFACE" in
+    usb*|ncm*|rndis*|wwan*) _rps_mask="6" ;;
+esac
+case "$INTERFACE" in
+    lo|br-*|tun*|tap*|veth*|tailscale*|wg*)
+        for q in "$qdir"/rx-*; do
+            [ -f "$q/rps_flow_cnt" ] && echo 0 > "$q/rps_flow_cnt" 2>/dev/null || true
+        done
+        ;;
+    usb*|ncm*|rndis*|wwan*|eth*|lan[0-9]*|wan*|phy*-ap*|phy*-sta*|wlan*|wl*)
+        for q in "$qdir"/rx-*; do
+            [ -f "$q/rps_cpus" ] && echo "$_rps_mask" > "$q/rps_cpus" 2>/dev/null || true
+            [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
+        done
+        ;;
+    *)
+        for q in "$qdir"/rx-*; do
+            [ -f "$q/rps_cpus" ] && echo "$_rps_mask" > "$q/rps_cpus" 2>/dev/null || true
+            [ -f "$q/rps_flow_cnt" ] && echo 0 > "$q/rps_flow_cnt" 2>/dev/null || true
+        done
+        ;;
+esac
 
 case "$INTERFACE" in
     lo|br-*) ;;
@@ -21,8 +40,13 @@ case "$INTERFACE" in
             ethtool -K "$INTERFACE" gro on gso on 2>/dev/null || true
         fi
         ;;
-    usb*)
-        ip link set dev "$INTERFACE" txqueuelen 160 2>/dev/null || true
+    usb*|ncm*|rndis*|wwan*)
+        _usb_xps="8"
+        grep -qiE 'mediatek,mt7986|jiorouter,ax6000-jidu6[0-9j]01' /proc/device-tree/compatible 2>/dev/null && _usb_xps="1"
+        for q in "$qdir"/tx-*; do
+            [ -f "$q/xps_cpus" ] && echo "$_usb_xps" > "$q/xps_cpus" 2>/dev/null || true
+        done
+        ip link set dev "$INTERFACE" txqueuelen 1000 2>/dev/null || true
         command -v ethtool >/dev/null 2>&1 && ethtool -K "$INTERFACE" rx-gro-list off rx-udp-gro-forwarding off gro on gso on 2>/dev/null || true
         ;;
     phy*|wlan*)

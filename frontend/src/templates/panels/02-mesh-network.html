@@ -1,0 +1,412 @@
+<!-- MAXNET Router OS — Panel: acc-mesh-network | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 0B. MESH NETWORK (STRICTLY CLEAN LIST VIEW + INLINE NODE DETAIL VIEW) -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-mesh-network">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-mesh-network')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#a855f7;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>
+              </div>
+              <span class="acc-main-title">Mesh Nodes</span>
+            </div>
+            <div class="acc-right-action">
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body" data-mn-polished="1">
+              <!-- VIEW 1: PURE MESH NODES LIST ONLY (CONNECTED GROUP HEADER + LIST) -->
+              <div id="apListView" style="display:flex; flex-direction:column;">
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap op-grp-hdr-wrap">
+                    <div class="setting-section-header" style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                      <span>Mesh Nodes</span>
+                      <span id="apListCountSummary" style="font-size:11px; color:var(--text-dim); font-weight:600; text-transform:none;"></span>
+                    </div>
+                  </div>
+                  <div class="mn-surface-group">
+                    <div id="apListFilterBar" style="display:none; flex-direction:column; gap:8px; padding:10px 14px; border-bottom:1px solid var(--border-sub);">
+                      <input type="text" id="apListSearchInput" class="mh-input" placeholder="Search node name, IP or MAC..." oninput="setApListSearch(this.value)" style="width:100%; box-sizing:border-box; padding:8px 11px; font-size:12.5px;">
+                      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                        <button type="button" class="dns-preset-pill active" id="apFilterBtnAll" onclick="setApListFilter('all')">All</button>
+                        <button type="button" class="dns-preset-pill" id="apFilterBtnOnline" onclick="setApListFilter('online')">Online</button>
+                        <button type="button" class="dns-preset-pill" id="apFilterBtnOffline" onclick="setApListFilter('offline')">Offline</button>
+                      </div>
+                    </div>
+                    <div id="pairedApRoutersList">
+                      <div style="padding:14px; text-align:center; color:var(--text-dim); font-size:12px;">Loading Mesh Nodes...</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- VIEW 2: MESH NODE DETAIL (OVERVIEW | SETTINGS TABS + GROUPED ICONS) -->
+              <div id="apDetailView" style="display:none; flex-direction:column;">
+                <input type="hidden" id="remApId">
+
+                <div class="tr-sticky-tabs-wrap">
+                  <div class="tr-view-tabs tr-view-tabs-2" id="apDetailViewTabs" role="tablist">
+                    <button type="button" role="tab" aria-selected="true" class="tr-view-tab is-active" data-ap-tab="overview" onclick="switchApDetailTab('overview')">Overview</button>
+                    <button type="button" role="tab" aria-selected="false" class="tr-view-tab" data-ap-tab="settings" onclick="switchApDetailTab('settings')">Settings</button>
+                  </div>
+                </div>
+
+                <!-- TAB 1: OVERVIEW -->
+                <div id="apTabPaneOverview" style="display:flex; flex-direction:column;">
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Node Status</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#a855f7; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold" id="remApModalTitle">Mesh Node</span>
+                          <span class="setting-label-sub" id="remApModalSub">Loading...</span>
+                        </div>
+                        <span class="opmode-status-dot online" id="remApDetailDot"></span>
+                      </div>
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#38bdf8; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">IP Address</span>
+                          <span class="setting-label-sub" id="remApStatIp">--</span>
+                        </div>
+                      </div>
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#0ea5e9; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">CPU / RAM</span>
+                          <span class="setting-label-sub" id="remApStatLoad">--</span>
+                        </div>
+                      </div>
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#f59e0b; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Temperature / Clients</span>
+                          <span class="setting-label-sub" id="remApStatTemp">--</span>
+                        </div>
+                      </div>
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 22V12M21 7l-9 5-9-5"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Firmware</span>
+                          <span class="setting-label-sub" id="remApStatFw">--</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Connection &amp; Wi-Fi</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="m15 20 3-3h2a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2l3 3z"/><path d="M8 9v2M12 9v2M16 9v2"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Backhaul</span>
+                          <span class="setting-label-sub" id="remApBackhaulInfo">--</span>
+                        </div>
+                      </div>
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#8b5cf6; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 21l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Roaming</span>
+                          <span class="setting-label-sub" id="remApRoamingInfo">802.11r/k/v Fast Roaming</span>
+                        </div>
+                      </div>
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#0ea5e9; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Wi-Fi Channels</span>
+                          <span class="setting-label-sub" id="remApChannelsInfo">--</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Connected Wi-Fi Clients</div></div>
+                    <div class="mn-surface-group">
+                      <div id="remApClientsList">
+                        <div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-sub">No Wi-Fi clients connected</span></div></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- TAB 2: SETTINGS -->
+                <div id="apTabPaneSettings" style="display:none; flex-direction:column;">
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Wi-Fi &amp; SSID Sync</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Custom Wi-Fi (SSID &amp; Password)</span>
+                          <span class="setting-label-sub" id="remApWifiSyncSub">Disabled. Synced automatically with Main Router.</span>
+                        </div>
+                        <div class="toggle-wrap-cell">
+                          <label class="toggle-switch"><input type="checkbox" id="remApCustomWifiToggle" onchange="toggleRemCustomWifi(this.checked)"><span class="toggle-slider"></span></label>
+                        </div>
+                      </div>
+
+                      <div style="display:none; flex-direction:column;" id="remApWifiManualBox">
+                        <div class="setting-section-header mn-static-subhead" style="color:#10b981 !important;">2.4 GHz Radio</div>
+                        <div class="setting-row-item">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Enable 2.4 GHz Radio</span>
+                            <span class="setting-label-sub">Broadcast 2.4 GHz SSID on this Mesh Node</span>
+                          </div>
+                          <div class="toggle-wrap-cell">
+                            <label class="toggle-switch"><input type="checkbox" id="remAp2gEn" onchange="saveRemoteApWifiPatch({ enable_2g: this.checked })"><span class="toggle-slider"></span></label>
+                          </div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_2g_ssid')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">2.4 GHz Wi-Fi Name (SSID)</span>
+                            <span class="setting-label-sub" id="disp_rem_2g_ssid">--</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_2g_enc')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">2.4 GHz Security</span>
+                            <span class="setting-label-sub" id="disp_rem_2g_enc">--</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_2g_key')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">2.4 GHz Wi-Fi Password</span>
+                            <span class="setting-label-sub" id="disp_rem_2g_key">••••••••</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_2g_channel')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">2.4 GHz Channel</span>
+                            <span class="setting-label-sub" id="disp_rem_2g_channel">--</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_2g_htmode')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">2.4 GHz Channel Width</span>
+                            <span class="setting-label-sub" id="disp_rem_2g_htmode">--</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Hide 2.4 GHz SSID</span>
+                            <span class="setting-label-sub">Disable public SSID broadcast on 2.4 GHz</span>
+                          </div>
+                          <div class="toggle-wrap-cell">
+                            <label class="toggle-switch"><input type="checkbox" id="remAp2gHidden" onchange="saveRemoteApWifiPatch({ hidden_2g: this.checked })"><span class="toggle-slider"></span></label>
+                          </div>
+                        </div>
+
+                        <div class="setting-section-header mn-static-subhead" style="color:#38bdf8 !important; border-top:1px solid var(--border-main) !important; margin-top:4px !important;">5 GHz Radio</div>
+                        <div class="setting-row-item">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Enable 5 GHz Radio</span>
+                            <span class="setting-label-sub">Broadcast 5 GHz SSID on this Mesh Node</span>
+                          </div>
+                          <div class="toggle-wrap-cell">
+                            <label class="toggle-switch"><input type="checkbox" id="remAp5gEn" onchange="saveRemoteApWifiPatch({ enable_5g: this.checked })"><span class="toggle-slider"></span></label>
+                          </div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_5g_ssid')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">5 GHz Wi-Fi Name (SSID)</span>
+                            <span class="setting-label-sub" id="disp_rem_5g_ssid">--</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_5g_enc')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">5 GHz Security</span>
+                            <span class="setting-label-sub" id="disp_rem_5g_enc">--</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_5g_key')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">5 GHz Wi-Fi Password</span>
+                            <span class="setting-label-sub" id="disp_rem_5g_key">••••••••</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_5g_channel')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">5 GHz Channel</span>
+                            <span class="setting-label-sub" id="disp_rem_5g_channel">--</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_5g_htmode')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">5 GHz Channel Width</span>
+                            <span class="setting-label-sub" id="disp_rem_5g_htmode">--</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Hide 5 GHz SSID</span>
+                            <span class="setting-label-sub">Disable public SSID broadcast on 5 GHz</span>
+                          </div>
+                          <div class="toggle-wrap-cell">
+                            <label class="toggle-switch"><input type="checkbox" id="remAp5gHidden" onchange="saveRemoteApWifiPatch({ hidden_5g: this.checked })"><span class="toggle-slider"></span></label>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Node Identity &amp; IP</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_hostname')">
+                        <div class="snc-icon-box" style="color:#38bdf8; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Node Name</span>
+                          <span class="setting-label-sub" id="disp_rem_hostname">--</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+                      <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_ip_mode')">
+                        <div class="snc-icon-box" style="color:#0ea5e9; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">IP Address Mode</span>
+                          <span class="setting-label-sub" id="disp_rem_ip_mode">Auto IP (Main Router DHCP)</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+
+                      <div id="remApStaticIpBox" style="display:none; flex-direction:column;">
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_static_ip')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Static IP Address</span>
+                            <span class="setting-label-sub" id="disp_rem_static_ip">--</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_static_mask')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Subnet Mask</span>
+                            <span class="setting-label-sub" id="disp_rem_static_mask">255.255.255.0</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_static_gw')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Gateway</span>
+                            <span class="setting-label-sub" id="disp_rem_static_gw">10.0.0.1</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                        <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('rem_node_static_dns')">
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">DNS Server</span>
+                            <span class="setting-label-sub" id="disp_rem_static_dns">10.0.0.1 1.1.1.1</span>
+                          </div>
+                          <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#ec4899; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Automatic Status LED</span>
+                          <span class="setting-label-sub">Match hardware LED behavior with system status</span>
+                        </div>
+                        <div class="toggle-wrap-cell">
+                          <label class="toggle-switch"><input type="checkbox" id="remApLedAuto" checked onchange="saveRemoteApSystemPatch({ led_auto: this.checked })"><span class="toggle-slider"></span></label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Node Actions</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item setting-clickable-row" onclick="syncMainWifiToSingleAp(document.getElementById('remApId').value)">
+                        <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 21l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Sync Main Wi-Fi</span>
+                          <span class="setting-label-sub">Sync Main Router SSID, password &amp; channels</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+                      <div class="setting-row-item setting-clickable-row" onclick="openApDetailPage(document.getElementById('remApId')?.value, false)">
+                        <div class="snc-icon-box" style="color:#38bdf8; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Refresh Node Info</span>
+                          <span class="setting-label-sub">Update live status, clients &amp; channel state</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+                      <div class="setting-row-item setting-clickable-row" onclick="switchRemoteApToRouterMode()">
+                        <div class="snc-icon-box" style="color:#8b5cf6; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6.01 18H6M10.01 18H10"/><path d="M15 10v4"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Switch to Main Router</span>
+                          <span class="setting-label-sub">Change this node back to standalone Main Router</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+                      <div class="setting-row-item setting-clickable-row" onclick="rebootRemoteAp(document.getElementById('remApId').value)">
+                        <div class="snc-icon-box" style="color:#f59e0b; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Restart Node</span>
+                          <span class="setting-label-sub">Reboot this Mesh Node without unpairing</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+                      <div class="setting-row-item setting-clickable-row" onclick="removeOfflineAp(document.getElementById('remApId').value)">
+                        <div class="snc-icon-box" style="color:#ef4444; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold" style="color:#ef4444;">Remove from Mesh</span>
+                          <span class="setting-label-sub">Unpair this node from the Mesh Network</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+

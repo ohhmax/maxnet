@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — maxnet-led-monitor
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET OS Intelligent Hardware Status LED Daemon
 # Red: Boot/Error | Blue Blink: Awaiting Uplink | Green: Internet Online
 

@@ -1,9 +1,14 @@
+// MAXNET Router OS — ipv4_repeater_test
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
 	"encoding/binary"
 	"net"
 	"testing"
+	"time"
 )
 
 func TestParseRelaydPacketTableAndCmdline(t *testing.T) {
@@ -212,5 +217,43 @@ func TestRelaydTablePoisonDetection(t *testing.T) {
 		if got := isRelaydTableDefaultPoisoned(tc.routeOut, tc.wantGW, tc.sta); got != tc.poisoned {
 			t.Errorf("%s: got poisoned=%v, want %v", tc.name, got, tc.poisoned)
 		}
+	}
+}
+
+func TestShouldKickWwan6BackoffAndIPv4OnlyGuard(t *testing.T) {
+	now := time.Unix(10000, 0)
+	// IPv4-only upstream (no global prefix, no IPv6 router neighbor): must NEVER bounce wwan6/dnsmasq
+	if shouldKickWwan6(now, time.Time{}, 0, "", false, true, false) {
+		t.Fatal("expected false on IPv4-only pending wwan6 without IPv6 router")
+	}
+	if shouldKickWwan6(now, time.Time{}, 0, "", false, false, false) {
+		t.Fatal("expected false on IPv4-only upstream without IPv6 router")
+	}
+	// Already healthy dual-stack: must not kick
+	if shouldKickWwan6(now, time.Time{}, 0, "2409:40c1::/64", true, false, true) {
+		t.Fatal("expected false when prefix and default route are present")
+	}
+	// Active pending negotiation even with router: must not bounce
+	if shouldKickWwan6(now, time.Time{}, 0, "", false, true, true) {
+		t.Fatal("expected false while wwan6 is actively pending")
+	}
+	// Router present, not pending: obeys exponential backoff 120s -> 300s -> 900s -> 1800s
+	if !shouldKickWwan6(now, time.Time{}, 0, "", false, false, true) {
+		t.Fatal("expected initial kick when IPv6 router exists and wwan6 is idle")
+	}
+	if shouldKickWwan6(now, now.Add(-60*time.Second), 0, "", false, false, true) {
+		t.Fatal("expected backoff block at 60s (<120s)")
+	}
+	if !shouldKickWwan6(now, now.Add(-121*time.Second), 0, "", false, false, true) {
+		t.Fatal("expected kick after 120s backoff")
+	}
+	if shouldKickWwan6(now, now.Add(-200*time.Second), 1, "", false, false, true) {
+		t.Fatal("expected backoff block at 200s (<300s) for kickCount=1")
+	}
+	if !hasIPv6RouterNeighbor("fe80::1 lladdr aa:bb:cc:dd:ee:ff router STALE\n") {
+		t.Fatal("expected router neighbor detection to return true")
+	}
+	if hasIPv6RouterNeighbor("fe80::2 lladdr aa:bb:cc:dd:ee:ff STALE\n") {
+		t.Fatal("expected non-router neighbor to return false")
 	}
 }

@@ -1,17 +1,23 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — ip_validate
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET Shared IPv4, Subnet Mask, Gateway & DNS Validation Helpers
 
 is_valid_ipv4_syntax() {
     printf '%s' "$1" | awk -F. '
-        NF != 4 { exit 1 }
         {
+            n++
+            if (n != 1 || NF != 4) { bad = 1; next }
             for (i = 1; i <= 4; i++) {
-                if ($i !~ /^[0-9]+$/) exit 1
-                if (length($i) > 1 && substr($i, 1, 1) == "0") exit 1
-                if ($i + 0 < 0 || $i + 0 > 255) exit 1
+                if ($i !~ /^[0-9]+$/) bad = 1
+                else if (length($i) > 1 && substr($i, 1, 1) == "0") bad = 1
+                else if ($i + 0 < 0 || $i + 0 > 255) bad = 1
             }
-            exit 0
         }
+        END { exit (n == 1 && !bad ? 0 : 1) }
     '
 }
 
@@ -123,30 +129,32 @@ is_valid_ipv6() {
     _v6="$1"
     printf '%s' "$_v6" | awk '
         {
+            ln++
+            if (ln != 1) { bad = 1; next }
             s = tolower($0)
-            if (s == "" || s == "::" || s == "::1") exit 1
-            if (length(s) > 45 || s ~ /[^0-9a-f:]/) exit 1
-            if (index(s, ":::") > 0) exit 1
+            if (s == "" || s == "::" || s == "::1") { bad = 1; next }
+            if (length(s) > 45 || s ~ /[^0-9a-f:]/) { bad = 1; next }
+            if (index(s, ":::") > 0) { bad = 1; next }
             # Count "::" occurrences
             tmp = s
             dc = gsub(/::/, "::", tmp)
-            if (dc > 1) exit 1
+            if (dc > 1) { bad = 1; next }
             # Reject single leading/trailing colon unless part of ::
             if ((substr(s, 1, 1) == ":" && substr(s, 1, 2) != "::") ||
-                (substr(s, length(s), 1) == ":" && substr(s, length(s) - 1, 2) != "::")) exit 1
+                (substr(s, length(s), 1) == ":" && substr(s, length(s) - 1, 2) != "::")) { bad = 1; next }
             n = split(s, grp, ":")
-            if (dc == 0 && n != 8) exit 1
-            if (dc == 1 && n > 8) exit 1
+            if (dc == 0 && n != 8) { bad = 1; next }
+            if (dc == 1 && n > 8) { bad = 1; next }
             non_empty = 0
             for (i = 1; i <= n; i++) {
                 if (grp[i] != "") {
-                    if (length(grp[i]) > 4 || grp[i] !~ /^[0-9a-f]+$/) exit 1
+                    if (length(grp[i]) > 4 || grp[i] !~ /^[0-9a-f]+$/) { bad = 1; next }
                     non_empty++
                 }
             }
-            if (non_empty == 0) exit 1
-            exit 0
+            if (non_empty == 0) { bad = 1; next }
         }
+        END { exit (ln == 1 && !bad ? 0 : 1) }
     '
 }
 

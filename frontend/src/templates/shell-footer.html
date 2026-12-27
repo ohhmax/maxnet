@@ -1,0 +1,30 @@
+<!-- MAXNET Router OS — Shell Footer & Save Bars | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- DOCKED FLOATING BAR FOR STAGED CHANGES IN SETTINGS DETAIL -->
+        <div id="settingsDetailStagedBar" class="settings-staged-docked-bar" style="display:none;">
+          <div class="settings-staged-bar-left">
+            <div class="settings-staged-badge"><span id="settingsDetailStagedCount">0</span></div>
+            <div class="settings-staged-bar-info">
+              <span class="settings-staged-bar-title">Unsaved Changes</span>
+              <span class="settings-staged-bar-sub" id="settingsDetailStagedSummary">Modified settings ready to apply</span>
+            </div>
+          </div>
+          <div class="settings-staged-bar-actions">
+            <button type="button" class="settings-staged-discard-btn" onclick="discardStagedChanges()">Discard</button>
+            <button type="button" class="settings-staged-apply-btn" onclick="applyStagedChanges()">Apply Changes</button>
+          </div>
+        </div>
+
+        </div> <!-- /settingsDetailContainer -->
+      </div> <!-- /settingsDetailPageView -->
+    </div> <!-- /tabSettings -->
+
+    <!-- STICKY ATOMIC LAN IP SAVE BAR (VIEWPORT-FIXED OUTSIDE TRANSFORMED PANELS) -->
+    <div class="mn-save-bar" id="opModeLanSaveBar" role="region" aria-live="polite">
+      <span class="mn-save-bar-text">Unsaved IP changes</span>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <button type="button" class="mn-btn mn-btn-ghost" id="btnDiscardOpModeLan" onclick="discardOpModeLanDraft()">Discard</button>
+        <button type="button" class="mn-btn mn-btn-primary" id="btnSaveOpModeLan" onclick="saveOpModeLanDraft()">Save &amp; Apply</button>
+      </div>
+    </div>
+  </div> <!-- /dashboardContainer -->
+

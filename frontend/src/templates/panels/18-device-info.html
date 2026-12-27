@@ -1,0 +1,227 @@
+<!-- MAXNET Router OS — Panel: acc-device-info | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 3. ABOUT DEVELOPER & BUILD INFORMATION -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-device-info">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-device-info')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#8b5cf6;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              </div>
+              <span class="acc-main-title">Help &amp; Support</span>
+            </div>
+            <div class="acc-right-action">
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body" data-mn-polished="1">
+              <div style="display:flex; flex-direction:column;">
+                <!-- 1. REPORT A PROBLEM (TOP) -->
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap op-grp-hdr-wrap"><div class="setting-section-header">Report a Problem</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item setting-clickable-row" id="supportFormToggleRow" onclick="toggleSupportProblemForm()" aria-expanded="false">
+                      <div class="snc-icon-box" style="color:#f59e0b; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Describe Your Issue</span>
+                        <span class="setting-label-sub">Describe your issue to download or share a diagnostic report</span>
+                      </div>
+                      <div class="setting-arrow-col">
+                        <svg id="supportFormChevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                      </div>
+                    </div>
+
+                    <div class="wan-proto-expand" id="supportFormGroupWrap">
+                      <div class="wan-proto-expand-inner">
+                        <div style="padding:14px; display:flex; flex-direction:column; gap:10px;">
+                          <div>
+                            <label style="display:block; font-size:11px; font-weight:700; color:var(--text-muted); margin-bottom:5px; text-transform:uppercase; letter-spacing:0.04em;">Issue Area</label>
+                            <select id="supIssueArea" class="mh-input" style="width:100%; padding:10px 12px; font-size:13px;">
+                              <option value="Internet / WAN">Internet / WAN</option>
+                              <option value="USB Tethering">USB Tethering</option>
+                              <option value="Wi-Fi">Wi-Fi</option>
+                              <option value="Reboot / Crash">Reboot / Crash</option>
+                              <option value="Slow / Lag / High RAM">Slow / Lag / High RAM</option>
+                              <option value="VPN / Cloudflare / Tailscale">VPN / Cloudflare / Tailscale</option>
+                              <option value="Device Manager / Traffic Rules">Device Manager / Traffic Rules</option>
+                              <option value="Mesh Nodes">Mesh Nodes</option>
+                              <option value="Storage / USB">Storage / USB</option>
+                              <option value="WebUI / Settings">WebUI / Settings</option>
+                              <option value="Other">Other</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label style="display:block; font-size:11px; font-weight:700; color:var(--text-muted); margin-bottom:5px; text-transform:uppercase; letter-spacing:0.04em;">Frequency</label>
+                            <select id="supIssueFreq" class="mh-input" style="width:100%; padding:10px 12px; font-size:13px;">
+                              <option value="Happened once">Happened once</option>
+                              <option value="Happens sometimes">Happens sometimes</option>
+                              <option value="Happens frequently">Happens frequently</option>
+                              <option value="Always / Continuous">Always / Continuous</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label style="display:block; font-size:11px; font-weight:700; color:var(--text-muted); margin-bottom:5px; text-transform:uppercase; letter-spacing:0.04em;">Short Summary</label>
+                            <input type="text" id="supIssueTitle" class="mh-input" placeholder="e.g. Router rebooted during USB tethering" style="width:100%; box-sizing:border-box; padding:10px 12px; font-size:13px;">
+                          </div>
+                          <div>
+                            <label style="display:block; font-size:11px; font-weight:700; color:var(--text-muted); margin-bottom:5px; text-transform:uppercase; letter-spacing:0.04em;">What Happened? (Details)</label>
+                            <textarea id="supIssueDesc" class="mh-input" rows="3" placeholder="Explain what happened, when it started, and steps to reproduce..." style="width:100%; box-sizing:border-box; padding:10px 12px; font-size:13px; resize:vertical;"></textarea>
+                          </div>
+                          <div style="display:flex; gap:8px; flex-wrap:wrap; padding-top:4px;">
+                            <button type="button" id="btnGenerateSupportReport" class="mn-btn mn-btn-primary" onclick="generateSupportReport()" style="flex:1; display:inline-flex; align-items:center; justify-content:center; gap:6px;">
+                              <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                              <span>Download Report</span>
+                            </button>
+                            <button type="button" id="btnShareSupportReport" class="mn-btn" onclick="shareSupportReport()" style="display:none; flex:1; align-items:center; justify-content:center; gap:6px;">
+                              <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+                              <span>Share Report</span>
+                            </button>
+                          </div>
+                          <div style="font-size:11px; color:var(--text-dim); line-height:1.4;">
+                            Your problem details are included in the diagnostic report. Passwords &amp; keys are automatically redacted.
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 2. LINKS & SUPPORT -->
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap op-grp-hdr-wrap"><div class="setting-section-header">Links &amp; Support</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item">
+                      <div class="snc-icon-box" style="color:#0ea5e9; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Project Website</span>
+                        <a href="https://ohhmax.github.io/maxnet" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--mn-accent); text-decoration:none; font-family:var(--font-mono); font-size:12px; font-weight:600; word-break:break-all;">https://ohhmax.github.io/maxnet</a>
+                      </div>
+                      <div class="setting-control-col">
+                        <a href="https://ohhmax.github.io/maxnet" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open Project website" aria-label="Open Project website" style="text-decoration:none; width:34px; height:34px; min-width:34px;">
+                          <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                        </a>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Telegram</span>
+                        <a href="https://t.me/the_max_lab" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--mn-accent); text-decoration:none; font-family:var(--font-mono); font-size:12px; font-weight:600;">https://t.me/the_max_lab</a>
+                      </div>
+                      <div class="setting-control-col">
+                        <a href="https://t.me/the_max_lab" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open Telegram" aria-label="Open Telegram" style="text-decoration:none; width:34px; height:34px; min-width:34px;">
+                          <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                        </a>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="snc-icon-box" style="color:#f59e0b; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/><path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="M12 20v-9"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Report a Bug</span>
+                        <a href="https://github.com/ohhmax/maxnet/issues" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--mn-accent); text-decoration:none; font-family:var(--font-mono); font-size:12px; font-weight:600; word-break:break-all;">https://github.com/ohhmax/maxnet/issues</a>
+                      </div>
+                      <div class="setting-control-col">
+                        <a href="https://github.com/ohhmax/maxnet/issues" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Report a bug" aria-label="Report a bug" style="text-decoration:none; width:34px; height:34px; min-width:34px;">
+                          <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                        </a>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="snc-icon-box" style="color:#ef4444; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Report a Security Issue</span>
+                        <a href="https://github.com/ohhmax/maxnet/security/advisories/new" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--mn-accent); text-decoration:none; font-size:12px; font-weight:600;">GitHub private vulnerability reporting</a>
+                      </div>
+                      <div class="setting-control-col">
+                        <a href="https://github.com/ohhmax/maxnet/security/advisories/new" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Report a security issue" aria-label="Report a security issue" style="text-decoration:none; width:34px; height:34px; min-width:34px;">
+                          <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                        </a>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="snc-icon-box" style="color:#a855f7; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                        <svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Source Code</span>
+                        <a href="https://github.com/ohhmax/maxnet" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--mn-accent); text-decoration:none; font-family:var(--font-mono); font-size:12px; font-weight:600; word-break:break-all;">https://github.com/ohhmax/maxnet</a>
+                      </div>
+                      <div class="setting-control-col">
+                        <a href="https://github.com/ohhmax/maxnet" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open Source code" aria-label="Open Source code" style="text-decoration:none; width:34px; height:34px; min-width:34px;">
+                          <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 3. DEVELOPER PROFILE -->
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap op-grp-hdr-wrap"><div class="setting-section-header">Developer Profile</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item">
+                      <div class="mn-dev-avatar" style="width:38px; height:38px; min-width:38px; margin-right:12px; border-radius:50%; background:var(--card-inner); color:var(--text-muted); border:1px solid var(--border-main); display:flex; align-items:center; justify-content:center;" aria-label="Developer avatar">
+                        <svg viewBox="0 0 24 24" style="width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round;"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Mahendra Mali (Max)</span>
+                        <a href="https://ohhmax.github.io" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--mn-accent); text-decoration:none; font-family:var(--font-mono); font-size:12px; font-weight:600;">ohhmax.github.io</a>
+                      </div>
+                      <div class="setting-control-col">
+                        <a href="https://ohhmax.github.io" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open ohhmax.github.io" aria-label="Open portfolio" style="text-decoration:none; width:34px; height:34px; min-width:34px;">
+                          <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 4. CREDITS & LICENSES -->
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap op-grp-hdr-wrap"><div class="setting-section-header">Credits &amp; Licenses</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Included Components</span>
+                        <span class="setting-label-sub">OpenWrt, Linux kernel, dufs, Samba, Tailscale, relayd, ttyd, dropbear, uhttpd, dnsmasq, firewall4, adb</span>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Repository Licenses</span>
+                        <a href="https://github.com/ohhmax/maxnet/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--mn-accent); text-decoration:none; font-family:var(--font-mono); font-size:12px; font-weight:600; word-break:break-all;">https://github.com/ohhmax/maxnet/blob/main/LICENSE</a>
+                      </div>
+                      <div class="setting-control-col">
+                        <a href="https://github.com/ohhmax/maxnet/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="View License Files" aria-label="View License Files" style="text-decoration:none; width:34px; height:34px; min-width:34px;">
+                          <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                        </a>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Disclaimer</span>
+                        <span class="setting-label-sub">Not affiliated with or endorsed by Jio, Reliance or the OpenWrt project. Flashing custom firmware can brick your device and void your warranty. Use at your own risk.</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+

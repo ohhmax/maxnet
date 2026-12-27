@@ -1,15 +1,24 @@
 #!/bin/sh /etc/rc.common
+# ==============================================================================
+# MAXNET Router OS — ath11k-caldata
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET OS ath11k Calibration & Firmware Data Extraction Service
 # Ensures 2.4GHz IPQ9574 SoC and 5GHz QCN9074 PCIe radios have proper calibration data
 
 START=15
 
 boot() {
-	[ -f /lib/preinit/80_extract_ath11k_caldata.sh ] && {
+	if ! grep -qiE 'qcom|ipq95|jidu6[0-9]11' /proc/device-tree/compatible /tmp/sysinfo/board_name 2>/dev/null; then
+		return 0
+	fi
+	[ -f /lib/preinit/85_extract_ath11k_caldata.sh ] && {
 		. /lib/functions.sh
-		. /lib/preinit/80_extract_ath11k_caldata.sh
+		. /lib/preinit/85_extract_ath11k_caldata.sh
 		do_extract_ath11k_caldata
 	}
+	return 0
 }
 
 start() {

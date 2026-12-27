@@ -1,0 +1,168 @@
+<!-- MAXNET Router OS — Panel: acc-firewall | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 4B. FIREWALL & PUBLIC IPv6 P2P -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-firewall">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-firewall')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#10b981;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+              </div>
+              <span class="acc-main-title">Firewall</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge emerald" id="fwStatusBadge">PROTECTED</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <div class="setting-section-header">Firewall Status</div>
+              <div class="setting-row-item" style="background:rgba(16,185,129,0.06); border:1px solid rgba(16,185,129,0.18); border-radius:14px; margin:2px 0 6px;">
+                <div class="setting-label-col" style="gap:4px;">
+                  <span class="setting-label-bold" id="fwLiveSummary">Checking firewall &amp; IPv6 status...</span>
+                  <span class="setting-label-sub" id="fwLiveHint" style="line-height:1.4;">Verifying WAN firewall and LAN public IPv6 routing</span>
+                </div>
+              </div>
+
+              <div id="fwUpstreamNotice" style="display:none; align-items:center; gap:8px; padding:10px 12px; margin-bottom:6px; border-radius:12px; background:rgba(56,189,248,0.1); border:1px solid rgba(56,189,248,0.28); font-size:11.5px; color:#38bdf8;">
+                <span id="fwUpstreamNoticeText">Router firewall is managed on the Main Router while running in Bridge/Repeater mode.</span>
+              </div>
+
+              <div id="fwControlsWrap" style="display:flex; flex-direction:column;">
+                <div class="setting-section-header">Public IPv6 &amp; Peer-to-Peer</div>
+
+                <div class="setting-row-item" id="rowFwIpv6NativeP2p">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Direct IPv6 P2P (No NAT66)</span>
+                    <span class="setting-label-sub">Keep each device's real global IPv6 address &amp; port 1:1 (fixes P2P, STUN &amp; WebRTC)</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwIpv6NativeP2pToggle" checked onchange="saveFirewallPolicy('ipv6_native_p2p', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwIpv6Inbound">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Allow Public IPv6 to LAN Devices</span>
+                    <span class="setting-label-sub">Allow incoming TCP, UDP &amp; ping traffic from Internet to LAN public IPv6 addresses</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwIpv6InboundLanToggle" checked onchange="saveFirewallPolicy('ipv6_inbound_lan', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwIpv6Ping">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Allow Public IPv6 Ping</span>
+                    <span class="setting-label-sub">Respond to ICMPv6 echo requests from external networks</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwIpv6PingToggle" checked onchange="saveFirewallPolicy('ipv6_ping_allow', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwStorageWanV6">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Personal Cloud Storage on Public IPv6</span>
+                    <span class="setting-label-sub">Allow remote login &amp; share links over Public IPv6 (<span id="fwStoragePortLabel">Port 5000</span>)</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwStorageWanV6Toggle" checked onchange="saveFirewallPolicy('storage_wan_v6', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">Router &amp; Traffic Protection</div>
+
+                <div class="setting-row-item" id="rowFwSpi">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Router SPI Firewall</span>
+                    <span class="setting-label-sub">Block unsolicited incoming WAN connections to router services (SSH, Admin WebUI)</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwSpiToggle" checked onchange="saveFirewallPolicy('spi_firewall', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwSynFlood">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">SYN Flood Protection</span>
+                    <span class="setting-label-sub">Rate-limit abnormal TCP SYN connection bursts</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwSynFloodToggle" checked onchange="saveFirewallPolicy('syn_flood', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwWanPingDrop">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Block WAN IPv4 Ping</span>
+                    <span class="setting-label-sub">Hide router from external IPv4 ping scans (Stealth Mode)</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwWanPingDropToggle" onchange="saveFirewallPolicy('wan_ping_drop', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwBruteForce">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Brute-Force SSH Guard</span>
+                    <span class="setting-label-sub">Throttle repeated failed SSH attempts cleanly</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwBruteForceToggle" checked onchange="saveFirewallPolicy('brute_force', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="rowFwFlowOffload">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Fast Firewall Flow Offloading</span>
+                    <span class="setting-label-sub">Accelerate established firewall connections for lower latency &amp; higher speed</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="fwFlowOffloadToggle" checked onchange="saveFirewallPolicy('flow_offloading', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-section-divider"></div>
+              <div class="setting-section-header">Remote Access Fallback</div>
+              <div class="setting-row-item setting-clickable-row" onclick="openSettingPage('acc-tailscale')" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openSettingPage('acc-tailscale');}">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Tailscale Mesh VPN</span>
+                  <span class="setting-label-sub" id="fwTailscaleSub">Bypass carrier CGNAT / mobile firewalls and access devices from anywhere</span>
+                </div>
+                <div class="setting-arrow-col">
+                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+

@@ -35,9 +35,9 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
 +	 * Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
 +	 */
 +	if (dev->udev->speed >= USB_SPEED_SUPER) {
-+		def_rx = min_t(u32, CDC_NCM_NTB_MAX_SIZE_RX,
++		def_rx = min_t(u32, min_t(u32, 32768U, CDC_NCM_NTB_MAX_SIZE_RX),
 +			       le32_to_cpu(ctx->ncm_parm.dwNtbInMaxSize));
-+		def_tx = min_t(u32, CDC_NCM_NTB_MAX_SIZE_TX,
++		def_tx = min_t(u32, min_t(u32, 32768U, CDC_NCM_NTB_MAX_SIZE_TX),
 +			       le32_to_cpu(ctx->ncm_parm.dwNtbOutMaxSize));
 +	} else {
 +		def_rx = min_t(u32, CDC_NCM_NTB_DEF_SIZE_RX,

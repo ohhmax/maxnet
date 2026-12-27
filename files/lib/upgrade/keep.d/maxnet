@@ -23,6 +23,13 @@
 /etc/traffic_lifetime.json
 /etc/blocked_clients.json
 /etc/maxnet_webhooks.json
+/etc/maxnet_notification_rules.json
+/etc/maxnet_event_routing.json
+/etc/maxnet_notifications.json
+/etc/maxnet_encrypted_dns.json
+/etc/config/stubby
+/etc/stubby/
+/etc/config/https-dns-proxy
 /etc/maxnet_pkg_registry.local.json
 /etc/topology_layers.json
 /etc/uhttpd.crt

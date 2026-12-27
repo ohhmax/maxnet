@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — wifi_reg_caps
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET Modular 5 GHz Regulatory & Driver Capability Engine
 # Evaluates real hardware (iw phy / iwinfo / board.json), installed kernel
 # regulatory.db (via regdb_inspect.uc), self-managed firmware regdomains
@@ -224,11 +229,11 @@ get_wifi_driver_profile() {
 	local compat=""
 	[ -r /proc/device-tree/compatible ] && compat=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || true)
 	case "${WIFI_DRIVER}:${BOARD_NAME}:${compat}" in
-		*mt7915*|*mt7996*|*mt76*|*jidu6801*|*jidu6601*|*jidu6401*|*jidu6701*|*jidu6101*|*jidu6j01*|*mediatek*|*filogic*)
+		*mt7915*|*mt7996*|*mt76*|*jidu6801*|*jidu6601*|*jidu6401*|*jidu6701*|*jidu6201*|*jidu6101*|*jidu6j01*|*mediatek*|*filogic*)
 			WIFI_PLATFORM="mediatek"
 			[ -z "$WIFI_DRIVER" ] && WIFI_DRIVER="mt7915e"
 			;;
-		*ath11k*|*ath12k*|*qcn9074*|*jidu6911*|*jidu6811*|*jidu6611*|*jidu6411*|*jidu6111*|*ipq9574*|*ipq95*|*qcom*)
+		*ath11k*|*ath12k*|*qcn9074*|*jidu6911*|*jidu6811*|*jidu6711*|*jidu6611*|*jidu6411*|*jidu6111*|*jidu6j11*|*ipq9574*|*ipq95*|*qcom*)
 			WIFI_PLATFORM="qualcomm"
 			[ -z "$WIFI_DRIVER" ] && WIFI_DRIVER="ath11k"
 			;;
@@ -262,7 +267,7 @@ probe_5g_reg_caps() {
 
 	get_wifi_driver_profile
 	[ -z "$target_cc" ] && target_cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null | tr '[:lower:]' '[:upper:]' | tr -cd 'A-Z0-9')
-	[ -z "$target_cc" ] && target_cc="US"
+	[ -z "$target_cc" ] && target_cc="IN"
 
 	local phy_idx="${PHY_5G_IDX:-1}"
 	local hw_list="" board_modes=""
@@ -295,13 +300,18 @@ probe_5g_reg_caps() {
 		function ch_in_arr(arr, c) { return (c in arr) }
 		BEGIN {
 			sec = ""
-			target_cc = "US"
+			target_cc = "IN"
 			target_ch = ""
 			phy_idx = "1"
 			drv = ""
 			plat = "generic"
 			board = ""
 			bg_radar = 0
+			hw_su_bf = 0
+			hw_mu_bf = 0
+			hw_twt = 0
+			hw_bss_color = 0
+			hw_rrm = 0
 			hw160 = 0
 			hw_he = 0
 			hw_vht = 0
@@ -320,7 +330,7 @@ probe_5g_reg_caps() {
 		}
 		/^===META===/ {
 			split($0, m, "\t")
-			target_cc = (m[2] != "" ? m[2] : "US")
+			target_cc = (m[2] != "" ? m[2] : "IN")
 			target_ch = m[3]
 			phy_idx = (m[4] != "" ? m[4] : "1")
 			drv = m[5]
@@ -348,6 +358,11 @@ probe_5g_reg_caps() {
 			if ($0 ~ /HE Iftypes: AP/) hw_he = 1
 			if ($0 ~ /radar detect widths:.*160 MHz/) hw_dfs160 = 1
 			if ($0 ~ /RADAR_BACKGROUND/) bg_radar = 1
+			if ($0 ~ /SU Beamformer/) hw_su_bf = 1
+			if ($0 ~ /MU Beamformer/) hw_mu_bf = 1
+			if ($0 ~ /TWT Responder/) hw_twt = 1
+			if ($0 ~ /BSS_COLOR/) hw_bss_color = 1
+			if ($0 ~ /\[ RRM \]/) hw_rrm = 1
 			if (match($0, /^[ \t]*\* 5[0-9]+(\.0)? MHz \[[0-9]+\]/)) {
 				line = $0
 				ch = line
@@ -552,7 +567,9 @@ probe_5g_reg_caps() {
 			if (self_managed && target_cc == phy_cc && n_sys_phy > 0) {
 				reg_src = "self_managed_active"
 				copy_rules_from_sys_phy()
-				if (rdb_found && rdb_dfs == "UNSET") {
+				# Keep self-managed firmware DFS domain (e.g., QCN9074 IN: DFS-FCC) when present;
+				# only force UNSET when neither firmware nor regulatory.db specifies a DFS region.
+				if (phy_dfs == "UNSET" && (!rdb_found || rdb_dfs == "UNSET")) {
 					eff_dfs = "UNSET"
 				}
 			} else if (rdb_found && n_rdb > 0) {
@@ -617,10 +634,12 @@ probe_5g_reg_caps() {
 				if (ch160_map[c]) ch160_csv = add_csv(ch160_csv, c)
 			}
 
-			# Pick recommended 160 MHz primary channel (prefer non-DFS block if available, else 36 -> 100 -> 149)
+			# Pick recommended 160 MHz primary channel.
+			# For India (IN), prefer Ch 100 (5490-5730 @ 160 MHz, 24 dBm DFS) so global regdb and self-managed firmware agree.
 			rec160 = 0
 			if (supp160) {
-				if (b1 && !blk_dfs["36-64"]) rec160 = 36
+				if (target_cc == "IN" && b2) rec160 = 100
+				else if (b1 && !blk_dfs["36-64"]) rec160 = 36
 				else if (b2 && !blk_dfs["100-128"]) rec160 = 100
 				else if (b3 && !blk_dfs["149-177"]) rec160 = 149
 				else if (b1) rec160 = 36
@@ -701,6 +720,7 @@ probe_5g_reg_caps() {
 			printf "\"hw_supports_160\":%s,", (hw160 ? "true" : "false")
 			printf "\"hw_dfs_160\":%s,", (hw_dfs160 ? "true" : "false")
 			printf "\"bg_radar_supported\":%s,", (bg_radar ? "true" : "false")
+			printf "\"hw_features\":{\"bg_radar\":%s,\"su_beamformer\":%s,\"mu_beamformer\":%s,\"twt_responder\":%s,\"bss_color\":%s,\"rrm_k\":%s},", (bg_radar ? "true" : "false"), (hw_su_bf ? "true" : "false"), (hw_mu_bf ? "true" : "false"), (hw_twt ? "true" : "false"), (hw_bss_color ? "true" : "false"), (hw_rrm ? "true" : "false")
 			printf "\"reg_supports_160\":%s,", (reg160 ? "true" : "false")
 			printf "\"supports_160\":%s,", (supp160 ? "true" : "false")
 			printf "\"supports_80\":%s,", (supp80 ? "true" : "false")
@@ -762,7 +782,7 @@ read_sta_5g_link_info() {
 read_5g_runtime_diag() {
 	get_wifi_driver_profile
 	local cc ch ht base_ht he160_en he160_conf mode
-	cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null || echo "US")
+	cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null || echo "IN")
 	ch=$(maxnet_uci -q get "wireless.${R5G_DEV}.channel" 2>/dev/null || echo "auto")
 	ht=$(maxnet_uci -q get "wireless.${R5G_DEV}.htmode" 2>/dev/null || echo "HE80")
 	base_ht=$(maxnet_uci -q get "wireless.${R5G_DEV}.base_htmode" 2>/dev/null || true)
@@ -1044,7 +1064,7 @@ verify_and_fallback_once() {
 	ap_disabled=$(maxnet_uci -q get "wireless.default_${R5G_DEV}.disabled" 2>/dev/null || echo "0")
 	cur_ht=$(maxnet_uci -q get "wireless.${R5G_DEV}.htmode" 2>/dev/null || echo "HE80")
 	cur_base=$(maxnet_uci -q get "wireless.${R5G_DEV}.base_htmode" 2>/dev/null || true)
-	cur_cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null || echo "US")
+	cur_cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null || echo "IN")
 	cur_ch=$(maxnet_uci -q get "wireless.${R5G_DEV}.channel" 2>/dev/null || echo "auto")
 	cur_he160=$(maxnet_uci -q get "wireless.${R5G_DEV}.he160_enabled" 2>/dev/null || echo "0")
 	wwan_dev=$(maxnet_uci -q get wireless.wwan.device 2>/dev/null || true)
@@ -1171,10 +1191,76 @@ verify_and_fallback_once() {
 
 	maxnet_uci set "wireless.${R5G_DEV}.htmode=${safe_ht}" 2>/dev/null || true
 	maxnet_uci set "wireless.${R5G_DEV}.he160_enabled=${new_he160}" 2>/dev/null || true
+	# When falling back from a DFS 160 MHz channel (52..144) on failure/rejection, move to non-DFS Ch 36 (30 dBm)
+	if [ "$apsta_dfs_trig" -eq 0 ] && [ "$sta_act" != "true" ]; then
+		case "$cur_ch" in
+			52|56|60|64|100|104|108|112|116|120|124|128|132|136|140|144)
+				maxnet_uci set "wireless.${R5G_DEV}.channel=36" 2>/dev/null || true
+				maxnet_uci set "wireless.${R5G_DEV}.txpower=30" 2>/dev/null || true
+				;;
+		esac
+	fi
 	maxnet_uci commit wireless 2>/dev/null || true
 	maxnet_wifi_reload >/dev/null 2>&1 || true
 	sleep 2
 	write_5g_diag_snapshot
+}
+
+# Detect live DFS radar hits / CAC aborts on HE160 and automatically fall back to non-DFS HE80 Ch 36 (30 dBm)
+check_and_fallback_dfs_radar() {
+	get_wifi_driver_profile
+	local cur_ht cur_base cur_cc cur_ch cur_he160 ap_disabled wm_file="/tmp/.maxnet_dfs_radar_wm"
+	ap_disabled=$(maxnet_uci -q get "wireless.default_${R5G_DEV}.disabled" 2>/dev/null || echo "0")
+	[ "$ap_disabled" = "1" ] && return 0
+	cur_ht=$(maxnet_uci -q get "wireless.${R5G_DEV}.htmode" 2>/dev/null || echo "HE80")
+	cur_he160=$(maxnet_uci -q get "wireless.${R5G_DEV}.he160_enabled" 2>/dev/null || echo "0")
+	case "$cur_ht" in
+		HE160|VHT160) ;;
+		*) [ "$cur_he160" = "1" ] || return 0 ;;
+	esac
+	cur_ch=$(maxnet_uci -q get "wireless.${R5G_DEV}.channel" 2>/dev/null || echo "auto")
+	cur_cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null || echo "IN")
+	cur_base=$(sanitize_base_htmode "$(maxnet_uci -q get "wireless.${R5G_DEV}.base_htmode" 2>/dev/null)" "HE80")
+	case "$cur_ht" in VHT*) [ "$cur_base" = "HE80" ] && cur_base="VHT80" ;; esac
+
+	local radar_line="" last_wm="" hjson ap_status="UNKNOWN" cac_act="false" radar_nop=""
+	[ -r "$wm_file" ] && IFS= read -r last_wm < "$wm_file" 2>/dev/null || true
+	if command -v logread >/dev/null 2>&1; then
+		radar_line=$(logread 2>/dev/null | grep -E "hostapd.*${IF_5G:-phy1-ap0}:.*(DFS-RADAR-DETECTED|DFS-NOP-STARTED|DFS-CAC-ABORT|radar_detected=1)" | tail -n 1 || true)
+	fi
+	if [ -n "$IF_5G" ]; then
+		hjson=$(maxnet_ubus -t 2 call "hostapd.${IF_5G}" get_status 2>/dev/null || true)
+		ap_status=$(printf '%s' "$hjson" | jq -r '.status // "UNKNOWN"' 2>/dev/null || echo "UNKNOWN")
+		cac_act=$(printf '%s' "$hjson" | jq -r '.dfs.cac_active // false' 2>/dev/null || echo "false")
+		radar_nop=$(printf '%s' "$hjson" | jq -r '(.dfs.cac_nop // "") | tostring' 2>/dev/null || true)
+	fi
+
+	local triggered=0 fb_msg=""
+	if [ -n "$radar_line" ] && [ "$radar_line" != "$last_wm" ]; then
+		printf '%s\n' "$radar_line" > "$wm_file" 2>/dev/null || true
+		triggered=1
+		fb_msg="Radar detected on Channel ${cur_ch} (${cur_cc}) at ${cur_ht}; automatically switched to ${cur_base} on non-DFS Channel 36 (30 dBm)."
+	elif [ "$cac_act" != "true" ] && [ "$ap_status" = "DISABLED" ]; then
+		case "$cur_ch" in
+			52|56|60|64|100|104|108|112|116|120|124|128|132|136|140|144)
+				triggered=1
+				fb_msg="DFS Channel ${cur_ch} (${cur_cc}) at ${cur_ht} is unavailable (${ap_status}); automatically switched to ${cur_base} on non-DFS Channel 36 (30 dBm)."
+				;;
+		esac
+	fi
+	[ "$triggered" -eq 1 ] || return 0
+
+	save_5g_fallback_state "DFS_RADAR_FALLBACK" "$fb_msg" "$cur_ht" "$cur_base" "$cur_cc" "$cur_ch"
+	logger -t maxnet_wifi "$fb_msg" 2>/dev/null || true
+	maxnet_uci set "wireless.${R5G_DEV}.htmode=${cur_base}" 2>/dev/null || true
+	maxnet_uci set "wireless.${R5G_DEV}.channel=36" 2>/dev/null || true
+	maxnet_uci set "wireless.${R5G_DEV}.txpower=30" 2>/dev/null || true
+	maxnet_uci set "wireless.${R5G_DEV}.he160_enabled=0" 2>/dev/null || true
+	maxnet_uci commit wireless 2>/dev/null || true
+	maxnet_wifi_reload >/dev/null 2>&1 || true
+	sleep 2
+	write_5g_diag_snapshot
+	return 0
 }
 
 schedule_5g_post_apply_verify() {
@@ -1202,7 +1288,7 @@ reconcile_apsta_radio_width() {
 	[ "$wwan_dev" = "$R5G_DEV" ] || return 0
 	[ -n "$STA_IF_5G" ] || return 0
 
-	cur_cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null || echo "US")
+	cur_cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null || echo "IN")
 	cur_ch=$(maxnet_uci -q get "wireless.${R5G_DEV}.channel" 2>/dev/null || echo "auto")
 	cur_ht=$(maxnet_uci -q get "wireless.${R5G_DEV}.htmode" 2>/dev/null || echo "HE80")
 	cur_base=$(sanitize_base_htmode "$(maxnet_uci -q get "wireless.${R5G_DEV}.base_htmode" 2>/dev/null)" "HE80")
@@ -1353,7 +1439,7 @@ reconcile_apsta_radio_width() {
 reconcile_radio_after_mode_leave() {
 	get_wifi_driver_profile
 	local cur_cc cur_ch cur_ht cur_base cur_he160 target_ht
-	cur_cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null || echo "US")
+	cur_cc=$(maxnet_uci -q get "wireless.${R5G_DEV}.country" 2>/dev/null || echo "IN")
 	cur_ch=$(maxnet_uci -q get "wireless.${R5G_DEV}.channel" 2>/dev/null || echo "auto")
 	cur_ht=$(maxnet_uci -q get "wireless.${R5G_DEV}.htmode" 2>/dev/null || echo "HE80")
 	cur_base=$(sanitize_base_htmode "$(maxnet_uci -q get "wireless.${R5G_DEV}.base_htmode" 2>/dev/null)" "HE80")
@@ -1396,6 +1482,9 @@ case "${1:-}" in
 		;;
 	verify-bg)
 		schedule_5g_post_apply_verify
+		;;
+	check-radar)
+		check_and_fallback_dfs_radar
 		;;
 	reconcile-apsta)
 		reconcile_apsta_radio_width

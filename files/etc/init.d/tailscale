@@ -1,4 +1,9 @@
 #!/bin/sh /etc/rc.common
+# ==============================================================================
+# MAXNET Router OS — tailscale
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 START=90
 STOP=10
 
@@ -7,13 +12,20 @@ PROG=/usr/sbin/tailscaled
 
 start_service() {
     mkdir -p /etc/tailscale /var/run/tailscale
+    _tun_arg="--tun=userspace-networking"
+    _tun_mode="userspace"
+    if [ -s /etc/tailscale_prefs.json ] && command -v jq >/dev/null 2>&1; then
+        _tun_mode=$(jq -r '.tun_mode // "userspace"' /etc/tailscale_prefs.json 2>/dev/null || echo "userspace")
+    fi
+    if [ "$_tun_mode" = "tun" ] && [ -c /dev/net/tun ]; then
+        _tun_arg="--tun=tailscale0"
+    fi
     procd_open_instance
-    procd_set_param command $PROG --tun=userspace-networking --state=/etc/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock -no-logs-no-support -syslog
-    procd_set_param env GOGC=35 GOMEMLIMIT=40MiB
+    procd_set_param command $PROG "$_tun_arg" --state=/etc/tailscale/tailscaled.state --socket=/var/run/tailscale/tailscaled.sock -no-logs-no-support -syslog
+    procd_set_param env GOGC=20 GOMEMLIMIT=26MiB
     procd_set_param respawn 3600 5 0
     procd_close_instance
 
-    [ -r /etc/init.d/tailscale ] && :
     if [ -f /tmp/ts_waiter.pid ]; then
         _old_wp=$(cat /tmp/ts_waiter.pid 2>/dev/null || true)
         [ -n "$_old_wp" ] && kill "$_old_wp" 2>/dev/null || true
@@ -51,11 +63,21 @@ start_service() {
         if [ ! -f /tmp/ts_up.pid ]; then
             _ts_state=$(curl -s --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null | jq -r '.BackendState // ""' 2>/dev/null || true)
             if [ "$_ts_state" = "NeedsLogin" ] || [ "$_ts_state" = "NoState" ]; then
-                for _p in $(pgrep -f 'tailscale up' 2>/dev/null); do
+                for _p in $(pgrep -f '^([^ ]*/)?tailscale[[:space:]]+up( |$)' 2>/dev/null); do
                     kill "$_p" 2>/dev/null || true
                 done
             fi
         fi
     ) </dev/null >/dev/null 2>&1 &
     echo "$!" > /tmp/ts_waiter.pid 2>/dev/null || true
+}
+
+stop_service() {
+    rm -f /tmp/ts_waiter.tok 2>/dev/null || true
+    if [ -f /tmp/ts_waiter.pid ]; then
+        _old_wp=$(cat /tmp/ts_waiter.pid 2>/dev/null || true)
+        case "$_old_wp" in ''|*[!0-9]*) _old_wp="" ;; esac
+        [ -n "$_old_wp" ] && kill "$_old_wp" 2>/dev/null || true
+        rm -f /tmp/ts_waiter.pid 2>/dev/null || true
+    fi
 }

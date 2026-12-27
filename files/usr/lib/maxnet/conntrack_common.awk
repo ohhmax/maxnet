@@ -1,3 +1,8 @@
+# ==============================================================================
+# MAXNET Router OS — conntrack_common
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Shared BusyBox AWK helpers for dual-stack IPv4/IPv6 neighbor, bridge port, and conntrack accounting.
 
 function esc_json(s) {

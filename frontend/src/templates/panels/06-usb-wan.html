@@ -1,0 +1,476 @@
+<!-- MAXNET Router OS — Panel: acc-usb-wan | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+                <!-- USB TETHERING (Dedicated Multi-Device USB Tethering & Multi-WAN Panel) -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-usb-wan">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-usb-wan')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:var(--mn-accent, #10b981);">
+                <svg class="svg-icon" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/><path d="M10 12h4"/></svg>
+              </div>
+              <span class="acc-main-title">USB Tethering</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge" style="background:rgba(16,185,129,0.14); color:var(--mn-accent, #10b981); border:1px solid rgba(16,185,129,0.32);" id="usbWanGlobalBadge">ACTIVE</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body" data-mn-polished="1">
+              <!-- ==================== 1. MAIN USB TETHERING (DEVICES | GLOBAL SETTINGS) ==================== -->
+              <div id="usbWanListView" style="display:flex; flex-direction:column;">
+                <div class="tr-sticky-tabs-wrap">
+                  <div class="tr-view-tabs tr-view-tabs-2" id="usbWanMainTabs" role="tablist">
+                    <button type="button" role="tab" aria-selected="true" class="tr-view-tab is-active" data-usbwan-main-tab="devices" onclick="switchUsbWanMainTab('devices')">Devices</button>
+                    <button type="button" role="tab" aria-selected="false" class="tr-view-tab" data-usbwan-main-tab="settings" onclick="switchUsbWanMainTab('settings')">Global</button>
+                  </div>
+                </div>
+
+                <!-- MAIN TAB 1: DEVICES -->
+                <div id="usbWanMainPaneDevices" style="display:flex; flex-direction:column;">
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Available Tethering Devices</div></div>
+                    <div id="usbWanDeviceListContainer" class="mn-surface-group">
+                      <!-- Populated dynamically via renderUsbWanDevices -->
+                    </div>
+                  </div>
+                </div>
+
+                <!-- MAIN TAB 2: GLOBAL SETTINGS -->
+                <div id="usbWanMainPaneSettings" style="display:none; flex-direction:column;">
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Protocol</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item setting-clickable-row" id="usbProtoToggleRow" onclick="toggleUsbProtoSelector()" role="button" tabindex="0" aria-expanded="false">
+                        <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><circle cx="10" cy="7" r="1.2"/><circle cx="4" cy="20" r="1.2"/><path d="M4.8 19.2 19 5"/><path d="m21 3-3 1 2 2Z"/><path d="M9.3 7.7 5 12l2 5"/><path d="m10 14 5 2 3.5-3.5"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Protocol Mode</span>
+                          <span class="setting-label-sub" id="usbTetherProtoVal">Auto (Default) &middot; Tap to change</span>
+                        </div>
+                        <div class="setting-arrow-col">
+                          <svg id="usbProtoChevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                        </div>
+                      </div>
+                      <div class="opmode-role-wrap" id="usbProtoGroupWrap">
+                        <div class="opmode-radio-group usb-proto-flush-group" id="usbProtoRadioGroup" role="radiogroup" aria-label="USB Tethering Protocol">
+                          <button type="button" class="opmode-radio-row active" id="usbProtoBtnAuto" role="radio" aria-checked="true" onclick="selectUsbTetherProto('auto')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">Auto (Default) <span class="mn-pill mn-pill-good usbproto-active-badge" style="display:none;">Active</span></span>
+                              <span class="setting-label-sub">Automatically uses Gigabit CDC-NCM with safe RNDIS fallback</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+
+                          <button type="button" class="opmode-radio-row" id="usbProtoBtnNcm" role="radio" aria-checked="false" onclick="selectUsbTetherProto('ncm')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">CDC-NCM <span class="mn-pill mn-pill-good usbproto-active-badge" style="display:none;">Active</span></span>
+                              <span class="setting-label-sub">Low latency and Gigabit bidirectional USB 3.0 speed</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+
+                          <button type="button" class="opmode-radio-row" id="usbProtoBtnRndis" role="radio" aria-checked="false" onclick="selectUsbTetherProto('rndis')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">RNDIS <span class="mn-pill mn-pill-good usbproto-active-badge" style="display:none;">Active</span></span>
+                              <span class="setting-label-sub">Universal fallback compatibility across Android devices</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+
+                          <button type="button" class="opmode-radio-row" id="usbProtoBtnEcm" role="radio" aria-checked="false" onclick="selectUsbTetherProto('ecm')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">CDC-ECM <span class="mn-pill mn-pill-good usbproto-active-badge" style="display:none;">Active</span></span>
+                              <span class="setting-label-sub">USB Ethernet adapters and embedded LTE/5G dongles</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">DNS</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('usb_dns_override')">
+                        <div class="snc-icon-box" style="color:#0ea5e9; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">DNS Servers</span>
+                          <span class="setting-label-sub" id="usbDnsOverrideVal">Auto (Carrier Peer DNS)</span>
+                        </div>
+                        <div class="setting-arrow-col">
+                          <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Multi-WAN Strategy</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item setting-clickable-row" id="usbLbToggleRow" onclick="toggleUsbLbSelector()" role="button" tabindex="0" aria-expanded="false">
+                        <div class="snc-icon-box" style="color:#8b5cf6; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Multi-WAN Strategy</span>
+                          <span class="setting-label-sub" id="usbLbModeVal">Active Failover (Strict Priority)</span>
+                        </div>
+                        <div class="setting-arrow-col">
+                          <svg id="usbLbChevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                        </div>
+                      </div>
+                      <div class="opmode-role-wrap" id="usbLbGroupWrap">
+                        <div class="opmode-radio-group usb-proto-flush-group" id="usbLbRadioGroup" role="radiogroup" aria-label="Multi-WAN Strategy">
+                          <button type="button" class="opmode-radio-row active" id="usbLbBtnFailover" role="radio" aria-checked="true" onclick="selectUsbLbMode('failover')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">Active Failover (Priority)</span>
+                              <span class="setting-label-sub">All devices use Priority 1 WAN IP; switch to Priority 2 on drop</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+
+                          <button type="button" class="opmode-radio-row" id="usbLbBtnBalanced" role="radio" aria-checked="false" onclick="selectUsbLbMode('balanced')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">Balanced (Split IPs)</span>
+                              <span class="setting-label-sub">Splits flows across WANs (some devices show WAN 1 or WAN 2 IP)</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+
+                          <button type="button" class="opmode-radio-row" id="usbLbBtnBroadcast" role="radio" aria-checked="false" onclick="selectUsbLbMode('broadcast')">
+                            <div class="opmode-radio-copy">
+                              <span class="setting-label-bold">Broadcast Duplication</span>
+                              <span class="setting-label-sub">Duplicate packets across links for ultra-low loss</span>
+                            </div>
+                            <span class="opmode-radio-indicator" aria-hidden="true"><span class="opmode-radio-dot"></span></span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">WAN Priority Order</div></div>
+                    <div id="wanPriorityListContainer" class="mn-surface-group">
+                      <div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-sub">Loading WAN priorities...</span></div></div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Manual Device WAN Assignment</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item" style="flex-wrap:wrap; gap:8px;">
+                        <select id="wanPinClientSel" class="mn-kern-select" style="flex:1; min-width:140px;"><option value="">Select Device</option></select>
+                        <select id="wanPinTargetSel" class="mn-kern-select" style="min-width:130px;">
+                          <option value="auto">Auto (Priority)</option>
+                          <option value="wan">Ethernet WAN</option>
+                          <option value="usb0">USB WAN 1 (usb0)</option>
+                          <option value="usb1">USB WAN 2 (usb1)</option>
+                        </select>
+                        <button type="button" class="mh-btn" onclick="assignDeviceWanPin()" style="background:var(--mn-accent); color:#0b1120; font-weight:700; font-size:11.5px; padding:7px 14px;">Assign</button>
+                      </div>
+                      <div id="wanPinListContainer"></div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Health Check &amp; Failover</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item setting-clickable-row" id="usbPingTargetRow" onclick="openSettingModal('usb_ping_target')">
+                        <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="5"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Health Check Ping Hosts</span>
+                          <span class="setting-label-sub" id="usbPingTargetVal">ICMP: 1.1.1.1, 8.8.8.8</span>
+                        </div>
+                        <div class="setting-arrow-col">
+                          <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('usb_ping_interval')">
+                        <div class="snc-icon-box" style="color:#38bdf8; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Health Check Interval</span>
+                          <span class="setting-label-sub" id="usbPingIntervalVal">15 Seconds</span>
+                        </div>
+                        <div class="setting-arrow-col">
+                          <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item setting-clickable-row" id="usbThresholdsRow" onclick="openSettingModal('usb_thresholds')">
+                        <div class="snc-icon-box" style="color:#f59e0b; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="var(--card-bg, #0d1522)"/><circle cx="15" cy="12" r="2" fill="var(--card-bg, #0d1522)"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Failover &amp; Recovery Timers</span>
+                          <span class="setting-label-sub" id="usbThresholdsVal">Fail 2 / Recover 2 &bull; Cooldown 45s &bull; Grace 20s</span>
+                        </div>
+                        <div class="setting-arrow-col">
+                          <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Watchdog &amp; Automation</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 21l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Auto-Reconnect on Disconnect</span>
+                          <span class="setting-label-sub" id="usbAutoReconnectVal">Automatically re-arms USB tethering if phone disconnects</span>
+                        </div>
+                        <div class="toggle-wrap-cell">
+                          <label class="toggle-switch">
+                            <input type="checkbox" id="usbAutoReconnectToggle" checked onchange="saveUsbWanConfig()">
+                            <span class="toggle-slider"></span>
+                          </label>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#f59e0b; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Connection Watchdog</span>
+                          <span class="setting-label-sub" id="usbWatchdogVal">Automatically monitors link health &amp; triggers failover</span>
+                        </div>
+                        <div class="toggle-wrap-cell">
+                          <label class="toggle-switch">
+                            <input type="checkbox" id="usbWatchdogToggle" onchange="saveUsbWanConfig()">
+                            <span class="toggle-slider"></span>
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- ==================== 2. SELECTED DEVICE DETAIL (OVERVIEW | DEVICE SETTINGS ONLY) ==================== -->
+              <div id="usbWanDetailView" style="display:none; flex-direction:column;">
+                <div class="tr-sticky-tabs-wrap">
+                  <div class="tr-view-tabs tr-view-tabs-2" id="usbWanViewTabs" role="tablist">
+                    <button type="button" role="tab" aria-selected="true" class="tr-view-tab is-active" data-usbwan-tab="overview" onclick="switchUsbWanSubTab('overview')">Overview</button>
+                    <button type="button" role="tab" aria-selected="false" class="tr-view-tab" data-usbwan-tab="settings" onclick="switchUsbWanSubTab('settings')">Settings</button>
+                  </div>
+                </div>
+
+                <!-- ==================== DEVICE TAB 1: OVERVIEW (CLEAN GROUP-WISE LIST) ==================== -->
+                <div id="usbWanTabPaneOverview" style="display:flex; flex-direction:column;">
+                  <!-- GROUP 1: INTERNET + REALTIME PING -->
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Internet</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item usb-ov-row">
+                        <div class="usb-ico-wrap" style="margin-right:12px;">
+                          <div class="snc-icon-box" id="usbCardDevIcon" style="color:#10b981; width:34px; height:34px; min-width:34px;">
+                            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>
+                          </div>
+                          <span class="usb-ico-dot is-offline" id="usbCardStatusDot"></span>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Internet</span>
+                          <span class="setting-label-sub" id="usbCardDevSub">Checking connection...</span>
+                        </div>
+                        <div class="usb-live-ping" id="usbLivePingVal">--</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- GROUP 2: NETWORK (TAP ANY ROW TO COPY) -->
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Network</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item setting-clickable-row usb-ov-row" id="usbCopyIpv4Row" role="button" tabindex="0" data-copy="" onclick="copyUsbOvField(this, 'IPv4 Address')">
+                        <div class="snc-icon-box" style="color:#38bdf8; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">IPv4 Address</span>
+                          <span class="setting-label-sub usb-ov-mono" id="usbCardIpv4Val">--</span>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item setting-clickable-row usb-ov-row" id="usbCopyGwRow" role="button" tabindex="0" data-copy="" onclick="copyUsbOvField(this, 'Gateway')">
+                        <div class="snc-icon-box" style="color:#0ea5e9; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 17h.01M10 17h.01M7 13V8M17 13V8"/><path d="M12 13V5"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Gateway</span>
+                          <span class="setting-label-sub usb-ov-mono" id="usbCardGwVal">--</span>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item setting-clickable-row usb-ov-row" id="usbCopyIpv6Row" role="button" tabindex="0" data-copy="" onclick="copyUsbOvField(this, 'IPv6 Address')">
+                        <div class="snc-icon-box" style="color:#a855f7; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">IPv6 Address</span>
+                          <span class="setting-label-sub usb-ov-mono" id="usbInfoIpv6Val" style="word-break:break-all;">Not assigned</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- GROUP 3: LINK & HARDWARE -->
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Link &amp; Hardware</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item usb-ov-row">
+                        <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Uplink Speed</span>
+                          <span class="setting-label-sub" id="usbCardSpeedVal">--</span>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item usb-ov-row">
+                        <div class="snc-icon-box" style="color:#f59e0b; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><circle cx="10" cy="7" r="1.4"/><circle cx="4" cy="20" r="1.4"/><path d="M4.8 19.2 19 5"/><path d="m21 3-3 1 2 2Z"/><path d="M9.3 7.7 5 12l2 5"/><path d="m10 14 5 2 3.5-3.5"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Protocol &amp; Driver</span>
+                          <span class="setting-label-sub" id="usbCardProtoVal">--</span>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item usb-ov-row">
+                        <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Uptime &amp; Weight</span>
+                          <span class="setting-label-sub" id="usbCardUptimeVal">--</span>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item setting-clickable-row usb-ov-row" id="usbCopyHwRow" role="button" tabindex="0" data-copy="" onclick="copyUsbOvField(this, 'USB Hardware ID')">
+                        <div class="snc-icon-box" style="color:#8b5cf6; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">USB Hardware</span>
+                          <span class="setting-label-sub usb-ov-mono" id="usbInfoLinkVal">--</span>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item usb-ov-row" id="usbRecoveryStatusRow">
+                        <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Watchdog Status</span>
+                          <span class="setting-label-sub" id="usbRecoveryStatusVal">Healthy &bull; No recent recoveries</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- ==================== DEVICE TAB 2: PER-DEVICE SETTINGS ONLY ==================== -->
+                <div id="usbWanTabPaneSettings" style="display:none; flex-direction:column;">
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Device Tuning</div></div>
+                    <div id="usbWanDeviceSettingsContainer" class="mn-surface-group">
+                      <div class="setting-row-item"><div class="setting-label-col"><span class="setting-label-sub">No USB devices connected</span></div></div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section" id="usbRecoveryActionsSection">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Recovery &amp; Reset</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item">
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Renew DHCP Lease</span>
+                          <span class="setting-label-sub">Quick IP renew without dropping USB link</span>
+                        </div>
+                        <div class="setting-control-col">
+                          <button type="button" class="round-action-btn" title="Renew DHCP Lease" aria-label="Renew DHCP Lease" onclick="promptUsbRecoveryConfirm('renew_dhcp')">
+                            <svg viewBox="0 0 24 24"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item">
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Restart Network Interface</span>
+                          <span class="setting-label-sub">Cycle wan_usb and IPv6 relay cleanly</span>
+                        </div>
+                        <div class="setting-control-col">
+                          <button type="button" class="round-action-btn" title="Restart Network Interface" aria-label="Restart Network Interface" onclick="promptUsbRecoveryConfirm('restart_iface')">
+                            <svg viewBox="0 0 24 24"><path d="M17 3l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 21l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item">
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Restart USB Tethering (ADB)</span>
+                          <span class="setting-label-sub">Re-arm phone CDC-NCM / RNDIS gadget</span>
+                        </div>
+                        <div class="setting-control-col">
+                          <button type="button" class="round-action-btn btn-warning-action" title="Restart USB Tethering" aria-label="Restart USB Tethering" onclick="promptUsbRecoveryConfirm('restart_tether')">
+                            <svg viewBox="0 0 24 24"><circle cx="10" cy="7" r="1.4"/><circle cx="4" cy="20" r="1.4"/><path d="M4.8 19.2 19 5"/><path d="m21 3-3 1 2 2Z"/><path d="M9.3 7.7 5 12l2 5"/><path d="m10 14 5 2 3.5-3.5"/></svg>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item">
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Reinitialize USB Port</span>
+                          <span class="setting-label-sub">Reset USB controller authorization (0 &rarr; 1)</span>
+                        </div>
+                        <div class="setting-control-col">
+                          <button type="button" class="round-action-btn btn-warning-action" title="Reinitialize USB Port" aria-label="Reinitialize USB Port" onclick="promptUsbRecoveryConfirm('reinit_usb')">
+                            <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item">
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">ADB Modem Recovery</span>
+                          <span class="setting-label-sub">Clear caches &amp; re-apply tether profile</span>
+                        </div>
+                        <div class="setting-control-col">
+                          <button type="button" class="round-action-btn" title="ADB Modem Recovery" aria-label="ADB Modem Recovery" onclick="promptUsbRecoveryConfirm('adb_recover')">
+                            <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item">
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Reboot Phone Hardware</span>
+                          <span class="setting-label-sub">Drops tethering for ~45s while phone restarts</span>
+                        </div>
+                        <div class="setting-control-col">
+                          <button type="button" class="round-action-btn btn-danger-action" title="Reboot Phone Hardware" aria-label="Reboot Phone Hardware" onclick="promptUsbRecoveryConfirm('adb_reboot')" style="background:rgba(239,68,68,0.12); border-color:rgba(239,68,68,0.4); color:#ef4444;">
+                            <svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+

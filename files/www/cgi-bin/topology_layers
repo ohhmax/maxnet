@@ -1,7 +1,19 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — topology_layers
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
+
+QS="$QUERY_STRING"
+case "$QS" in
+  *action=reset*|*action=save*|*action=auto_scan*|*action=auto*|*refresh=1*)
+    require_post_method
+    ;;
+esac
 
 echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
@@ -59,7 +71,11 @@ init_default() {
 refresh_ram_tree() {
   local extra_flag="$1"
   if [ -x /usr/bin/topology_auto_detect.sh ]; then
-    /usr/bin/topology_auto_detect.sh --ram-only $extra_flag >/dev/null 2>&1 || true
+    if command -v flock >/dev/null 2>&1; then
+      ( flock -n 9 /usr/bin/topology_auto_detect.sh --ram-only $extra_flag ) 9>/tmp/topo_update.lock </dev/null >/dev/null 2>&1 || true
+    else
+      /usr/bin/topology_auto_detect.sh --ram-only $extra_flag </dev/null >/dev/null 2>&1 || true
+    fi
   fi
 }
 
@@ -86,10 +102,9 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
   fi
 fi
 
-QS="$QUERY_STRING"
 case "$QS" in
   *action=reset*)
-    init_default > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+    init_default > "${CONF_FILE}.tmp.$$" && mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"
     sync
     refresh_ram_tree ""
     if [ -s "$RAM_FILE" ] && jq -e '.tree' "$RAM_FILE" >/dev/null 2>&1; then
@@ -111,7 +126,7 @@ case "$QS" in
   *action=save*)
     DATA=$(printf '%s' "$QS" | sed -n 's/.*data=\([^&]*\).*/\1/p')
     if [ -n "$DATA" ]; then
-      DECODED=$(printf '%s' "$DATA" | awk '{ s=$0; gsub(/\+/," ",s); while (match(s, /%[0-9A-Fa-f][0-9A-Fa-f]/)) { hex=substr(s, RSTART+1, 2); cmd="printf \\\\x" hex; cmd | getline ch; close(cmd); s=substr(s, 1, RSTART-1) ch substr(s, RSTART+3) } print s }' 2>/dev/null)
+      DECODED=$(printf '%s' "$DATA" | awk 'BEGIN { for (i = 1; i < 256; i++) h[sprintf("%02X", i)] = sprintf("%c", i) } { s=$0; gsub(/\+/," ",s); out=""; while (match(s, /%[0-9A-Fa-f][0-9A-Fa-f]/)) { k=toupper(substr(s, RSTART+1, 2)); out=out substr(s, 1, RSTART-1) (k=="00" ? "" : h[k]); s=substr(s, RSTART+3) } print out s }' 2>/dev/null)
       if [ -z "$DECODED" ] && command -v jq >/dev/null 2>&1; then
         DECODED=""
       fi
@@ -144,11 +159,17 @@ if [ -s "$RAM_FILE" ] && jq -e '.tree' "$RAM_FILE" >/dev/null 2>&1; then
   exit 0
 fi
 
-refresh_ram_tree ""
-if [ -s "$RAM_FILE" ] && jq -e '.tree' "$RAM_FILE" >/dev/null 2>&1; then
-  cat "$RAM_FILE"
-elif [ -s "$CONF_FILE" ]; then
+# Instant cold-cache fallback: serve saved /etc/topology_layers.json immediately (<5ms)
+# and rebuild live /tmp/topology_tree.json asynchronously in background.
+if [ -s "$CONF_FILE" ] && jq -e '.tree' "$CONF_FILE" >/dev/null 2>&1; then
   cat "$CONF_FILE"
-else
-  init_default
+  if [ -x /usr/bin/topology_auto_detect.sh ]; then
+    ( flock -n 9 /usr/bin/topology_auto_detect.sh --ram-only >/dev/null 2>&1 || true ) 9>/tmp/topo_update.lock </dev/null >/dev/null 2>&1 &
+  fi
+  exit 0
+fi
+
+init_default
+if [ -x /usr/bin/topology_auto_detect.sh ]; then
+  ( flock -n 9 /usr/bin/topology_auto_detect.sh --ram-only >/dev/null 2>&1 || true ) 9>/tmp/topo_update.lock </dev/null >/dev/null 2>&1 &
 fi

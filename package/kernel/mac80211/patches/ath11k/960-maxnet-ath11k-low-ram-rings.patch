@@ -1,0 +1,49 @@
+From: Mahendra Mali (Max) <max@maxnet.lan>
+Date: Thu, 24 Dec 2026 21:30:00 +0530
+Subject: [PATCH] wifi: ath11k: shrink DP RX/monitor/TX-comp rings for 512MB routers
+
+OpenWrt builds ath11k from package/kernel/mac80211 (backports-7.2), not the
+in-tree kernel copy, so target kernel patch 0060 never applied to ath11k.ko.
+Scale oversized 1GB+/enterprise rings down to safe 512MB router bounds to cut
+unmovable DMA and page-frag memory across both IPQ9574 AHB and QCN9074 PCIe
+radios while keeping full AP/STA throughput.
+
+Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
+---
+--- a/drivers/net/wireless/ath/ath11k/dp.h
++++ b/drivers/net/wireless/ath/ath11k/dp.h
+@@ -205,24 +205,25 @@
+ #define DP_WBM_RELEASE_RING_SIZE	64
+ #define DP_TCL_DATA_RING_SIZE		512
+ #define DP_TCL_DATA_RING_SIZE_WCN6750	2048
+-#define DP_TX_COMP_RING_SIZE		32768
++#define DP_TX_COMP_RING_SIZE		8192
+ #define DP_TX_IDR_SIZE			DP_TX_COMP_RING_SIZE
+ #define DP_TCL_CMD_RING_SIZE		32
+ #define DP_TCL_STATUS_RING_SIZE		32
+ #define DP_REO_DST_RING_MAX		4
+-#define DP_REO_DST_RING_SIZE		2048
++#define DP_REO_DST_RING_SIZE		1024
+ #define DP_REO_REINJECT_RING_SIZE	32
+ #define DP_RX_RELEASE_RING_SIZE		1024
+ #define DP_REO_EXCEPTION_RING_SIZE	128
+ #define DP_REO_CMD_RING_SIZE		256
+-#define DP_REO_STATUS_RING_SIZE		2048
+-#define DP_RXDMA_BUF_RING_SIZE		4096
+-#define DP_RXDMA_REFILL_RING_SIZE	2048
++/* MAXNET low-RAM ring bounds for 512MB routers (AP/STA throughput preserved) */
++#define DP_REO_STATUS_RING_SIZE		512
++#define DP_RXDMA_BUF_RING_SIZE		1024
++#define DP_RXDMA_REFILL_RING_SIZE	1024
+ #define DP_RXDMA_ERR_DST_RING_SIZE	1024
+-#define DP_RXDMA_MON_STATUS_RING_SIZE	1024
+-#define DP_RXDMA_MONITOR_BUF_RING_SIZE	4096
+-#define DP_RXDMA_MONITOR_DST_RING_SIZE	2048
+-#define DP_RXDMA_MONITOR_DESC_RING_SIZE	4096
++#define DP_RXDMA_MON_STATUS_RING_SIZE	128
++#define DP_RXDMA_MONITOR_BUF_RING_SIZE	128
++#define DP_RXDMA_MONITOR_DST_RING_SIZE	128
++#define DP_RXDMA_MONITOR_DESC_RING_SIZE	128
+ 
+ #define DP_RX_RELEASE_RING_NUM	3
+ 

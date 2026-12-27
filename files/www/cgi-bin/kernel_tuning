@@ -1,0 +1,187 @@
+#!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — kernel_tuning
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# MAXNET Deep Kernel Telemetry & Live Tuning CGI
+. /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+require_auth
+
+CONF="/etc/maxnet_kernel_tuning.json"
+[ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 16384 2>/dev/null || true)
+
+ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
+[ -z "$ACTION" ] && [ -n "$POST_DATA" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
+[ -z "$ACTION" ] && ACTION="get"
+
+if [ "$ACTION" != "get" ]; then
+    require_post_method
+fi
+
+printf "Content-Type: application/json\r\nCache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
+
+get_json() {
+    local kver gov gov_avail cur_freq min_freq max_freq aspm aspm_avail tcp tcp_avail swp wm_scale compact_pro vfs_pres ps_val
+    local mem_tot mem_avail slab sunrec cached zram_algo zram_orig zram_compr zram_stat pstore_cnt dma_mb buddy
+    local ath_mem ath_frame ath_cal pcie_spd pcie_w
+
+    kver=$(uname -r 2>/dev/null || echo "--")
+    gov=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || echo "n/a")
+    gov_avail=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_available_governors 2>/dev/null || echo "")
+    cur_freq=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq 2>/dev/null || echo 0)
+    min_freq=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || echo 0)
+    max_freq=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || echo 0)
+    aspm=$(cat /sys/module/pcie_aspm/parameters/policy 2>/dev/null | grep -o '\[[^]]*\]' | tr -d '[]')
+    aspm_avail=$(cat /sys/module/pcie_aspm/parameters/policy 2>/dev/null | tr -d '[]')
+    tcp=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo "cubic")
+    tcp_avail=$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || echo "cubic")
+    swp=$(sysctl -n vm.swappiness 2>/dev/null || echo 60)
+    wm_scale=$(sysctl -n vm.watermark_scale_factor 2>/dev/null || echo 10)
+    compact_pro=$(sysctl -n vm.compaction_proactiveness 2>/dev/null || echo 20)
+    vfs_pres=$(sysctl -n vm.vfs_cache_pressure 2>/dev/null || echo 100)
+    ps_val=$(uci -q get network.globals.packet_steering || echo "0")
+
+    mem_tot=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+    mem_avail=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+    cached=$(awk '/^Cached:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+    slab=$(awk '/^Slab:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+    sunrec=$(awk '/^SUnreclaim:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+    dma_mb=$(awk '{if($3 ~ /dma_common_contiguous_remap/) s+=$2} END{printf "%.1f", s/1048576}' /proc/vmallocinfo 2>/dev/null || echo "0.0")
+    buddy=$(head -n 1 /proc/buddyinfo 2>/dev/null | awk '{for(i=5;i<=NF;i++) printf "%s%s", (i>5?" ":""), $i}')
+
+    zram_algo=$(cat /sys/block/zram0/comp_algorithm 2>/dev/null | grep -o '\[[^]]*\]' | tr -d '[]')
+    zram_stat=$(cat /sys/block/zram0/mm_stat 2>/dev/null || echo "0 0 0")
+    zram_orig=$(echo "$zram_stat" | awk '{print $1+0}')
+    zram_compr=$(echo "$zram_stat" | awk '{print $2+0}')
+
+    pstore_cnt=$(ls -1 /sys/fs/pstore/ 2>/dev/null | wc -l)
+    ath_frame=$(cat /sys/module/ath11k/parameters/frame_mode 2>/dev/null || echo "n/a")
+    ath_cal=$(cat /sys/module/ath11k/parameters/cold_boot_cal 2>/dev/null || echo "n/a")
+    ath_mem=$(dmesg 2>/dev/null | grep -m1 'FW memory mode:' | awk '{print $NF}' || echo "n/a")
+    pcie_spd="n/a"
+    pcie_w=""
+    for _pd in /sys/bus/pci/devices/0001:01:00.0 /sys/bus/pci/devices/*; do
+        if [ -r "$_pd/current_link_speed" ]; then
+            pcie_spd=$(cat "$_pd/current_link_speed" 2>/dev/null || echo "n/a")
+            pcie_w=$(cat "$_pd/current_link_width" 2>/dev/null || echo "")
+            break
+        fi
+    done
+
+    jq -cn \
+      --arg kver "$kver" \
+      --arg gov "${gov:-n/a}" --arg gov_av "$gov_avail" \
+      --argjson curf "${cur_freq:-0}" --argjson minf "${min_freq:-0}" --argjson maxf "${max_freq:-0}" \
+      --arg aspm "${aspm:-n/a}" --arg aspm_av "$aspm_avail" \
+      --arg tcp "$tcp" --arg tcp_av "$tcp_avail" \
+      --argjson swp "${swp:-60}" --argjson wms "${wm_scale:-10}" --argjson cpro "${compact_pro:-20}" --argjson vfs "${vfs_pres:-100}" \
+      --arg ps "$ps_val" \
+      --argjson mt "${mem_tot:-0}" --argjson ma "${mem_avail:-0}" --argjson ca "${cached:-0}" \
+      --argjson sl "${slab:-0}" --argjson su "${sunrec:-0}" --arg dma "$dma_mb" --arg bud "$buddy" \
+      --arg za "${zram_algo:-n/a}" --argjson zo "${zram_orig:-0}" --argjson zc "${zram_compr:-0}" \
+      --argjson pst "${pstore_cnt:-0}" \
+      --arg am "${ath_mem:-n/a}" --arg af "${ath_frame:-n/a}" --arg ac "${ath_cal:-n/a}" \
+      --arg pspd "${pcie_spd:-n/a}" --arg pw "$pcie_w" \
+      '{
+        status:"ok",
+        kernel:$kver,
+        governor:$gov, governors_available:$gov_av,
+        cpu_cur_khz:$curf, cpu_min_khz:$minf, cpu_max_khz:$maxf,
+        pcie_aspm:$aspm, pcie_aspm_available:$aspm_av,
+        pcie_link:(if $pw != "" then ($pspd + " x" + $pw) else $pspd end),
+        tcp_congestion:$tcp, tcp_available:$tcp_av,
+        swappiness:$swp, watermark_scale_factor:$wms, compaction_proactiveness:$cpro, vfs_cache_pressure:$vfs,
+        packet_steering:$ps,
+        mem_total_kb:$mt, mem_avail_kb:$ma, cached_kb:$ca, slab_kb:$sl, sunreclaim_kb:$su,
+        dma_remap_mb:($dma|tonumber), buddyinfo:$bud,
+        zram_algo:$za, zram_orig_bytes:$zo, zram_compr_bytes:$zc,
+        pstore_count:$pst,
+        ath11k_fw_mem_mode:$am, ath11k_frame_mode:$af, ath11k_cold_boot_cal:$ac
+      }'
+}
+
+if [ "$ACTION" = "get" ]; then
+    get_json
+    exit 0
+fi
+
+require_post_method
+
+if [ "$ACTION" = "drop_caches" ]; then
+    sync
+    echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+    get_json
+    exit 0
+fi
+
+if [ "$ACTION" = "compact_memory" ]; then
+    echo 1 > /proc/sys/vm/compact_memory 2>/dev/null || true
+    get_json
+    exit 0
+fi
+
+if [ "$ACTION" = "set" ]; then
+    GOV=$(echo "$POST_DATA" | jq -r '.governor // empty' 2>/dev/null)
+    ASPM=$(echo "$POST_DATA" | jq -r '.pcie_aspm // empty' 2>/dev/null)
+    TCP=$(echo "$POST_DATA" | jq -r '.tcp_congestion // empty' 2>/dev/null)
+    SWP=$(echo "$POST_DATA" | jq -r '.swappiness // empty' 2>/dev/null)
+    PS=$(echo "$POST_DATA" | jq -r '.packet_steering // empty' 2>/dev/null)
+
+    if [ ! -s "$CONF" ] || ! jq -e 'type == "object"' "$CONF" >/dev/null 2>&1; then
+        echo '{}' > "$CONF"
+    fi
+    if [ -n "$GOV" ]; then
+        case "$GOV" in
+            schedutil|performance|powersave|ondemand|conservative)
+                for gf in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+                    [ -w "$gf" ] && echo "$GOV" > "$gf" 2>/dev/null || true
+                done
+                jq --arg v "$GOV" '.governor = $v' "$CONF" > "${CONF}.tmp" && mv -f "${CONF}.tmp" "$CONF"
+                ;;
+        esac
+    fi
+    if [ -n "$ASPM" ]; then
+        case "$ASPM" in
+            default|performance|powersave|powersupersave)
+                [ -w /sys/module/pcie_aspm/parameters/policy ] && echo "$ASPM" > /sys/module/pcie_aspm/parameters/policy 2>/dev/null || true
+                jq --arg v "$ASPM" '.pcie_aspm = $v' "$CONF" > "${CONF}.tmp" && mv -f "${CONF}.tmp" "$CONF"
+                ;;
+        esac
+    fi
+    if [ -n "$TCP" ]; then
+        case "$TCP" in
+            bbr|cubic|reno)
+                sysctl -w "net.ipv4.tcp_congestion_control=$TCP" >/dev/null 2>&1 || true
+                jq --arg v "$TCP" '.tcp_congestion = $v' "$CONF" > "${CONF}.tmp" && mv -f "${CONF}.tmp" "$CONF"
+                ;;
+        esac
+    fi
+    case "$SWP" in
+        ''|*[!0-9]*) ;;
+        *)
+            if [ "$SWP" -ge 10 ] && [ "$SWP" -le 200 ]; then
+                sysctl -w "vm.swappiness=$SWP" >/dev/null 2>&1 || true
+                jq --argjson v "$SWP" '.swappiness = $v' "$CONF" > "${CONF}.tmp" && mv -f "${CONF}.tmp" "$CONF"
+            fi
+            ;;
+    esac
+    case "$PS" in
+        0|1|2)
+            _old_ps=$(uci -q get network.globals.packet_steering || echo "0")
+            uci set "network.globals.packet_steering=$PS" 2>/dev/null && uci commit network 2>/dev/null || true
+            jq --arg v "$PS" '.packet_steering = $v' "$CONF" > "${CONF}.tmp" && mv -f "${CONF}.tmp" "$CONF"
+            if [ "$_old_ps" != "$PS" ]; then
+                (
+                    for _fd in 3 4 5 6 7 8 9; do eval "exec ${_fd}>&-" 2>/dev/null || true; done
+                    [ -x /etc/init.d/packet_steering ] && /etc/init.d/packet_steering restart >/dev/null 2>&1 || /etc/init.d/network reload >/dev/null 2>&1 || true
+                ) </dev/null >/dev/null 2>&1 &
+            fi
+            ;;
+    esac
+    get_json
+    exit 0
+fi
+
+echo '{"status":"error","message":"Unknown action"}'
+exit 0

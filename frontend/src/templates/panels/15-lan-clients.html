@@ -1,0 +1,34 @@
+<!-- MAXNET Router OS — Panel: acc-lan-clients | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 3. DEVICE MANAGER -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-lan-clients">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-lan-clients')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#10b981;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+              </div>
+              <span class="acc-main-title">Device Manager</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge emerald" id="clientActiveCount">-- ACTIVE</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <!-- 1. DHCP CLIENTS LIST VIEW -->
+              <div id="dhcpClientsListView" style="display:flex; flex-direction:column; gap:10px; padding-top:6px;">
+                <div id="dmNewDeviceDefaultBanner" style="display:none;"></div>
+                <!-- Simple Clean Clients Cards Container -->
+                <div id="fullClientsCards" class="dm-clients-feed">
+                  <!-- Populated dynamically via renderClientsCards -->
+                </div>
+              </div>
+
+              <!-- 2. DEDICATED DEVICE DETAIL PAGE VIEW -->
+              <div id="dhcpClientDetailView" style="display:none; flex-direction:column;">
+                <!-- Populated dynamically via renderDhcpClientDetail -->
+              </div>
+            </div>
+          </div>
+        </div>
+

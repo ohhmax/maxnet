@@ -1,0 +1,392 @@
+<!-- MAXNET Router OS — Panel: acc-adb-device | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 3. ADB DEVICES & HARDWARE CONTROLS -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-adb-device">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-adb-device')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#38bdf8;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><circle cx="12" cy="18" r="1"/></svg>
+              </div>
+              <span class="acc-main-title">ADB Devices</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge" id="adbDevCountBadge">1 CONNECTED</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body" data-mn-polished="1">
+              <!-- 1. ADB HANDSETS LIST VIEW (GROUPED ONLINE / OFFLINE) -->
+              <div id="adbListView">
+                <div id="adbDevicesCardsContainer" class="adb-grouped-list">
+                  <!-- Populated dynamically via renderAdbDevicesCards -->
+                </div>
+              </div>
+
+              <!-- 2. ADB SELECTED DEVICE VIEW: STICKY OVERVIEW | CONTROLS TABS -->
+              <div id="adbDetailView" style="display:none; flex-direction:column;">
+                <!-- STICKY 2-TAB SEGMENTED CONTROL -->
+                <div class="tr-sticky-tabs-wrap">
+                  <div class="tr-view-tabs tr-view-tabs-2" id="adbDetailViewTabs" role="tablist">
+                    <button type="button" role="tab" aria-selected="true" class="tr-view-tab is-active" data-adb-tab="overview" onclick="switchAdbDetailTab('overview')">Overview</button>
+                    <button type="button" role="tab" aria-selected="false" class="tr-view-tab" data-adb-tab="controls" onclick="switchAdbDetailTab('controls')">Controls</button>
+                  </div>
+                </div>
+
+                <!-- UNAUTHORIZED DEVICE ALERT BANNER (curved group masked under tabs) -->
+                <div class="mn-hub-section net-grp-section" id="adbUnauthorizedBanner" style="display:none;">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Authorization Required</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item" style="flex-direction:column; align-items:stretch; gap:8px; background:rgba(239,68,68,0.06);">
+                      <div style="display:flex; align-items:center; gap:8px;">
+                        <span class="card-badge ruby" style="font-size:9.5px; font-weight:800;">UNAUTHORIZED</span>
+                        <span style="font-size:12px; font-weight:700; color:#ef4444;">USB Debugging Not Authorized</span>
+                      </div>
+                      <div style="font-size:11.5px; color:var(--text-dim); line-height:1.5;">
+                        This phone is connected via USB but has not trusted this gateway yet. Remote controls and deep telemetry are locked.
+                        <div style="margin:6px 0 2px 14px; font-size:11px; color:var(--text-main);">
+                          &bull; Unlock phone screen &amp; tap <strong>"Always allow from this computer"</strong>, OR<br>
+                          &bull; Import your trusted <code>.adbmax</code> backup package to authorize instantly.
+                        </div>
+                      </div>
+                      <div style="display:flex; gap:8px; flex-wrap:wrap; padding-top:2px;">
+                        <button type="button" class="mh-btn" onclick="openImportAdbKeysModal()" style="font-size:11px; padding:6px 12px; background:var(--mn-accent, #10b981); color:#0b1120; font-weight:700;">IMPORT .ADBMAX</button>
+                        <button type="button" class="mh-btn btn-ghost" onclick="fetchAdbLiveTelemetry(this)" style="font-size:11px; padding:6px 12px;">RE-CHECK STATUS</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- ==================== TAB 1: OVERVIEW ==================== -->
+                <div id="adbTabPaneOverview" style="display:flex; flex-direction:column;">
+                  <!-- SINGLE SLEEK DEVICE TELEMETRY CARD -->
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Device Overview</div></div>
+                    <div class="mn-surface-group">
+                      <div class="adb-stat-card">
+                        <div class="adb-stat-head">
+                          <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+                            <div class="snc-icon-box" style="color:#38bdf8; width:36px; height:36px; min-width:36px;">
+                              <svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="3"/><circle cx="12" cy="18" r="1"/></svg>
+                            </div>
+                            <div style="min-width:0; flex:1;">
+                              <div class="setting-label-bold" id="dispDevModelTitle" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Android Device</div>
+                              <div class="setting-label-sub" id="dispDevModelSub" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">USB Connection Active</div>
+                            </div>
+                          </div>
+                          <button type="button" class="round-action-btn" title="Refresh Telemetry" onclick="fetchAdbLiveTelemetry(this)" id="btnAdbRefreshBatt" style="width:32px; height:32px; min-width:32px;">
+                            <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                          </button>
+                        </div>
+
+                        <div class="adb-stat-grid">
+                          <div class="adb-stat-tile">
+                            <div class="adb-stat-ico" style="color:#0ea5e9;"><svg viewBox="0 0 24 24"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/><path d="M22 4v16"/></svg></div>
+                            <div class="adb-stat-meta">
+                              <span class="adb-stat-lbl">Signal</span>
+                              <span class="adb-stat-val" id="adbCardSignalVal">--</span>
+                              <span class="adb-stat-sub" id="adbCardSignalSub">--</span>
+                            </div>
+                          </div>
+                          <div class="adb-stat-tile">
+                            <div class="adb-stat-ico" style="color:#10b981;"><svg viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/><line x1="6" y1="11" x2="10" y2="11"/></svg></div>
+                            <div class="adb-stat-meta">
+                              <span class="adb-stat-lbl">Battery</span>
+                              <span class="adb-stat-val" id="adbCardBattVal">--%</span>
+                              <span class="adb-stat-sub" id="dispDevBatterySub">--</span>
+                            </div>
+                          </div>
+                          <div class="adb-stat-tile">
+                            <div class="adb-stat-ico" style="color:#f59e0b;"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/></svg></div>
+                            <div class="adb-stat-meta">
+                              <span class="adb-stat-lbl">CPU</span>
+                              <span class="adb-stat-val" id="adbCardCpuVal">--%</span>
+                              <span class="adb-stat-sub" id="adbCardCpuSub">--</span>
+                            </div>
+                          </div>
+                          <div class="adb-stat-tile">
+                            <div class="adb-stat-ico" style="color:#a855f7;"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="10" x2="6" y2="14"/><line x1="10" y1="10" x2="10" y2="14"/><line x1="14" y1="10" x2="14" y2="14"/><line x1="18" y1="10" x2="18" y2="14"/></svg></div>
+                            <div class="adb-stat-meta">
+                              <span class="adb-stat-lbl">RAM</span>
+                              <span class="adb-stat-val" id="adbCardRamVal">--%</span>
+                              <span class="adb-stat-sub" id="adbCardRamSub">--</span>
+                            </div>
+                          </div>
+                          <div class="adb-stat-tile">
+                            <div class="adb-stat-ico" style="color:#06b6d4;"><svg viewBox="0 0 24 24"><line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg></div>
+                            <div class="adb-stat-meta">
+                              <span class="adb-stat-lbl">Storage</span>
+                              <span class="adb-stat-val" id="adbCardStorVal">--</span>
+                              <span class="adb-stat-sub" id="adbCardStorSub">--</span>
+                            </div>
+                          </div>
+                          <div class="adb-stat-tile">
+                            <div class="adb-stat-ico" style="color:#38bdf8;"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg></div>
+                            <div class="adb-stat-meta">
+                              <span class="adb-stat-lbl">Uptime</span>
+                              <span class="adb-stat-val" id="dispDevUptimeSub">--</span>
+                              <span class="adb-stat-sub">Running</span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">USB &amp; ADB Link</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><circle cx="10" cy="7" r="1.2"/><circle cx="4" cy="20" r="1.2"/><path d="M4.8 19.2 19 5"/><path d="m21 3-3 1 2 2Z"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">ADB Serial &amp; USB Link</span>
+                          <span class="setting-label-sub" id="dispDevSerialSub">Serial: --</span>
+                        </div>
+                        <div class="setting-control-col">
+                          <button type="button" class="adb-ctrl-pill" title="Copy Serial" onclick="copyAdbSerial()" id="btnCopyAdbSerial">Copy</button>
+                        </div>
+                      </div>
+
+                      <div class="setting-row-item">
+                        <div class="snc-icon-box" style="color:#0ea5e9; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Virtual LAN IP &amp; Tunnel</span>
+                          <span class="setting-label-sub" id="dispDevVirtualIpSub">Virtual IP: --</span>
+                        </div>
+                        <div class="setting-control-col">
+                          <button type="button" class="adb-ctrl-pill" title="Copy adb connect command" onclick="copyAdbVirtualConnect()" id="btnCopyAdbVirtualIp">Copy</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mn-hub-section net-grp-section">
+                    <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Data &amp; Manager</div></div>
+                    <div class="mn-surface-group">
+                      <div class="setting-row-item setting-clickable-row" onclick="switchAdbSubView('sms')">
+                        <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Messages</span>
+                          <span class="setting-label-sub" id="dispDevSmsSub">Inbox, copy, reply &amp; delete</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+
+                      <div class="setting-row-item setting-clickable-row" onclick="switchAdbSubView('calls')">
+                        <div class="snc-icon-box" style="color:#38bdf8; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Calls</span>
+                          <span class="setting-label-sub" id="dispDevCallsSub">Recent calls, dial from browser &amp; copy</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+
+                      <div class="setting-row-item setting-clickable-row" onclick="switchAdbSubView('contacts')">
+                        <div class="snc-icon-box" style="color:#a855f7; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Contacts</span>
+                          <span class="setting-label-sub" id="dispDevContactsSub">Call, SMS, WhatsApp &amp; copy numbers</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+
+                      <div class="setting-row-item setting-clickable-row" onclick="switchAdbSubView('apps')">
+                        <div class="snc-icon-box" style="color:#f59e0b; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Apps</span>
+                          <span class="setting-label-sub">Install APK, open, stop, clear &amp; uninstall</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+
+                      <div class="setting-row-item setting-clickable-row" onclick="switchAdbSubView('files')">
+                        <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                          <svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                        </div>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Files</span>
+                          <span class="setting-label-sub">Browse, download (get) &amp; upload (put) files</span>
+                        </div>
+                        <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- ==================== TAB 2: CONTROLS ==================== -->
+                <div id="adbTabPaneControls" style="display:none; flex-direction:column;">
+                  <div id="adbAuthorizedControls" style="display:flex; flex-direction:column;">
+                    <div class="mn-hub-section net-grp-section">
+                      <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Network &amp; Radio</div></div>
+                      <div class="mn-surface-group">
+                        <div class="setting-row-item">
+                          <div class="snc-icon-box" style="color:#10b981; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                            <svg viewBox="0 0 24 24"><circle cx="10" cy="7" r="1.2"/><circle cx="4" cy="20" r="1.2"/><path d="M4.8 19.2 19 5"/><path d="m21 3-3 1 2 2Z"/></svg>
+                          </div>
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">USB Tethering</span>
+                            <span class="setting-label-sub" id="dispAdbTetherSub">Checking state...</span>
+                          </div>
+                          <div class="setting-control-col">
+                            <label class="toggle-switch" title="Toggle phone USB tethering while keeping ADB enabled">
+                              <input type="checkbox" id="adbUsbTetherToggle" onchange="toggleAdbUsbTethering(this.checked, this)">
+                              <span class="toggle-slider"></span>
+                            </label>
+                          </div>
+                        </div>
+
+                        <div class="setting-row-item">
+                          <div class="snc-icon-box" style="color:#0ea5e9; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                            <svg viewBox="0 0 24 24"><path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/></svg>
+                          </div>
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Cellular / 5G Radio</span>
+                            <span class="setting-label-sub" id="dispRadioSub">Cycle airplane mode to reconnect</span>
+                          </div>
+                          <div class="setting-control-col">
+                            <button type="button" class="adb-ctrl-pill is-primary" onclick="runDeviceAirplane(this)" id="btnRadioCycle">Cycle</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="mn-hub-section net-grp-section">
+                      <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Hardware &amp; Display</div></div>
+                      <div class="mn-surface-group">
+                        <div class="setting-row-item">
+                          <div class="snc-icon-box" style="color:#f59e0b; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                            <svg viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>
+                          </div>
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Flashlight</span>
+                            <span class="setting-label-sub" id="dispTorchSub">Rear LED torch</span>
+                          </div>
+                          <div class="setting-control-col">
+                            <button type="button" class="adb-ctrl-pill" onclick="togglePhoneTorch(this)" id="btnTorchToggle">Toggle</button>
+                          </div>
+                        </div>
+
+                        <div class="setting-row-item">
+                          <div class="snc-icon-box" style="color:#ec4899; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                            <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
+                          </div>
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Screen State</span>
+                            <span class="setting-label-sub" id="dispPowerSub">Display power</span>
+                          </div>
+                          <div class="setting-control-col" style="gap:6px;">
+                            <button type="button" class="adb-ctrl-pill is-primary" onclick="runDeviceWake(this)" id="btnDisplayWake">Wake</button>
+                            <button type="button" class="adb-ctrl-pill" onclick="runDeviceSleep(this)" id="btnDisplaySleep">Sleep</button>
+                          </div>
+                        </div>
+
+                        <div class="setting-row-item">
+                          <div class="snc-icon-box" style="color:#8b5cf6; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                            <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+                          </div>
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Audio Volume</span>
+                            <span class="setting-label-sub" id="dispVolumeSub">Media speaker</span>
+                          </div>
+                          <div class="setting-control-col" style="gap:6px;">
+                            <button type="button" class="adb-ctrl-pill" onclick="volumePhone('down', this)" id="btnVolDown">&minus;</button>
+                            <button type="button" class="adb-ctrl-pill" onclick="volumePhone('up', this)" id="btnVolUp">+</button>
+                            <button type="button" class="adb-ctrl-pill is-warn" onclick="volumePhone('silent', this)" id="btnVolSilent">Mute</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="mn-hub-section net-grp-section">
+                      <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">System Tools &amp; Power</div></div>
+                      <div class="mn-surface-group">
+                        <div class="setting-row-item">
+                          <div class="snc-icon-box" style="color:#06b6d4; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                            <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+                          </div>
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Wireless ADB</span>
+                            <span class="setting-label-sub" id="dispWirelessAdbSub">TCP port 5555</span>
+                          </div>
+                          <div class="setting-control-col">
+                            <button type="button" class="adb-ctrl-pill is-warn" onclick="enableWirelessAdb(this)" id="btnWirelessAdb">Enable</button>
+                          </div>
+                        </div>
+
+                        <div class="setting-row-item">
+                          <div class="snc-icon-box" style="color:#38bdf8; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                            <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                          </div>
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold">Screenshot</span>
+                            <span class="setting-label-sub">Capture live handset screen</span>
+                          </div>
+                          <div class="setting-control-col">
+                            <button type="button" class="adb-ctrl-pill" onclick="captureAdbScreenshot(this)" id="btnAdbScreenshot">Capture</button>
+                          </div>
+                        </div>
+
+                        <div class="setting-row-item">
+                          <div class="snc-icon-box" style="color:#ef4444; width:34px; height:34px; min-width:34px; margin-right:12px;">
+                            <svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+                          </div>
+                          <div class="setting-label-col">
+                            <span class="setting-label-bold" style="color:#ef4444;">Reboot Handset</span>
+                            <span class="setting-label-sub">Restart connected Android device</span>
+                          </div>
+                          <div class="setting-control-col">
+                            <button type="button" class="adb-ctrl-pill is-danger" onclick="runDeviceReboot(this)" id="btnDeviceReboot">Reboot</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div> <!-- /adbAuthorizedControls -->
+                </div> <!-- /adbTabPaneControls -->
+              </div> <!-- /adbDetailView -->
+
+              <!-- 3. MESSAGES (CURVED GROUP UI + TOPBAR SEARCH + DELETE) -->
+              <div id="adbSmsPageView" class="adb-subpage-wrap" style="display:none; flex-direction:column;">
+                <div id="adbSmsPageContainer"></div>
+              </div>
+
+              <!-- 4. CALLS (CURVED GROUP UI + TOPBAR SEARCH) -->
+              <div id="adbCallsPageView" class="adb-subpage-wrap" style="display:none; flex-direction:column;">
+                <div id="adbCallsPageContainer"></div>
+              </div>
+
+              <!-- 5. CONTACTS (CURVED GROUP UI + TOPBAR SEARCH) -->
+              <div id="adbContactsPageView" class="adb-subpage-wrap" style="display:none; flex-direction:column;">
+                <div id="adbContactsPageContainer"></div>
+              </div>
+
+              <!-- 6. APPS MANAGER (USER/SYSTEM + BRAND ICONS + TOPBAR SEARCH & ⋮ INSTALL APK) -->
+              <div id="adbAppsPageView" class="adb-subpage-wrap" style="display:none; flex-direction:column; gap:0;">
+                <div class="tr-sticky-tabs-wrap">
+                  <div class="tr-view-tabs tr-view-tabs-2" id="adbAppsFilterTabs" role="tablist">
+                    <button type="button" role="tab" aria-selected="true" class="tr-view-tab is-active" data-appfilter="user" onclick="switchAdbAppsFilter('user')">User Apps</button>
+                    <button type="button" role="tab" aria-selected="false" class="tr-view-tab" data-appfilter="system" onclick="switchAdbAppsFilter('system')">System Apps</button>
+                  </div>
+                </div>
+                <input type="file" id="adbApkFileInput" accept=".apk" style="display:none;" onchange="installAdbApkFromInput(this)">
+                <div id="adbAppsPageContainer"></div>
+              </div>
+
+              <!-- 7. DEVICE FILES (CLEAN LIST + TOPBAR SEARCH & ⋮ PUT FILE) -->
+              <div id="adbFilesPageView" class="adb-subpage-wrap" style="display:none; flex-direction:column;">
+                <input type="file" id="adbPushFileInput" style="display:none;" onchange="pushAdbFileFromInput(this)">
+                <div id="adbFilesPageContainer"></div>
+              </div>
+            </div></div>
+        </div>
+

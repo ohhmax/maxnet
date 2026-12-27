@@ -1,0 +1,31 @@
+<!-- MAXNET Router OS — Panel: acc-services | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 4C. DYNAMIC SERVICES & PLUGINS -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-services">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-services')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#8b5cf6;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+              </div>
+              <span class="acc-main-title">Service Manager</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge" id="servicesRunningBadge">0 RUNNING</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <!-- 1. SERVICES LIST VIEW (COLORFUL SUMMARY + GROUPED CARDS) -->
+              <div id="svcListView" style="display:flex; flex-direction:column; gap:12px;">
+                <div id="servicesDiscoveredContainer" style="display:flex; flex-direction:column; gap:12px;">
+                  <div class="mn-surface-group" style="text-align:center; padding:20px; color:var(--text-dim); font-size:12px;">Loading running services and plugins...</div>
+                </div>
+              </div>
+
+              <!-- 2. SERVICE DETAIL PAGE VIEW -->
+              <div id="svcDetailView" style="display:none; flex-direction:column;">
+              </div>
+            </div>
+          </div>
+        </div>
+

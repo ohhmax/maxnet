@@ -1,3 +1,7 @@
+// MAXNET Router OS — web_proxy
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -5,6 +9,8 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -14,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -28,27 +35,137 @@ const (
 
 var (
 	httpsListenerReady atomic.Bool
-	cgiConcurrencySem  = make(chan struct{}, 64)
+	cgiConcurrencySem  = make(chan struct{}, 16)
+
+	secPolicyCacheMu   sync.RWMutex
+	secPolicyCacheInit bool
+	secPolicyModTime   time.Time
+	secPolicySize      int64
+	secPolicyExists    bool
+	secPolicyForceHTTP = true
 )
 
+type tlsRateLimitLogWriter struct {
+	mu       sync.Mutex
+	out      io.Writer
+	lastSeen map[string]time.Time
+	window   time.Duration
+}
+
+func newRateLimitedTLSServerLogger() *log.Logger {
+	return log.New(&tlsRateLimitLogWriter{
+		out:      os.Stderr,
+		lastSeen: make(map[string]time.Time),
+		window:   10 * time.Minute,
+	}, "", log.LstdFlags)
+}
+
+func (w *tlsRateLimitLogWriter) Write(p []byte) (int, error) {
+	line := string(p)
+	if strings.Contains(line, "TLS handshake error") && strings.Contains(line, "remote error: tls: unknown certificate") {
+		ip := "unknown"
+		if idx := strings.Index(line, "TLS handshake error from "); idx >= 0 {
+			rest := line[idx+len("TLS handshake error from "):]
+			if end := strings.IndexByte(rest, ':'); end >= 0 {
+				// Find the port separator after IPv4 or [IPv6]
+				if sp := strings.IndexByte(rest, ' '); sp >= 0 {
+					rest = rest[:sp]
+				}
+				rest = strings.TrimSuffix(rest, ":")
+				if h := clientHostOnly(rest); h != "" {
+					ip = h
+				}
+			}
+		}
+		now := time.Now()
+		w.mu.Lock()
+		if last, ok := w.lastSeen[ip]; ok && now.Sub(last) < w.window {
+			w.mu.Unlock()
+			return len(p), nil
+		}
+		if len(w.lastSeen) > 256 {
+			for k, ts := range w.lastSeen {
+				if now.Sub(ts) >= w.window {
+					delete(w.lastSeen, k)
+				}
+			}
+			if len(w.lastSeen) >= 512 {
+				w.mu.Unlock()
+				return len(p), nil
+			}
+		}
+		w.lastSeen[ip] = now
+		w.mu.Unlock()
+	}
+	return w.out.Write(p)
+}
+
+func sanitizeForwardedHeaders(req *http.Request, clientIP, proto string) {
+	req.Header.Del("X-Real-IP")
+	req.Header.Del("X-Forwarded-For")
+	req.Header.Del("X-Forwarded-Host")
+	req.Header.Del("Forwarded")
+	req.Header.Del("X-Maxnet-Internal")
+	req.Header.Del("CF-Connecting-IP")
+	req.Header.Del("Tailscale-Funnel-Request")
+	req.Header.Del("Tailscale-User-Login")
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.Header.Get("Authorization"))), "internal ") {
+		req.Header.Del("Authorization")
+	}
+	if clientIP != "" {
+		req.Header.Set("X-Real-IP", clientIP)
+	}
+	req.Header.Set("X-Forwarded-Proto", proto)
+}
+
 func isHTTPSRedirectEnabledOnDisk() bool {
-	data, err := os.ReadFile(securityPolicyFile)
+	info, err := os.Stat(securityPolicyFile)
 	if err != nil {
+		secPolicyCacheMu.RLock()
+		if secPolicyCacheInit && !secPolicyExists {
+			val := secPolicyForceHTTP
+			secPolicyCacheMu.RUnlock()
+			return val
+		}
+		secPolicyCacheMu.RUnlock()
+		secPolicyCacheMu.Lock()
+		secPolicyCacheInit = true
+		secPolicyExists = false
+		secPolicyModTime = time.Time{}
+		secPolicySize = 0
+		secPolicyForceHTTP = true
+		secPolicyCacheMu.Unlock()
 		// Default to HTTPS enabled when policy file has not been initialized yet
 		return true
 	}
-	var doc map[string]interface{}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return true
+
+	secPolicyCacheMu.RLock()
+	if secPolicyCacheInit && secPolicyExists && info.ModTime().Equal(secPolicyModTime) && info.Size() == secPolicySize {
+		val := secPolicyForceHTTP
+		secPolicyCacheMu.RUnlock()
+		return val
 	}
-	val, exists := doc["force_https"]
-	if !exists {
-		return true
+	secPolicyCacheMu.RUnlock()
+
+	enabled := true
+	if data, rErr := os.ReadFile(securityPolicyFile); rErr == nil {
+		var doc map[string]interface{}
+		if json.Unmarshal(data, &doc) == nil {
+			if val, exists := doc["force_https"]; exists {
+				if b, ok := val.(bool); ok {
+					enabled = b
+				}
+			}
+		}
 	}
-	if b, ok := val.(bool); ok {
-		return b
-	}
-	return true
+	secPolicyCacheMu.Lock()
+	secPolicyCacheInit = true
+	secPolicyExists = true
+	secPolicyModTime = info.ModTime()
+	secPolicySize = info.Size()
+	secPolicyForceHTTP = enabled
+	secPolicyCacheMu.Unlock()
+	return enabled
 }
 
 func isHTTPSReadyForRedirect() bool {
@@ -104,11 +221,7 @@ func sanitizeRedirectHost(hostport string) string {
 
 func isLoopbackClientOrHost(r *http.Request) bool {
 	ip := clientHostOnly(r.RemoteAddr)
-	if ip == "127.0.0.1" || ip == "::1" {
-		return true
-	}
-	h := strings.ToLower(strings.Trim(hostWithoutPort(r.Host), "[]"))
-	return h == "127.0.0.1" || h == "localhost" || h == "::1"
+	return ip == "127.0.0.1" || ip == "::1"
 }
 
 func shouldRedirectHTTPToHTTPS(r *http.Request) bool {
@@ -122,7 +235,7 @@ func shouldRedirectHTTPToHTTPS(r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
-	if strings.HasPrefix(p, "/.well-known/acme-challenge/") || strings.HasPrefix(p, "/internal/") || strings.HasPrefix(p, "/s/") || p == "/maxnet-root-ca.crt" {
+	if strings.HasPrefix(p, "/.well-known/acme-challenge/") || strings.HasPrefix(p, "/internal/") || strings.HasPrefix(p, "/s/") || p == "/maxnet-root-ca.crt" || p == "/daypart-ca.crt" || p == "/api/daypart/ca.crt" || p == "/blocked" || p == "/portal" || strings.HasPrefix(p, "/portal/") {
 		return false
 	}
 	return true
@@ -240,13 +353,7 @@ func newUhttpdReverseProxyTo(backendOrigin string) http.Handler {
 		if origHost != "" {
 			req.Host = origHost
 		}
-		req.Header.Del("X-Real-IP")
-		req.Header.Del("X-Forwarded-For")
-		req.Header.Del("Forwarded")
-		if clientIP != "" {
-			req.Header.Set("X-Real-IP", clientIP)
-		}
-		req.Header.Set("X-Forwarded-Proto", proto)
+		sanitizeForwardedHeaders(req, clientIP, proto)
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -292,26 +399,22 @@ func serveCGIRequest(w http.ResponseWriter, r *http.Request, cgiDir string) bool
 		return true
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+	cgiTimeout := 45 * time.Second
+	if name == "update" {
+		cgiTimeout = 300 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), cgiTimeout)
 	defer cancel()
 	r2 := r.Clone(ctx)
-	r2.Header.Del("X-Real-IP")
-	r2.Header.Del("X-Forwarded-For")
-	r2.Header.Del("Forwarded")
-	r2.Header.Del("X-Maxnet-Internal")
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(r2.Header.Get("Authorization"))), "internal ") {
-		r2.Header.Del("Authorization")
-	}
 	clientIP := clientHostOnly(r.RemoteAddr)
-	if clientIP != "" {
-		r2.Header.Set("X-Real-IP", clientIP)
-		r2.RemoteAddr = net.JoinHostPort(clientIP, "0")
-	}
 	proto := "http"
 	if r.TLS != nil {
 		proto = "https"
 	}
-	r2.Header.Set("X-Forwarded-Proto", proto)
+	sanitizeForwardedHeaders(r2, clientIP, proto)
+	if clientIP != "" {
+		r2.RemoteAddr = net.JoinHostPort(clientIP, "0")
+	}
 
 	handler := &cgi.Handler{
 		Path: scriptPath,
@@ -326,6 +429,83 @@ func serveCGIRequest(w http.ResponseWriter, r *http.Request, cgiDir string) bool
 	return true
 }
 
+func applyWebSecurityHeaders(w http.ResponseWriter, r *http.Request) {
+	if r != nil && strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
+		return
+	}
+	h := w.Header()
+	if r != nil && r.TLS != nil {
+		h.Set("Strict-Transport-Security", "max-age=31536000")
+	}
+	if h.Get("X-Frame-Options") == "" {
+		h.Set("X-Frame-Options", "DENY")
+	}
+	if h.Get("X-Content-Type-Options") == "" {
+		h.Set("X-Content-Type-Options", "nosniff")
+	}
+	if h.Get("Referrer-Policy") == "" {
+		h.Set("Referrer-Policy", "same-origin")
+	}
+	if h.Get("Permissions-Policy") == "" {
+		h.Set("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
+	}
+	// Preserve inline scripts/styles/WS/camera/blob/data/SVG while preventing framing/object/base-uri hijacks.
+	if h.Get("Content-Security-Policy") == "" {
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'self'")
+	}
+}
+
+func withGoAPICSRFGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			switch r.Method {
+			case http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch:
+				authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+				hasBearer := strings.HasPrefix(strings.ToLower(authHdr), "bearer ") && strings.TrimSpace(authHdr[7:]) != ""
+				hasTokenHdr := strings.TrimSpace(r.Header.Get("X-Session-Token")) != ""
+				if !hasBearer && !hasTokenHdr {
+					sameOriginVerified := false
+					if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+						if !isTrustedStorageOrigin(r, origin) {
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(http.StatusForbidden)
+							_, _ = w.Write([]byte(`{"status":"error","message":"Cross-origin request blocked"}`))
+							return
+						}
+						sameOriginVerified = true
+					} else if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
+						u, err := url.Parse(ref)
+						if err != nil || u.Scheme == "" || u.Host == "" || !isTrustedStorageOrigin(r, u.Scheme+"://"+u.Host) {
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(http.StatusForbidden)
+							_, _ = w.Write([]byte(`{"status":"error","message":"Cross-origin request blocked"}`))
+							return
+						}
+						sameOriginVerified = true
+					} else if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusForbidden)
+						_, _ = w.Write([]byte(`{"status":"error","message":"Cross-origin request blocked"}`))
+						return
+					}
+					if !sameOriginVerified {
+						if _, err := r.Cookie("maxnet_token"); err == nil {
+							ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+							if strings.HasPrefix(ct, "application/x-www-form-urlencoded") || strings.HasPrefix(ct, "text/plain") || strings.HasPrefix(ct, "multipart/form-data") {
+								w.Header().Set("Content-Type", "application/json")
+								w.WriteHeader(http.StatusUnsupportedMediaType)
+								_, _ = w.Write([]byte(`{"status":"error","message":"Unsupported cross-site form Content-Type"}`))
+								return
+							}
+						}
+					}
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func buildUnifiedWebMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	proxy := newUhttpdReverseProxy()
@@ -333,7 +513,14 @@ func buildUnifiedWebMux() *http.ServeMux {
 	mux.HandleFunc("/ws", handleWebSocket)
 	mux.HandleFunc("/ws/terminal", handleTerminalWebSocket)
 	registerStorageRoutes(mux)
+	registerObservatoryRoutes(mux)
+	registerHealthAndHardwareRoutes(mux)
+	registerDeviceInspectRoutes(mux)
+	registerDiagRoutes(mux)
+	registerPerfBenchRoutes(mux)
+	mux.HandleFunc("/blocked", daypartMgr.handleDirectBlockedPage)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		applyWebSecurityHeaders(w, r)
 		if serveStaticWebAsset(w, r) {
 			return
 		}
@@ -343,27 +530,150 @@ func buildUnifiedWebMux() *http.ServeMux {
 			}
 			return
 		}
+		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"status":"error","message":"Not found"}`))
+			return
+		}
 		proxy.ServeHTTP(w, r)
 	})
 	return mux
 }
 
-func startUnifiedWebFrontends(tlsCfg *tls.Config) {
+func buildUnifiedWebHandler() http.Handler {
 	mux := buildUnifiedWebMux()
+	guarded := withGoAPICSRFGuard(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		applyWebSecurityHeaders(w, r)
+		guarded.ServeHTTP(w, r)
+	})
+}
 
-	// 1. HTTPS Listener (:443) - Same origin for WebUI, WSS telemetry, and WSS PTY terminal
-	ln443, err := net.Listen("tcp", ":443")
+type dualStackListener struct {
+	lns     []net.Listener
+	connCh  chan net.Conn
+	errCh   chan error
+	closeCh chan struct{}
+	once    sync.Once
+}
+
+func (m *dualStackListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-m.connCh:
+		return c, nil
+	case err := <-m.errCh:
+		return nil, err
+	case <-m.closeCh:
+		return nil, net.ErrClosed
+	}
+}
+
+func (m *dualStackListener) Close() error {
+	var firstErr error
+	m.once.Do(func() {
+		close(m.closeCh)
+		for _, ln := range m.lns {
+			if err := ln.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	})
+	return firstErr
+}
+
+func (m *dualStackListener) Addr() net.Addr {
+	if len(m.lns) > 0 {
+		return m.lns[0].Addr()
+	}
+	return nil
+}
+
+// listenDualStack binds BOTH IPv4 (0.0.0.0) and IPv6 ([::]) explicitly when given a
+// wildcard ":port" address so Go's IPV6_V6ONLY behavior never drops either family.
+// Explicit host:port addresses (e.g. "127.0.0.1:7681") are bound directly.
+func listenDualStack(addr string) (net.Listener, error) {
+	if !strings.HasPrefix(addr, ":") {
+		return net.Listen("tcp", addr)
+	}
+	var lns []net.Listener
+	ln4, err4 := net.Listen("tcp4", "0.0.0.0"+addr)
+	bind6Addr := "[::]" + addr
+	if err4 == nil {
+		lns = append(lns, ln4)
+		if addr == ":0" {
+			if _, p, err := net.SplitHostPort(ln4.Addr().String()); err == nil {
+				bind6Addr = "[::]:" + p
+			}
+		}
+	}
+	ln6, err6 := net.Listen("tcp6", bind6Addr)
+	if err6 == nil {
+		lns = append(lns, ln6)
+	}
+	if len(lns) == 0 {
+		if err4 != nil {
+			return nil, err4
+		}
+		return nil, err6
+	}
+	if len(lns) == 1 {
+		return lns[0], nil
+	}
+	m := &dualStackListener{
+		lns:     lns,
+		connCh:  make(chan net.Conn, 32),
+		errCh:   make(chan error, len(lns)),
+		closeCh: make(chan struct{}),
+	}
+	for _, ln := range lns {
+		go func(l net.Listener) {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					select {
+					case <-m.closeCh:
+					default:
+						m.errCh <- err
+					}
+					return
+				}
+				select {
+				case m.connCh <- c:
+				case <-m.closeCh:
+					_ = c.Close()
+					return
+				}
+			}
+		}(ln)
+	}
+	return m, nil
+}
+
+func startUnifiedWebFrontends(tlsCfg *tls.Config) {
+	handler := buildUnifiedWebHandler()
+
+	// 1. HTTPS Listener (:443) - Same origin for WebUI, WSS telemetry, and WSS PTY terminal (dual-stack IPv4+IPv6)
+	ln443, err := listenDualStack(":443")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTPS :443 listen failed: %v\n", err)
 	} else {
 		httpsListenerReady.Store(true)
 		fmt.Printf("[MAXNET-WEB] Unified HTTPS + WSS listening on :443\n")
 		tlsLn := tls.NewListener(ln443, tlsCfg)
+		httpsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if daypartMgr.serveBlockPageIfBlocked(w, r) {
+				return
+			}
+			handler.ServeHTTP(w, r)
+		})
 		srv443 := &http.Server{
-			Handler:           mux,
+			Handler:           httpsHandler,
 			ReadHeaderTimeout: 15 * time.Second,
 			IdleTimeout:       60 * time.Second,
 			TLSConfig:         tlsCfg,
+			ErrorLog:          newRateLimitedTLSServerLogger(),
 		}
 		go func() {
 			if sErr := srv443.Serve(tlsLn); sErr != nil {
@@ -373,14 +683,24 @@ func startUnifiedWebFrontends(tlsCfg *tls.Config) {
 		}()
 	}
 
-	// 2. HTTP Listener (:80) - Redirects to HTTPS when enabled & cert valid, otherwise serves UI directly
-	ln80, err := net.Listen("tcp", ":80")
+	// 2. HTTP Listener (:80) - Redirects to HTTPS when enabled & cert valid, otherwise serves UI directly (dual-stack IPv4+IPv6)
+	ln80, err := listenDualStack(":80")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTP :80 listen failed: %v\n", err)
 		return
 	}
 	fmt.Printf("[MAXNET-WEB] HTTP entrypoint listening on :80\n")
 	httpHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if daypartMgr.serveBlockPageIfBlocked(w, r) {
+			return
+		}
+		if r.URL.Path == "/blocked" {
+			daypartMgr.handleDirectBlockedPage(w, r)
+			return
+		}
+		if daypartMgr.servePortalIfNeeded(w, r) {
+			return
+		}
 		if shouldRedirectHTTPToHTTPS(r) {
 			host := sanitizeRedirectHost(r.Host)
 			if strings.Contains(host, ":") {
@@ -390,7 +710,7 @@ func startUnifiedWebFrontends(tlsCfg *tls.Config) {
 			http.Redirect(w, r, target, http.StatusFound)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		handler.ServeHTTP(w, r)
 	})
 	srv80 := &http.Server{
 		Handler:           httpHandler,

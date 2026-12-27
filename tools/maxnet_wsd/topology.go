@@ -1,3 +1,7 @@
+// MAXNET Router OS — topology
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -6,7 +10,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -371,7 +374,7 @@ func buildNodeLocalTopologyFromInputs(
 func readNodeLocalTopology(wifiStations []map[string]interface{}, backhaul BackhaulInfo) NodeLocalTopology {
 	ethPorts := readBridgeEthPortsSys()
 	var fdb []fdbEntry
-	if out, err := exec.Command("brctl", "showmacs", "br-lan").Output(); err == nil {
+	if out, err := outputCmdTimeout(3*time.Second, "brctl", "showmacs", "br-lan"); err == nil {
 		fdb = parseBrctlShowmacs(string(out))
 	}
 	ipByMAC, nameByMAC := readLocalHostHints()
@@ -499,7 +502,7 @@ func computeLocalRouterTopoSignature() string {
 			parts = append(parts, "w:"+strings.ToLower(m))
 		}
 	}
-	if out, err := exec.Command("brctl", "showmacs", "br-lan").Output(); err == nil {
+	if out, err := outputCmdTimeout(3*time.Second, "brctl", "showmacs", "br-lan"); err == nil {
 		var fdbKeys []string
 		for _, e := range parseBrctlShowmacs(string(out)) {
 			if !e.IsLocal && isUnicastStationMAC(e.MAC) {
@@ -649,8 +652,7 @@ func runTopologyTreeRebuildRAM() {
 		return
 	}
 	writeMeshPeersCacheSnapshot()
-	cmd := exec.Command(topologyAutoDetectSh, "--ram-only")
-	_ = cmd.Run()
+	_ = runCmdTimeout(15*time.Second, topologyAutoDetectSh, "--ram-only")
 	topoLastRunAt = time.Now()
 }
 

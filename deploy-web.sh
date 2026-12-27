@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
+# MAXNET Router OS — deploy-web
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# ==============================================================================
 # MAXNET OS UI BUILD & LIVE HOT-SYNC PIPELINE
 # Verified production builder & atomic sync to router root@10.0.0.1
 # ==============================================================================
@@ -27,9 +32,13 @@ if [ ! -d "${FRONTEND_DIR}" ]; then
     exit 1
 fi
 
+echo "[*] Verifying copyright headers & IP hygiene..."
+python3 "${SCRIPT_DIR}/scripts/check_headers.py"
+
 echo "[*] Compiling verified modern bundle in frontend/..."
 (
     cd "${FRONTEND_DIR}"
+    npm run verify
     npm run build
 )
 

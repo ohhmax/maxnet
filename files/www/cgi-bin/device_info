@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — device_info
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
@@ -11,50 +16,92 @@ MODEL=$(cat /tmp/sysinfo/model 2>/dev/null)
 [ -z "$MODEL" ] && MODEL="MAXNET AX6000 Gateway"
 BOARD=$(cat /tmp/sysinfo/board_name 2>/dev/null)
 COMPAT=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null)
-CORES=$(grep -c "^processor" /proc/cpuinfo 2>/dev/null || echo 4)
+CORES=$(awk '/^processor/{c++} END{print (c>0?c:4)}' /proc/cpuinfo 2>/dev/null)
+case "$CORES" in ''|*[!0-9]*) CORES=4 ;; esac
 CPU_NAME="ARMv8 AArch64 (${CORES}x Cores)"
 case "$BOARD $COMPAT" in
   *mt7986*|*filogic*|*jidu6801*|*jidu6401*|*jidu6601*|*jidu6701*|*jidu6201*|*jidu6101*|*jidu6j01*) CPU_NAME="MediaTek MT7986A Filogic 830 (${CORES}x ARM Cortex-A53)" ;;
-  *ipq95*|*jidu6911*|*jidu6811*|*jidu6611*|*jidu6411*|*jidu6111*|*jidu6j11*|*al02*) CPU_NAME="Qualcomm IPQ9574 (${CORES}x ARM Cortex-A73)" ;;
+  *ipq9554*|*jidu6111*|*jidu6411*|*jidu6611*|*jidu6711*) CPU_NAME="Qualcomm IPQ9554 (${CORES}x ARM Cortex-A73)" ;;
+  *ipq95*|*jidu6911*|*jidu6811*|*jidu6j11*|*al02*) CPU_NAME="Qualcomm IPQ9574 (${CORES}x ARM Cortex-A73)" ;;
 esac
 ARCH=$(uname -m 2>/dev/null || echo "aarch64")
 BOGOMIPS=$(grep -m1 "BogoMIPS" /proc/cpuinfo 2>/dev/null | awk '{print $3}')
+CPU_FREQ_KHZ=""
+for f in /sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_cur_freq /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq; do
+    if [ -r "$f" ]; then
+        CPU_FREQ_KHZ=$(cat "$f" 2>/dev/null | tr -cd '0-9')
+        [ -n "$CPU_FREQ_KHZ" ] && break
+    fi
+done
+CPU_MAX_KHZ=""
+for f in /sys/devices/system/cpu/cpufreq/policy0/cpuinfo_max_freq /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq; do
+    if [ -r "$f" ]; then
+        CPU_MAX_KHZ=$(cat "$f" 2>/dev/null | tr -cd '0-9')
+        [ -n "$CPU_MAX_KHZ" ] && break
+    fi
+done
+CPU_FREQ_MHZ=0
+CPU_MAX_MHZ=0
+[ -n "$CPU_FREQ_KHZ" ] && CPU_FREQ_MHZ=$((CPU_FREQ_KHZ / 1000))
+[ -n "$CPU_MAX_KHZ" ] && CPU_MAX_MHZ=$((CPU_MAX_KHZ / 1000))
 
 # Load average
-LOAD=$(cat /proc/loadavg 2>/dev/null)
-L1=$(echo "$LOAD" | awk '{print $1}')
-L5=$(echo "$LOAD" | awk '{print $2}')
-L15=$(echo "$LOAD" | awk '{print $3}')
+read -r L1 L5 L15 _ < /proc/loadavg 2>/dev/null || { L1="0.00"; L5="0.00"; L15="0.00"; }
 
 # CPU Usage from cached /proc/stat
 CPU_PCT=0
-CUR_STAT=$(grep "^cpu " /proc/stat)
+CUR_STAT=$(awk '/^cpu / {print $2+$3+$4, $2+$3+$4+$5+$6+$7+$8; exit}' /proc/stat 2>/dev/null)
 PREV_FILE="/tmp/.cpu_prev_stat"
-if [ -f "$PREV_FILE" ]; then
-    PREV_STAT=$(cat "$PREV_FILE")
-    U1=$(echo "$PREV_STAT" | awk '{print $2+$3+$4}')
-    T1=$(echo "$PREV_STAT" | awk '{print $2+$3+$4+$5+$6+$7+$8}')
-    U2=$(echo "$CUR_STAT" | awk '{print $2+$3+$4}')
-    T2=$(echo "$CUR_STAT" | awk '{print $2+$3+$4+$5+$6+$7+$8}')
-    DIFF_U=$((U2 - U1))
-    DIFF_T=$((T2 - T1))
-    if [ "$DIFF_T" -gt 0 ]; then
-        CPU_PCT=$((100 * DIFF_U / DIFF_T))
-        [ "$CPU_PCT" -gt 100 ] && CPU_PCT=100
-        [ "$CPU_PCT" -lt 0 ] && CPU_PCT=0
+if [ -n "$CUR_STAT" ]; then
+    read -r U2 T2 <<EOF_CUR
+$CUR_STAT
+EOF_CUR
+    if [ -f "$PREV_FILE" ]; then
+        read -r U1 T1 _ < "$PREV_FILE" 2>/dev/null
+        case "$U1" in ''|*[!0-9]*) U1=0 ;; esac
+        case "$T1" in ''|*[!0-9]*) T1=0 ;; esac
+        # Support legacy full /proc/stat line cached before upgrade
+        if [ "$T1" -le 0 ] 2>/dev/null; then
+            read -r U1 T1 <<EOF_PREV
+$(awk '{print $2+$3+$4, $2+$3+$4+$5+$6+$7+$8; exit}' "$PREV_FILE" 2>/dev/null)
+EOF_PREV
+        fi
+        case "$U1" in ''|*[!0-9]*) U1=0 ;; esac
+        case "$T1" in ''|*[!0-9]*) T1=0 ;; esac
+        DIFF_U=$((U2 - U1))
+        DIFF_T=$((T2 - T1))
+        if [ "$DIFF_T" -gt 0 ]; then
+            CPU_PCT=$((100 * DIFF_U / DIFF_T))
+            [ "$CPU_PCT" -gt 100 ] && CPU_PCT=100
+            [ "$CPU_PCT" -lt 0 ] && CPU_PCT=0
+        fi
     fi
+    printf '%s %s\n' "$U2" "$T2" > "${PREV_FILE}.tmp.$$" 2>/dev/null && mv -f "${PREV_FILE}.tmp.$$" "$PREV_FILE" 2>/dev/null || rm -f "${PREV_FILE}.tmp.$$"
 fi
-echo "$CUR_STAT" > "$PREV_FILE"
 if [ "$CPU_PCT" -eq 0 ]; then
     CPU_PCT=$(awk -v l="$L1" -v c="$CORES" 'BEGIN {p=int((l/c)*100); if(p>100) p=100; if(p<1) p=1; print p}')
 fi
 
-# 2. RAM Memory & ZRAM
-MEM_PHYS_TOTAL=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
-MEM_FREE=$(awk '/MemFree/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
-MEM_BUFFERS=$(awk '/Buffers/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
-MEM_CACHED=$(awk '/^Cached/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
-MEM_PHYS_AVAIL=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
+# 2. RAM Memory & ZRAM (single awk pass on /proc/meminfo)
+read -r MEM_PHYS_TOTAL MEM_FREE MEM_BUFFERS MEM_CACHED MEM_PHYS_AVAIL SWAP_TOTAL SWAP_FREE <<EOF_MEM
+$(awk '
+    /^MemTotal:/     {mt=int($2/1024)}
+    /^MemFree:/      {mf=int($2/1024)}
+    /^Buffers:/      {mb=int($2/1024)}
+    /^Cached:/       {mc=int($2/1024)}
+    /^MemAvailable:/ {ma=int($2/1024)}
+    /^SwapTotal:/    {st=int($2/1024)}
+    /^SwapFree:/     {sf=int($2/1024)}
+    END {print mt+0, mf+0, mb+0, mc+0, ma+0, st+0, sf+0}
+' /proc/meminfo 2>/dev/null)
+EOF_MEM
+MEM_PHYS_TOTAL=${MEM_PHYS_TOTAL:-0}
+MEM_FREE=${MEM_FREE:-0}
+MEM_BUFFERS=${MEM_BUFFERS:-0}
+MEM_CACHED=${MEM_CACHED:-0}
+MEM_PHYS_AVAIL=${MEM_PHYS_AVAIL:-0}
+SWAP_TOTAL=${SWAP_TOTAL:-0}
+SWAP_FREE=${SWAP_FREE:-0}
 
 # Accurate Linux physical RAM used = Total - MemAvailable (falls back to Total - Free - Buffers - Cached)
 if [ "$MEM_PHYS_AVAIL" -gt 0 ]; then
@@ -65,8 +112,6 @@ fi
 [ "$MEM_PHYS_USED" -lt 0 ] && MEM_PHYS_USED=0
 [ "$MEM_PHYS_TOTAL" -gt 0 ] && MEM_PHYS_PCT=$((100 * MEM_PHYS_USED / MEM_PHYS_TOTAL)) || MEM_PHYS_PCT=0
 
-SWAP_TOTAL=$(awk '/SwapTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
-SWAP_FREE=$(awk '/SwapFree/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 0)
 SWAP_USED=$((SWAP_TOTAL - SWAP_FREE))
 [ "$SWAP_TOTAL" -gt 0 ] && SWAP_PCT=$((100 * SWAP_USED / SWAP_TOTAL)) || SWAP_PCT=0
 
@@ -78,33 +123,40 @@ MEM_USED=$((MEM_PHYS_USED + SWAP_USED))
 
 # ZRAM Detailed Metrics
 ZRAM_ALGO=$(cat /sys/block/zram0/comp_algorithm 2>/dev/null | grep -o '\[[a-zA-Z0-9_-]*\]' | tr -d '[]')
-[ -z "$ZRAM_ALGO" ] && ZRAM_ALGO=$(cat /sys/block/zram0/comp_algorithm 2>/dev/null | awk '{print $1}')
+[ -z "$ZRAM_ALGO" ] && ZRAM_ALGO=$(awk '{print $1; exit}' /sys/block/zram0/comp_algorithm 2>/dev/null)
 [ -z "$ZRAM_ALGO" ] && ZRAM_ALGO="lzo-rle"
 
-ZRAM_DISKSIZE=$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)
-ZRAM_MM_STAT=$(cat /sys/block/zram0/mm_stat 2>/dev/null)
-ZRAM_ORIG_BYTES=$(echo "$ZRAM_MM_STAT" | awk '{print $1}')
-ZRAM_COMPR_BYTES=$(echo "$ZRAM_MM_STAT" | awk '{print $2}')
-ZRAM_MEM_USED_BYTES=$(echo "$ZRAM_MM_STAT" | awk '{print $3}')
-
-[ -z "$ZRAM_ORIG_BYTES" ] && ZRAM_ORIG_BYTES=0
-[ -z "$ZRAM_COMPR_BYTES" ] && ZRAM_COMPR_BYTES=0
-[ -z "$ZRAM_MEM_USED_BYTES" ] && ZRAM_MEM_USED_BYTES=0
+ZRAM_DISKSIZE=$(cat /sys/block/zram0/disksize 2>/dev/null | tr -cd '0-9')
+[ -n "$ZRAM_DISKSIZE" ] || ZRAM_DISKSIZE=0
+read -r ZRAM_ORIG_BYTES ZRAM_COMPR_BYTES ZRAM_MEM_USED_BYTES <<EOF_ZRAM
+$(awk 'NR==1 {print ($1+0), ($2+0), ($3+0)}' /sys/block/zram0/mm_stat 2>/dev/null)
+EOF_ZRAM
+case "$ZRAM_ORIG_BYTES" in ''|*[!0-9]*) ZRAM_ORIG_BYTES=0 ;; esac
+case "$ZRAM_COMPR_BYTES" in ''|*[!0-9]*) ZRAM_COMPR_BYTES=0 ;; esac
+case "$ZRAM_MEM_USED_BYTES" in ''|*[!0-9]*) ZRAM_MEM_USED_BYTES=0 ;; esac
 
 ZRAM_RATIO="1.00x"
-if [ "$ZRAM_COMPR_BYTES" -gt 0 ] 2>/dev/null; then
+if [ "$ZRAM_COMPR_BYTES" -gt 0 ] 2>/dev/null && [ "$ZRAM_ORIG_BYTES" -ge 65536 ] 2>/dev/null; then
     ZRAM_RATIO=$(awk -v o="$ZRAM_ORIG_BYTES" -v c="$ZRAM_COMPR_BYTES" 'BEGIN {if(c>0) printf "%.2fx", (o/c); else print "1.00x"}')
 fi
 
 # 3. Thermals (all thermal zones)
-THERMAL_JSON="["
-FIRST_T=1
+THERMAL_TSV=""
 for z in /sys/class/thermal/thermal_zone*; do
     [ -d "$z" ] || continue
     T_TYPE=$(cat "$z/type" 2>/dev/null || echo "zone")
-    T_RAW=$(cat "$z/temp" 2>/dev/null || echo 0)
-    T_C=$(awk "BEGIN {printf \"%.1f\", $T_RAW/1000}")
-    
+    T_RAW=$(cat "$z/temp" 2>/dev/null | tr -d ' \t\r\n')
+    case "$T_RAW" in
+        ''|*[!0-9-]*|-) T_RAW=0 ;;
+        *-*)
+            case "$T_RAW" in
+                -[0-9]*) ;;
+                *) T_RAW=0 ;;
+            esac
+            ;;
+    esac
+    T_C=$(awk -v t="$T_RAW" 'BEGIN {printf "%.1f", t/1000}')
+
     case "$T_TYPE" in
         *cpu0*) F_NAME="CPU Core 0" ;;
         *cpu1*) F_NAME="CPU Core 1" ;;
@@ -119,41 +171,36 @@ for z in /sys/class/thermal/thermal_zone*; do
         *) F_NAME="$T_TYPE" ;;
     esac
 
-    [ $FIRST_T -eq 0 ] && THERMAL_JSON="${THERMAL_JSON},"
-    THERMAL_JSON="${THERMAL_JSON}{\"type\":\"${T_TYPE}\",\"name\":\"${F_NAME}\",\"temp_c\":${T_C}}"
-    FIRST_T=0
+    THERMAL_TSV="${THERMAL_TSV}${T_TYPE}	${F_NAME}	${T_C}
+"
 done
-THERMAL_JSON="${THERMAL_JSON}]"
+THERMAL_JSON=$(printf '%s' "$THERMAL_TSV" | jq -Rsc 'split("\n") | map(select(length>0) | split("\t") | {type:.[0], name:.[1], temp_c:((.[2] | tonumber?) // 0)})' 2>/dev/null || echo '[]')
 
 # 4. Storage Partitions
-STORAGE_JSON="["
-FIRST_S=1
-df -h 2>/dev/null | awk 'NR>1 && ($6=="/" || $6=="/overlay" || $6=="/tmp" || $6=="/rom" || $6 ~ /^\/mnt/)' | while read -r fs size used avail pct mnt; do
-    [ $FIRST_S -eq 0 ] && printf ","
-    printf "{\"fs\":\"%s\",\"size\":\"%s\",\"used\":\"%s\",\"avail\":\"%s\",\"use_pct\":\"%s\",\"mount\":\"%s\"}" \
-        "$fs" "$size" "$used" "$avail" "$pct" "$mnt"
-    FIRST_S=0
-done > "/tmp/.dev_info_df.tmp.$$"
-STORAGE_JSON="[$(cat "/tmp/.dev_info_df.tmp.$$" 2>/dev/null)]"
-rm -f "/tmp/.dev_info_df.tmp.$$"
+STORAGE_JSON=$(df -h 2>/dev/null | awk 'NR>1 && ($6=="/" || $6=="/overlay" || $6=="/tmp" || $6=="/rom" || $6 ~ /^\/mnt/) {printf "%s\t%s\t%s\t%s\t%s\t%s\n", $1, $2, $3, $4, $5, $6}' | jq -Rsc 'split("\n") | map(select(length>0) | split("\t") | {fs:.[0], size:.[1], used:.[2], avail:.[3], use_pct:.[4], mount:.[5]})' 2>/dev/null || echo '[]')
 
 # 5. Network Interfaces & Physical Ports
-PORTS_JSON="["
-FIRST_P=1
-for iface in wan lan1 lan2 lan3 lan4 br-lan usb0; do
+PORTS_TSV=""
+IS_MTK_BOARD=0
+grep -qiE 'mt7986|filogic|jidu6[124678j]01' /tmp/sysinfo/board_name /proc/device-tree/compatible 2>/dev/null && IS_MTK_BOARD=1
+for iface in wan pppoe-wan lan1 lan2 lan3 lan4 br-lan usb0; do
     [ -d "/sys/class/net/$iface" ] || continue
     CARRIER=$(cat "/sys/class/net/$iface/carrier" 2>/dev/null || echo 0)
     SPEED_RAW=$(cat "/sys/class/net/$iface/speed" 2>/dev/null || echo "-1")
     DUPLEX=$(cat "/sys/class/net/$iface/duplex" 2>/dev/null || echo "unknown")
     MAC=$(cat "/sys/class/net/$iface/address" 2>/dev/null || echo "--")
-    RX_BYTES=$(cat "/sys/class/net/$iface/statistics/rx_bytes" 2>/dev/null || echo 0)
-    TX_BYTES=$(cat "/sys/class/net/$iface/statistics/tx_bytes" 2>/dev/null || echo 0)
-    RX_PKTS=$(cat "/sys/class/net/$iface/statistics/rx_packets" 2>/dev/null || echo 0)
-    TX_PKTS=$(cat "/sys/class/net/$iface/statistics/tx_packets" 2>/dev/null || echo 0)
-    
-    IP_ADDR=$(ip -4 addr show dev "$iface" 2>/dev/null | awk '/inet / {print $2}' | head -n1)
+    RX_BYTES=$(cat "/sys/class/net/$iface/statistics/rx_bytes" 2>/dev/null | tr -cd '0-9')
+    TX_BYTES=$(cat "/sys/class/net/$iface/statistics/tx_bytes" 2>/dev/null | tr -cd '0-9')
+    RX_PKTS=$(cat "/sys/class/net/$iface/statistics/rx_packets" 2>/dev/null | tr -cd '0-9')
+    TX_PKTS=$(cat "/sys/class/net/$iface/statistics/tx_packets" 2>/dev/null | tr -cd '0-9')
+    [ -n "$RX_BYTES" ] || RX_BYTES=0
+    [ -n "$TX_BYTES" ] || TX_BYTES=0
+    [ -n "$RX_PKTS" ] || RX_PKTS=0
+    [ -n "$TX_PKTS" ] || TX_PKTS=0
 
-    if [ "$CARRIER" = "1" ]; then
+    IP_ADDR=$(ip -4 addr show dev "$iface" 2>/dev/null | awk '/inet / {print $2; exit}')
+
+    if [ "$CARRIER" = "1" ] || { [ "$iface" = "pppoe-wan" ] && [ -n "$IP_ADDR" ]; }; then
         STATUS="UP"
         [ "$SPEED_RAW" -gt 0 ] 2>/dev/null && SPEED="${SPEED_RAW} Mbps" || SPEED="Connected"
     else
@@ -165,12 +212,13 @@ for iface in wan lan1 lan2 lan3 lan4 br-lan usb0; do
         wan)
             if [ "$SPEED_RAW" -ge 2500 ] 2>/dev/null; then
                 LABEL="WAN Port (2.5G)"
-            elif grep -qiE 'mt7986|filogic|jidu6[124678j]01' /tmp/sysinfo/board_name /proc/device-tree/compatible 2>/dev/null; then
+            elif [ "$IS_MTK_BOARD" -eq 1 ]; then
                 LABEL="WAN Port (1G)"
             else
                 LABEL="WAN Port (2.5G/1G)"
             fi
             ;;
+        pppoe-wan) LABEL="PPPoE WAN (pppoe-wan)" ;;
         lan1) LABEL="LAN Port 1" ;;
         lan2) LABEL="LAN Port 2" ;;
         lan3) LABEL="LAN Port 3" ;;
@@ -180,11 +228,10 @@ for iface in wan lan1 lan2 lan3 lan4 br-lan usb0; do
         *) LABEL="$iface" ;;
     esac
 
-    [ $FIRST_P -eq 0 ] && PORTS_JSON="${PORTS_JSON},"
-    PORTS_JSON="${PORTS_JSON}{\"iface\":\"${iface}\",\"label\":\"${LABEL}\",\"status\":\"${STATUS}\",\"speed\":\"${SPEED}\",\"duplex\":\"${DUPLEX}\",\"mac\":\"${MAC}\",\"ip\":\"${IP_ADDR}\",\"rx_bytes\":${RX_BYTES},\"tx_bytes\":${TX_BYTES},\"rx_packets\":${RX_PKTS},\"tx_packets\":${TX_PKTS}}"
-    FIRST_P=0
+    PORTS_TSV="${PORTS_TSV}${iface}	${LABEL}	${STATUS}	${SPEED}	${DUPLEX}	${MAC}	${IP_ADDR}	${RX_BYTES}	${TX_BYTES}	${RX_PKTS}	${TX_PKTS}
+"
 done
-PORTS_JSON="${PORTS_JSON}]"
+PORTS_JSON=$(printf '%s' "$PORTS_TSV" | jq -Rsc 'split("\n") | map(select(length>0) | split("\t") | {iface:.[0], label:.[1], status:.[2], speed:.[3], duplex:.[4], mac:.[5], ip:.[6], rx_bytes:((.[7]|tonumber?)//0), tx_bytes:((.[8]|tonumber?)//0), rx_packets:((.[9]|tonumber?)//0), tx_packets:((.[10]|tonumber?)//0)})' 2>/dev/null || echo '[]')
 
 # 6. Network & IP Information (Runtime LAN, WAN, Subnets, IPv4 & Public IPv6)
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
@@ -211,30 +258,48 @@ if [ -n "$WAN_IPV4" ]; then
     esac
 fi
 if [ -z "$PUBLIC_IPV4" ]; then
-    PUB_CACHE="/tmp/.maxnet_pub_ipv4_cache"
+    PUB_CACHE="/tmp/maxnet_pubip_cache.json"
     NOW_EPOCH=$(date +%s 2>/dev/null || echo 0)
     CACHED_TS=0
+    CACHED_OK="false"
     CACHED_VAL=""
     if [ -s "$PUB_CACHE" ]; then
-        CACHED_TS=$(awk 'NR==1 {print int($1)}' "$PUB_CACHE" 2>/dev/null || echo 0)
-        CACHED_VAL=$(awk 'NR==2 {print $1}' "$PUB_CACHE" 2>/dev/null || echo "")
+        IFS='	' read -r CACHED_TS CACHED_OK CACHED_VAL <<EOF_PUB
+$(jq -r '[(.ts // 0), (.ok // false), (.ip // "")] | @tsv' "$PUB_CACHE" 2>/dev/null)
+EOF_PUB
+        case "$CACHED_TS" in ''|*[!0-9]*) CACHED_TS=0 ;; esac
     fi
-    if [ -n "$CACHED_VAL" ] && [ "$NOW_EPOCH" -gt 0 ] && [ "$((NOW_EPOCH - CACHED_TS))" -lt 120 ] 2>/dev/null; then
-        PUBLIC_IPV4="$CACHED_VAL"
-    elif command -v curl >/dev/null 2>&1; then
-        PUBLIC_IPV4=$(curl -4 -fsS --max-time 2 https://api4.ipify.org 2>/dev/null | tr -cd '0-9.')
-        case "$PUBLIC_IPV4" in
-            *.*.*.*) ;;
-            *) PUBLIC_IPV4=$(curl -4 -fsS --max-time 2 https://ifconfig.me/ip 2>/dev/null | tr -cd '0-9.') ;;
-        esac
-        case "$PUBLIC_IPV4" in
-            *.*.*.*)
-                printf '%s\n%s\n' "$NOW_EPOCH" "$PUBLIC_IPV4" > "$PUB_CACHE" 2>/dev/null || true
-                ;;
-            *)
-                PUBLIC_IPV4="$CACHED_VAL"
-                ;;
-        esac
+    CACHE_AGE=$((NOW_EPOCH - CACHED_TS))
+    if [ "$NOW_EPOCH" -gt 0 ] && [ "$CACHE_AGE" -ge 0 ] && [ "$CACHED_TS" -gt 0 ]; then
+        if [ "$CACHED_OK" = "true" ] && [ -n "$CACHED_VAL" ] && [ "$CACHE_AGE" -lt 300 ]; then
+            PUBLIC_IPV4="$CACHED_VAL"
+            _pub_skip=1
+        elif [ "$CACHED_OK" = "false" ] && [ "$CACHE_AGE" -lt 600 ]; then
+            PUBLIC_IPV4=""
+            _pub_skip=1
+        fi
+    fi
+    if [ "${_pub_skip:-0}" -eq 0 ] && command -v curl >/dev/null 2>&1; then
+        # Never block Device & Health CGI on outbound HTTP; return last cached value immediately
+        # and refresh asynchronously in the background with a short lock.
+        PUBLIC_IPV4="${CACHED_VAL:-}"
+        _pub_lock="/tmp/maxnet_pubip_refresh.lock"
+        if [ ! -e "$_pub_lock" ] || [ -n "$(find "$_pub_lock" -mmin +1 2>/dev/null)" ]; then
+            (
+                : > "$_pub_lock" 2>/dev/null || exit 0
+                trap 'rm -f "$_pub_lock"' EXIT
+                _bg_ip=$(curl -4 -fsS --max-time 2 https://api4.ipify.org 2>/dev/null | tr -cd '0-9.')
+                case "$_bg_ip" in
+                    *.*.*.*) ;;
+                    *) _bg_ip=$(curl -4 -fsS --max-time 2 https://ifconfig.me/ip 2>/dev/null | tr -cd '0-9.') ;;
+                esac
+                if printf '%s' "$_bg_ip" | awk -F. '{n++; if (n!=1 || NF!=4) bad=1; for (i=1;i<=4;i++) if ($i !~ /^[0-9]+$/ || $i+0>255) bad=1} END{exit (n==1 && !bad ? 0 : 1)}'; then
+                    jq -cn --arg ip "$_bg_ip" --argjson ts "$NOW_EPOCH" --argjson ok true '{ip:$ip,ts:$ts,ok:$ok}' > "${PUB_CACHE}.tmp.$$" 2>/dev/null && mv -f "${PUB_CACHE}.tmp.$$" "$PUB_CACHE" 2>/dev/null || rm -f "${PUB_CACHE}.tmp.$$"
+                else
+                    jq -cn --arg ip "" --argjson ts "$NOW_EPOCH" --argjson ok false '{ip:$ip,ts:$ts,ok:$ok}' > "${PUB_CACHE}.tmp.$$" 2>/dev/null && mv -f "${PUB_CACHE}.tmp.$$" "$PUB_CACHE" 2>/dev/null || rm -f "${PUB_CACHE}.tmp.$$"
+                fi
+            ) </dev/null >/dev/null 2>&1 &
+        fi
     fi
 fi
 
@@ -265,7 +330,8 @@ EXTRA_SUBNETS=$(ip -4 -o addr show 2>/dev/null | awk -v prim="$LAN_IP" '
         [ -n "$e_ip" ] || continue
         e_cidr=$(ipv4_calc_cidr "$e_ip" "${e_pfx:-24}" 2>/dev/null)
         e_mask=$(prefix_to_mask "${e_pfx:-24}" 2>/dev/null)
-        printf '{"interface":"%s","role":"subnet","ip":"%s","netmask":"%s","prefix":%s,"cidr":"%s"}\n' "$e_if" "$e_ip" "$e_mask" "${e_pfx:-24}" "$e_cidr"
+        jq -cn --arg interface "$e_if" --arg ip "$e_ip" --arg netmask "$e_mask" --argjson prefix "${e_pfx:-24}" --arg cidr "$e_cidr" \
+            '{interface:$interface,role:"subnet",ip:$ip,netmask:$netmask,prefix:$prefix,cidr:$cidr}'
     done | jq -cs '.' 2>/dev/null || echo '[]')
 if [ -n "$EXTRA_SUBNETS" ] && [ "$EXTRA_SUBNETS" != "[]" ]; then
     LAN_SUBNETS_JSON=$(printf '%s\n%s\n' "$LAN_SUBNETS_JSON" "$EXTRA_SUBNETS" | jq -cs '.[0] + .[1] | unique_by(.cidr)' 2>/dev/null || echo "$LAN_SUBNETS_JSON")
@@ -311,21 +377,29 @@ MAXNET_VER=""
 MAXNET_BUILD=""
 if [ -f /etc/maxnet_version ]; then
     MAXNET_VER=$(sed -n 's/^VERSION=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+-')
-    MAXNET_BUILD=$(sed -n 's/^BUILD=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -cd '0-9')
+    MAXNET_BUILD=$(sed -n 's/^BUILD=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -d ' \r\n"' | tr -d "'" | sed 's/[^0-9].*//')
 fi
-[ -z "$MAXNET_VER" ] && MAXNET_VER=$(grep -o 'v2\.[0-9.]*' /etc/banner 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+-')
+[ -z "$MAXNET_VER" ] && MAXNET_VER=$(grep -Eo 'v[0-9]+\.[0-9.]+' /etc/banner 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+-')
 [ -z "$MAXNET_BUILD" ] && MAXNET_BUILD=$(grep -o '#[0-9]*' /etc/banner 2>/dev/null | tr -cd '0-9' | head -n 1)
 
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+SOC_CODE=$(type get_maxnet_soc_code >/dev/null 2>&1 && get_maxnet_soc_code || echo "X")
+BASE_MAC=$(type get_maxnet_permanent_mac >/dev/null 2>&1 && get_maxnet_permanent_mac || echo "")
+MAC4=$(type get_maxnet_mac4 >/dev/null 2>&1 && get_maxnet_mac4 || echo "")
+
 SYSTEM_JSON=$(jq -cn \
-    --arg host "${HOSTNAME:-MAXNET}" \
+    --arg host "${HOSTNAME:-maxnet}" \
     --arg model "${MODEL:-MAXNET AX6000 Gateway}" \
     --arg kernel "${KERNEL:-Linux 6.18}" \
     --arg mver "${MAXNET_VER:-}" \
     --arg mbld "${MAXNET_BUILD:-}" \
+    --arg soc_code "$SOC_CODE" \
+    --arg base_mac "$BASE_MAC" \
+    --arg mac4 "$MAC4" \
     --argjson upsec "${UPTIME_SEC:-0}" \
     --arg upstr "${UPTIME_STR:-0d 0h 0m}" \
     --arg ltime "${LOCAL_TIME:-}" \
-    '{hostname:$host, model:$model, kernel:$kernel, maxnet_version:$mver, maxnet_build:$mbld, uptime_seconds:$upsec, uptime_str:$upstr, local_time:$ltime}')
+    '{hostname:$host, model:$model, kernel:$kernel, maxnet_version:$mver, maxnet_build:$mbld, soc_code:$soc_code, base_mac:$base_mac, mac4:$mac4, uptime_seconds:$upsec, uptime_str:$upstr, local_time:$ltime}')
 
 CPU_JSON=$(jq -cn \
     --arg model "${CPU_NAME:-ARMv8}" \
@@ -333,10 +407,12 @@ CPU_JSON=$(jq -cn \
     --argjson cores "${CORES:-4}" \
     --arg bogo "${BOGOMIPS:-0}" \
     --argjson usage "${CPU_PCT:-0}" \
+    --argjson freq_mhz "${CPU_FREQ_MHZ:-0}" \
+    --argjson max_freq_mhz "${CPU_MAX_MHZ:-0}" \
     --arg l1 "${L1:-0.00}" \
     --arg l5 "${L5:-0.00}" \
     --arg l15 "${L15:-0.00}" \
-    '{model:$model, architecture:$arch, cores:$cores, bogomips:$bogo, usage_pct:$usage, load_1m:$l1, load_5m:$l5, load_15m:$l15}')
+    '{model:$model, architecture:$arch, cores:$cores, bogomips:$bogo, usage_pct:$usage, freq_mhz:$freq_mhz, max_freq_mhz:$max_freq_mhz, load_1m:$l1, load_5m:$l5, load_15m:$l15}')
 
 cat << JSON_END
 {

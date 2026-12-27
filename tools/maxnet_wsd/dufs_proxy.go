@@ -1,8 +1,13 @@
+// MAXNET Router OS — dufs_proxy
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
@@ -18,7 +23,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -26,7 +30,7 @@ import (
 	"time"
 )
 
-var thumbDecodeSem = make(chan struct{}, 2)
+var thumbDecodeSem = make(chan struct{}, 1)
 
 func withTrustedStorageMutation(h http.HandlerFunc, jsonOnly bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -299,7 +303,31 @@ func isRealStorageFilePath(root, urlPath string) (string, os.FileInfo, bool) {
 	return full, info, true
 }
 
+var (
+	lanIPCacheMu sync.RWMutex
+	cachedLANIP  string
+	cachedLANAt  time.Time
+)
+
 func detectRouterLANIPv4() string {
+	now := time.Now()
+	lanIPCacheMu.RLock()
+	if cachedLANIP != "" && now.Sub(cachedLANAt) < 10*time.Second {
+		ip := cachedLANIP
+		lanIPCacheMu.RUnlock()
+		return ip
+	}
+	lanIPCacheMu.RUnlock()
+
+	ip := detectRouterLANIPv4Uncached()
+	lanIPCacheMu.Lock()
+	cachedLANIP = ip
+	cachedLANAt = now
+	lanIPCacheMu.Unlock()
+	return ip
+}
+
+func detectRouterLANIPv4Uncached() string {
 	if readMeshMode() == "repeater" {
 		if raw, err := os.ReadFile("/tmp/maxnet_repeater_active_ip"); err == nil {
 			if p := net.ParseIP(strings.TrimSpace(string(raw))); p != nil && p.To4() != nil {
@@ -324,7 +352,7 @@ func detectRouterLANIPv4() string {
 			}
 		}
 	}
-	if out, err := exec.Command("uci", "-q", "get", "network.lan.ipaddr").Output(); err == nil {
+	if out, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", "network.lan.ipaddr"); err == nil {
 		for _, tok := range strings.Fields(string(out)) {
 			ip := strings.SplitN(tok, "/", 2)[0]
 			if parsed := net.ParseIP(ip); parsed != nil && parsed.To4() != nil && parsed.To4().String() != "192.168.254.1" {
@@ -424,12 +452,22 @@ func storageBackendPort(publicPort int) int {
 	return bp
 }
 
-func newDufsReverseProxy() http.Handler {
-	getBackendURL := func() *url.URL {
-		cfg := loadDufsDiskConfig()
-		u, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", storageBackendPort(cfg.Port)))
-		return u
+type dufsCfgCtxKey struct{}
+
+func withDufsConfig(r *http.Request, cfg dufsDiskConfig) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), dufsCfgCtxKey{}, cfg))
+}
+
+func dufsConfigFromRequest(r *http.Request) dufsDiskConfig {
+	if r != nil {
+		if cfg, ok := r.Context().Value(dufsCfgCtxKey{}).(dufsDiskConfig); ok {
+			return cfg
+		}
 	}
+	return loadDufsDiskConfig()
+}
+
+func newDufsReverseProxy() http.Handler {
 	proxy := &httputil.ReverseProxy{
 		FlushInterval: 50 * time.Millisecond,
 		Transport: &http.Transport{
@@ -442,8 +480,8 @@ func newDufsReverseProxy() http.Handler {
 			ResponseHeaderTimeout: 30 * time.Second,
 		},
 		Director: func(req *http.Request) {
-			cfg := loadDufsDiskConfig()
-			target := getBackendURL()
+			cfg := dufsConfigFromRequest(req)
+			target, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", storageBackendPort(cfg.Port)))
 			origHost := req.Host
 			clientIP := clientHostOnly(req.RemoteAddr)
 			proto := "http"
@@ -496,14 +534,22 @@ func newDufsReverseProxy() http.Handler {
 }
 
 type dufsGzipAssetEntry struct {
-	modTime time.Time
-	rawLen  int
-	gz      []byte
+	modTime  time.Time
+	cachedAt time.Time
+	rawLen   int
+	gz       []byte
 }
 
+const (
+	dufsGzipCacheTTL      = 30 * time.Minute
+	dufsGzipCacheMaxItems = 32
+	dufsGzipCacheMaxBytes = 2 * 1024 * 1024
+)
+
 var (
-	dufsGzipMu    sync.Mutex
-	dufsGzipCache = map[string]dufsGzipAssetEntry{}
+	dufsGzipMu         sync.Mutex
+	dufsGzipCache      = map[string]dufsGzipAssetEntry{}
+	dufsGzipCacheBytes int
 )
 
 func serveDufsFastStaticAsset(w http.ResponseWriter, r *http.Request) bool {
@@ -539,16 +585,36 @@ func serveDufsFastStaticAsset(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		now := time.Now()
 		dufsGzipMu.Lock()
 		ent, ok := dufsGzipCache[fullPath]
-		if !ok || !ent.modTime.Equal(info.ModTime()) || ent.rawLen != int(info.Size()) {
+		if ok && (now.Sub(ent.cachedAt) > dufsGzipCacheTTL || !ent.modTime.Equal(info.ModTime()) || ent.rawLen != int(info.Size())) {
+			dufsGzipCacheBytes -= len(ent.gz)
+			delete(dufsGzipCache, fullPath)
+			ok = false
+		}
+		if !ok {
+			for k, v := range dufsGzipCache {
+				if now.Sub(v.cachedAt) > dufsGzipCacheTTL {
+					dufsGzipCacheBytes -= len(v.gz)
+					delete(dufsGzipCache, k)
+				}
+			}
 			raw, rErr := os.ReadFile(fullPath)
 			if rErr == nil {
 				var buf bytes.Buffer
 				gzw := gzip.NewWriter(&buf)
 				if _, wErr := gzw.Write(raw); wErr == nil && gzw.Close() == nil {
-					ent = dufsGzipAssetEntry{modTime: info.ModTime(), rawLen: len(raw), gz: buf.Bytes()}
-					dufsGzipCache[fullPath] = ent
+					gzBytes := buf.Bytes()
+					ent = dufsGzipAssetEntry{modTime: info.ModTime(), cachedAt: now, rawLen: len(raw), gz: gzBytes}
+					if len(gzBytes) <= dufsGzipCacheMaxBytes {
+						if len(dufsGzipCache) >= dufsGzipCacheMaxItems || dufsGzipCacheBytes+len(gzBytes) > dufsGzipCacheMaxBytes {
+							dufsGzipCache = map[string]dufsGzipAssetEntry{}
+							dufsGzipCacheBytes = 0
+						}
+						dufsGzipCache[fullPath] = ent
+						dufsGzipCacheBytes += len(gzBytes)
+					}
 					ok = true
 				}
 			}
@@ -566,6 +632,22 @@ func serveDufsFastStaticAsset(w http.ResponseWriter, r *http.Request) bool {
 	}
 	http.ServeFile(w, r, fullPath)
 	return true
+}
+
+func sanitizeStorageNextPath(raw string) string {
+	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") || strings.Contains(raw, "\\") {
+		return "/"
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return "/"
+		}
+	}
+	lc := strings.ToLower(raw)
+	if strings.Contains(lc, "/%5c") || strings.Contains(lc, "%0d") || strings.Contains(lc, "%0a") || strings.Contains(lc, "%09") {
+		return "/"
+	}
+	return raw
 }
 
 func buildStorageProxyMux() http.Handler {
@@ -588,13 +670,11 @@ func buildStorageProxyMux() http.Handler {
 			writeStorageLoginPage(w, r, "Too many failed attempts. Wait 60 seconds and try again.", false, http.StatusTooManyRequests)
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
 		_ = r.ParseForm()
 		user := strings.TrimSpace(r.FormValue("username"))
 		pass := r.FormValue("password")
-		nextPath := r.FormValue("next")
-		if !strings.HasPrefix(nextPath, "/") || strings.HasPrefix(nextPath, "//") || strings.Contains(nextPath, "\\") {
-			nextPath = "/"
-		}
+		nextPath := sanitizeStorageNextPath(r.FormValue("next"))
 		cfg := loadDufsDiskConfig()
 		uOk := subtle.ConstantTimeCompare([]byte(user), []byte(cfg.User)) == 1
 		pOk := subtle.ConstantTimeCompare([]byte(pass), []byte(cfg.Pass)) == 1
@@ -626,10 +706,7 @@ func buildStorageProxyMux() http.Handler {
 			writeStorageLoginPage(w, r, "Too many failed attempts. Wait 60 seconds and try again.", false, http.StatusTooManyRequests)
 			return
 		}
-		nextPath := r.URL.Query().Get("next")
-		if !strings.HasPrefix(nextPath, "/") || strings.HasPrefix(nextPath, "//") || strings.Contains(nextPath, "\\") {
-			nextPath = "/"
-		}
+		nextPath := sanitizeStorageNextPath(r.URL.Query().Get("next"))
 		tok := strings.TrimSpace(r.URL.Query().Get("t"))
 		exp := strings.TrimSpace(cfg.QuickToken)
 		if !cfg.HasAuth || len(exp) < 16 || len(tok) != len(exp) || subtle.ConstantTimeCompare([]byte(tok), []byte(exp)) != 1 {
@@ -682,7 +759,7 @@ func buildStorageProxyMux() http.Handler {
 			http.Error(w, blockMsg, http.StatusForbidden)
 			return
 		}
-		dufsProxy.ServeHTTP(w, r)
+		dufsProxy.ServeHTTP(w, withDufsConfig(r, cfg))
 	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -738,8 +815,13 @@ func handleFileThumb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	thumbDecodeSem <- struct{}{}
-	defer func() { <-thumbDecodeSem }()
+	select {
+	case thumbDecodeSem <- struct{}{}:
+		defer func() { <-thumbDecodeSem }()
+	case <-r.Context().Done():
+		http.Error(w, "Canceled", http.StatusRequestTimeout)
+		return
+	}
 
 	f, err := os.Open(targetPath)
 	if err != nil {
@@ -749,7 +831,7 @@ func handleFileThumb(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 
 	imgCfg, _, cfgErr := image.DecodeConfig(f)
-	if cfgErr != nil || imgCfg.Width <= 0 || imgCfg.Height <= 0 || imgCfg.Width > 6000 || imgCfg.Height > 6000 || int64(imgCfg.Width)*int64(imgCfg.Height) > 16000000 {
+	if cfgErr != nil || imgCfg.Width <= 0 || imgCfg.Height <= 0 || imgCfg.Width > 4096 || imgCfg.Height > 4096 || int64(imgCfg.Width)*int64(imgCfg.Height) > 8000000 {
 		ct := mime.TypeByExtension(ext)
 		if ct == "" {
 			ct = "application/octet-stream"
@@ -873,6 +955,7 @@ func startStorageProxy(tlsCfg *tls.Config) {
 			ReadHeaderTimeout: 15 * time.Second,
 			IdleTimeout:       60 * time.Second,
 			TLSConfig:         tlsCfg,
+			ErrorLog:          newRateLimitedTLSServerLogger(),
 		}
 		mu.Lock()
 		activePort = port

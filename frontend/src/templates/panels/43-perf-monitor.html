@@ -1,0 +1,47 @@
+<!-- MAXNET Router OS — Panel: acc-perf-monitor | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- DEDICATED SETTINGS PAGE: ROUTER HEALTH (CPU/RAM/LIMITS) -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-perf-monitor">
+          <div class="accordion-content">
+            <div class="settings-card-body" style="display:flex; flex-direction:column; gap:10px;">
+              <div class="mn-surface-group obs-pad-md">
+                <div class="obs-row-between" style="margin-bottom:8px;">
+                  <span class="setting-label-bold">Overview</span>
+                  <div class="obs-seg" id="settingsPerfRangeSeg">
+                    <button type="button" class="is-active" data-set-range="live" onclick="setSettingsObsRange('live')">Live</button>
+                    <button type="button" data-set-range="1h" onclick="setSettingsObsRange('1h')">1h</button>
+                    <button type="button" data-set-range="24h" onclick="setSettingsObsRange('24h')">24h</button>
+                    <button type="button" data-set-range="7d" onclick="setSettingsObsRange('7d')">7d</button>
+                  </div>
+                </div>
+                <div class="obs-perf-kpis" id="settingsPerfKpis"></div>
+              </div>
+              <div class="setting-section-header" style="margin:2px 0 0;">CPU Breakdown</div>
+              <div class="mn-surface-group obs-pad-md">
+                <div class="obs-perf-legend">
+                  <span><i style="background:#06b6d4;"></i>Net</span>
+                  <span><i style="background:#f59e0b;"></i>Wi-Fi</span>
+                  <span><i style="background:#10b981;"></i>VPN</span>
+                  <span><i style="background:#8b5cf6;"></i>CF</span>
+                  <span><i style="background:#eab308;"></i>MAXNET</span>
+                  <span><i style="background:#64748b;"></i>Other</span>
+                </div>
+                <div class="obs-main-chart-wrap" style="height:180px;">
+                  <svg id="settingsCpuStackedChart" viewBox="0 0 760 180" preserveAspectRatio="none"></svg>
+                </div>
+              </div>
+              <div class="setting-section-header" style="margin:2px 0 0;">Memory Usage</div>
+              <div class="mn-surface-group obs-pad-md">
+                <div class="obs-row-between" style="margin-bottom:6px;">
+                  <span class="obs-muted">Used RAM</span>
+                  <span class="obs-muted" id="settingsMemChartMax">--</span>
+                </div>
+                <div class="obs-main-chart-wrap" style="height:125px;">
+                  <svg id="settingsMemChart" viewBox="0 0 760 125" preserveAspectRatio="none"></svg>
+                </div>
+              </div>
+              <div class="setting-section-header" style="margin:2px 0 0;">Storage &amp; Limits</div>
+              <div class="mn-surface-group" id="settingsHealthKvs"></div>
+            </div>
+          </div>
+        </div>
+

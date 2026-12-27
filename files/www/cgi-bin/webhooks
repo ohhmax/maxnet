@@ -11,7 +11,47 @@ fi
 
 CONF_FILE="/etc/maxnet_webhooks.json"
 LOCAL_CONF_FILE="/etc/maxnet_notification_rules.json"
-NOTIF_FILE="/etc/maxnet_notifications.json"
+ROUTING_FILE="/etc/maxnet_event_routing.json"
+NOTIF_PERSIST_FILE="/etc/maxnet_notifications.json"
+NOTIF_FILE="/tmp/maxnet_notifications.json"
+NOTIF_SYNC_STAMP="/tmp/.maxnet_notifications.sync"
+
+init_routing_config() {
+    if [ ! -f "$ROUTING_FILE" ] || ! jq -e 'type == "object" and (.routes | type == "object")' "$ROUTING_FILE" >/dev/null 2>&1; then
+        cat << 'RCFG' > "$ROUTING_FILE"
+{
+  "routes": {
+    "new_device":        {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "wifi_event":        {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "wan_disconnect":    {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "ipv4_status":       {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "ipv6_status":       {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "lan_plugged":       {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "usb_plugged":       {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "dhcp_error":        {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "cpu_spike":         {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "power_event":       {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "power_outage":      {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "power_anomaly":     {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "hardware_critical": {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "system_update":     {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "data_usage":        {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "custom_ip":         {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "security_alert":    {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "router_login":      {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "adult_content":     {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "daypart_blocked":   {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "cf_connected":      {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "cf_disconnected":   {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "cf_quick_url":      {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "v2ray_connected":   {"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "v2ray_disconnected":{"system":true,"telegram":true,"discord":true,"ntfy":true},
+    "v2ray_failover":    {"system":true,"telegram":true,"discord":true,"ntfy":true}
+  }
+}
+RCFG
+    fi
+}
 
 POST_DATA=$(read_post_body 65536 2>/dev/null || printf '%s' "${POST_DATA:-}")
 
@@ -55,17 +95,21 @@ send_json_file() {
     fi
 }
 
-# High-Performance Lockscreen Notification Formatter
-# Format: Line 1 = <Emoji> <Category/Action>; Line 2 = <Concise Info>
+# High-Performance Lockscreen + Root-Cause Proof Notification Formatter
+# Format: Headline -> What -> Why -> Proof bullets
 format_telegram_msg() {
     _t="$1"
     _m="$2"
     _l="$3"
     _e="$4"
+    _rs="${5:-}"
+    _pf="${6:-}"
 
     # Strip any [MAXNET...] tags
     _clean_t=$(echo "$_t" | sed -E 's/\[MAXNET[^]]*\][ :]?//g' | sed 's/^[ \t]*//')
     _clean_m=$(echo "$_m" | sed -E 's/\[MAXNET[^]]*\][ :]?//g' | sed 's/^[ \t]*//')
+    _clean_rs=$(printf '%s' "$_rs" | sed -E 's/\r//g; s/^[ \t]*//')
+    _clean_pf=$(printf '%s' "$_pf" | sed -E 's/\r//g')
 
     _emoji="🔔"
     _category="Notification"
@@ -109,12 +153,13 @@ format_telegram_msg() {
             fi
             ;;
         router_login)
+            _login_ip=$(printf '%s' "$_clean_m" | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n 1)
             if echo "$_t $_m" | grep -qiE "fail|invalid|denied"; then
                 _emoji="⚠️"
-                _category="Failed Login"
+                _category="Failed Login${_login_ip:+ ($_login_ip)}"
             else
                 _emoji="🔑"
-                _category="WebUI Login"
+                _category="WebUI Login${_login_ip:+ ($_login_ip)}"
             fi
             ;;
         security_alert)
@@ -133,6 +178,18 @@ format_telegram_msg() {
             _emoji="⚡"
             _category="Router Startup"
             ;;
+        power_outage)
+            _emoji="🔌"
+            _category="Power Outage Detected"
+            ;;
+        power_anomaly)
+            _emoji="⚠️"
+            _category="Power Rail / USB Fault"
+            ;;
+        hardware_critical)
+            _emoji="🛑"
+            _category="Critical Hardware Fault"
+            ;;
         data_usage|data_quota)
             _emoji="📊"
             _category="Data Quota"
@@ -140,6 +197,30 @@ format_telegram_msg() {
         test_alert)
             _emoji="✅"
             _category="Telegram Connected"
+            ;;
+        cf_quick_url)
+            _emoji="🌍"
+            _category="Cloudflare Public URL Ready"
+            ;;
+        cf_connected)
+            _emoji="☁️"
+            _category="Cloudflare Tunnel Online"
+            ;;
+        cf_disconnected)
+            _emoji="☁️"
+            _category="Cloudflare Tunnel Stopped"
+            ;;
+        v2ray_connected)
+            _emoji="🛡️"
+            _category="V2Ray Connected"
+            ;;
+        v2ray_disconnected)
+            _emoji="⏸️"
+            _category="V2Ray Stopped"
+            ;;
+        v2ray_failover)
+            _emoji="🔄"
+            _category="V2Ray Server Switched"
             ;;
         *)
             case "$_l" in
@@ -159,15 +240,269 @@ format_telegram_msg() {
             ;;
     esac
 
+    # Strip redundant "Time: ..." lines from body since card/push header already conveys timestamp
+    _clean_m=$(printf '%s\n' "$_clean_m" | sed -E '/^[[:space:]]*Time:[[:space:]]*/d' | awk 'NR==1{b=0} {if($0==""){if(b)next;b=1}else b=0; print}')
     [ -z "$_detail" ] && _detail="$_clean_t"
-    _detail=$(echo "$_detail" | tr '\n' ' ' | sed -E 's/[ ]{2,}/ /g' | cut -c 1-120)
+    _detail="$_clean_m"
+    [ -z "$_detail" ] && _detail="$_clean_t"
+    _out="${_emoji} ${_category}"
+    if [ -n "$_clean_t" ] && [ "$_clean_t" != "$_category" ]; then
+        if [ "$_e" = "router_login" ] && [ -n "${_login_ip:-}" ] && ! printf '%s' "$_clean_t" | grep -qF "$_login_ip"; then
+            _out="${_emoji} ${_clean_t} (${_login_ip})"
+        else
+            _out="${_emoji} ${_clean_t}"
+        fi
+    fi
+    _out="${_out}
+${_detail}"
+    if [ -n "$_clean_pf" ]; then
+        _pf_url=$(printf '%s\n' "$_clean_pf" | grep -Eo 'https?://[^[:space:]]+' | head -n 1 || true)
+        [ -n "$_pf_url" ] && ! printf '%s' "$_detail" | grep -qF "$_pf_url" && _out="${_out}
+${_pf_url}"
+    fi
+    printf '%s' "$_out" | cut -c 1-3500
+}
 
-    printf "%s %s\n%s" "$_emoji" "$_category" "$_detail"
+# Lightweight Live Evidence & Root-Cause Capture (<40ms, zero flash wear)
+# Sets globals: PROOF_REASON and PROOF_TEXT
+capture_event_proof() {
+    _ev="$1"
+    _title="$2"
+    _msg="$3"
+    _in_rs="$4"
+    _in_pf="$5"
+
+    PROOF_REASON="$_in_rs"
+    PROOF_TEXT="$_in_pf"
+
+    _load=$(awk '{print $1", "$2", "$3}' /proc/loadavg 2>/dev/null || echo "n/a")
+    _mem_line=$(awk '
+        /MemTotal:/{t=$2} /MemAvailable:/{a=$2} /MemFree:/{f=$2} /SwapTotal:/{st=$2} /SwapFree:/{sf=$2}
+        END {
+            if (a<=0) a=f;
+            u=t-a; if (u<0) u=0;
+            su=st-sf; if (su<0) su=0;
+            printf "%.0f/%.0f MB (%d MB avail) | Swap: %.0f/%.0f MB", u/1024, t/1024, int(a/1024), su/1024, st/1024
+        }' /proc/meminfo 2>/dev/null)
+    _host=$(cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
+    _up=$(awk '{s=int($1); h=int(s/3600); m=int((s%3600)/60); printf "%dh %dm", h, m}' /proc/uptime 2>/dev/null || echo "n/a")
+    _ct_cur=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo "?")
+    _ct_max=$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo "?")
+    _temp=$(awk '{if($1>1000) {printf "%.0fC", $1/1000; exit}}' /sys/class/thermal/thermal_zone*/temp 2>/dev/null || echo "")
+
+    _def_line=$(ip -4 route show default 2>/dev/null | head -n 1)
+    _wan_dev=$(printf '%s' "$_def_line" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+    _wan_gw=$(printf '%s' "$_def_line" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+    _wan_ip=""
+    [ -n "$_wan_dev" ] && _wan_ip=$(ip -4 addr show dev "$_wan_dev" 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1)
+    _wan_car="?"
+    [ -n "$_wan_dev" ] && [ -r "/sys/class/net/$_wan_dev/carrier" ] && _wan_car=$(cat "/sys/class/net/$_wan_dev/carrier" 2>/dev/null || echo "?")
+
+    case "$_ev" in
+        cpu_spike)
+            # Sample /proc/stat delta over 0.25s (fallback 1s) for accurate usr/sys/sirq/irq/io split
+            _s1=$(head -n 1 /proc/stat 2>/dev/null)
+            _top=$(top -bn1 2>/dev/null | awk '
+                /^[[:space:]]*[0-9]+/ {
+                    rss=$5; cpu=$7; cmd=$8;
+                    if (cmd ~ /^(top|grep|awk|sed|webhooks|sh|ash|\{webhooks\})$/) next;
+                    if (cmd == "/bin/sh" && $9 != "") cmd=$9;
+                    sub(/^.*\//, "", cmd);
+                    gsub(/[^0-9.]/, "", cpu);
+                    gsub(/[{}]/, "", cmd);
+                    if (length(cmd)>24) cmd=substr(cmd,1,24);
+                    rss_mb = (rss+0)/1024;
+                    printf "%s\t%s\t%.1f\n", cpu+0, cmd, rss_mb
+                }' | sort -t"	" -k1 -nr | head -n 4)
+            sleep 0.25 2>/dev/null || sleep 1
+            _s2=$(head -n 1 /proc/stat 2>/dev/null)
+            _bd=$(awk -v a="$_s1" -v b="$_s2" 'BEGIN {
+                split(a, x, " "); split(b, y, " ");
+                du=y[2]-x[2]+y[3]-x[3]; ds=y[4]-x[4]; di=y[5]-x[5];
+                dw=y[6]-x[6]; dq=y[7]-x[7]; dq2=y[8]-x[8];
+                tot=du+ds+di+dw+dq+dq2; if (tot<1) tot=1;
+                printf "usr=%d sys=%d sirq=%d irq=%d io=%d idle=%d",
+                    int(du*100/tot), int(ds*100/tot), int(dq2*100/tot), int(dq*100/tot), int(dw*100/tot), int(di*100/tot)
+            }')
+            _p_usr=$(printf '%s' "$_bd" | sed -n 's/.*usr=\([0-9]*\).*/\1/p')
+            _p_sys=$(printf '%s' "$_bd" | sed -n 's/.*sys=\([0-9]*\).*/\1/p')
+            _p_sirq=$(printf '%s' "$_bd" | sed -n 's/.*sirq=\([0-9]*\).*/\1/p')
+            _p_io=$(printf '%s' "$_bd" | sed -n 's/.*io=\([0-9]*\).*/\1/p')
+            _p_idle=$(printf '%s' "$_bd" | sed -n 's/.*idle=\([0-9]*\).*/\1/p')
+            _top_cpu=$(printf '%s\n' "$_top" | awk -F'\t' 'NR==1 {print int($1+0)}')
+            _top_one=$(printf '%s\n' "$_top" | awk -F'\t' 'NR==1 && $2!="" {printf "%s (%s%% CPU, %.0f MB RAM)", $2, $1, $3}')
+            _top_fmt=$(printf '%s\n' "$_top" | awk -F'\t' '$2!="" {printf "%s%s (%s%%, %.0fMB)", (NR>1?", ":""), $2, $1, $3}')
+            if [ -z "$PROOF_REASON" ]; then
+                if [ "${_p_sirq:-0}" -ge 30 ]; then
+                    PROOF_REASON="Heavy network/Wi-Fi interrupt load (softirq ${_p_sirq}%)"
+                elif [ "${_p_io:-0}" -ge 25 ]; then
+                    PROOF_REASON="High storage or memory wait (I/O wait ${_p_io}%)"
+                elif [ "${_p_sys:-0}" -ge 35 ]; then
+                    PROOF_REASON="Kernel/system call or script burst (sys ${_p_sys}%)${_top_one:+ led by $_top_one}"
+                elif [ "${_top_cpu:-0}" -ge 10 ] && [ -n "$_top_one" ]; then
+                    PROOF_REASON="High CPU usage led by ${_top_one}"
+                else
+                    PROOF_REASON="Short burst already cleared (snapshot idle=${_p_idle:-?}%; highest now: ${_top_one:-none})"
+                fi
+            fi
+            _live_pf="Breakdown: $(printf '%s' "$_bd" | sed 's/ /% | /g')%
+Load Avg: ${_load} | Uptime: ${_up}${_temp:+ | Temp: $_temp}
+Top Procs: ${_top_fmt:-none busy at snapshot time}
+Memory: ${_mem_line}
+Conntrack: ${_ct_cur}/${_ct_max} | WAN: ${_wan_dev:-none} (${_wan_ip:-no-ip})"
+            if [ -n "$PROOF_TEXT" ]; then
+                PROOF_TEXT="${PROOF_TEXT}
+${_live_pf}"
+            else
+                PROOF_TEXT="$_live_pf"
+            fi
+            ;;
+        wan_disconnect)
+            if [ -z "$PROOF_REASON" ]; then
+                if [ -z "$_wan_dev" ]; then
+                    PROOF_REASON="No default IPv4 route / active WAN interface configured"
+                elif [ "$_wan_car" = "0" ]; then
+                    PROOF_REASON="Physical link carrier DOWN on ${_wan_dev}"
+                elif printf '%s %s' "$_title" "$_msg" | grep -qiE "restore|online|re-establish"; then
+                    PROOF_REASON="Default route and upstream reachability recovered on ${_wan_dev}"
+                else
+                    PROOF_REASON="Upstream ping failed on ${_wan_dev} (gateway ${_wan_gw:-none}, carrier=${_wan_car})"
+                fi
+            fi
+            if [ -z "$PROOF_TEXT" ]; then
+                _gw_rtt="n/a"
+                [ -n "$_wan_gw" ] && _gw_rtt=$(ping -c 1 -W 1 "$_wan_gw" 2>/dev/null | awk -F'time=' 'NF>1{print $2; exit}' | awk '{print $1"ms"}')
+                [ -z "$_gw_rtt" ] && _gw_rtt="timeout"
+                _p1=$(ping -c 1 -W 1 1.1.1.1 2>/dev/null | awk -F'time=' 'NF>1{print $2; exit}' | awk '{print $1"ms"}')
+                [ -z "$_p1" ] && _p1="timeout"
+                _p8=$(ping -c 1 -W 1 8.8.8.8 2>/dev/null | awk -F'time=' 'NF>1{print $2; exit}' | awk '{print $1"ms"}')
+                [ -z "$_p8" ] && _p8="timeout"
+                PROOF_TEXT="WAN Dev: ${_wan_dev:-none} (carrier=${_wan_car}) | IP: ${_wan_ip:-none}
+Gateway: ${_wan_gw:-none} (ping: ${_gw_rtt})
+Upstream Ping: 1.1.1.1=${_p1} | 8.8.8.8=${_p8}
+Host: ${_host} | Load: ${_load} | Uptime: ${_up}"
+            fi
+            ;;
+        custom_ip)
+            _tgt=$(printf '%s %s' "$_title" "$_msg" | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n 1)
+            if [ -z "$PROOF_REASON" ]; then
+                if printf '%s %s' "$_title" "$_msg" | grep -qiE "online|back"; then
+                    PROOF_REASON="Monitored host ${_tgt:-target} replied to ICMP probe"
+                else
+                    PROOF_REASON="Monitored host ${_tgt:-target} failed consecutive ICMP probes"
+                fi
+            fi
+            if [ -z "$PROOF_TEXT" ] && [ -n "$_tgt" ]; then
+                _rt=$(ip -4 route get "$_tgt" 2>/dev/null | head -n 1 | cut -c 1-110)
+                _pr=$(ping -c 1 -W 1 "$_tgt" 2>/dev/null | grep -E 'bytes from|packet loss' | tr '\n' ' ' | cut -c 1-120)
+                PROOF_TEXT="Target: ${_tgt}
+Route: ${_rt:-unreachable}
+Ping: ${_pr:-100% loss / timeout}
+WAN: ${_wan_dev:-none} | Uptime: ${_up}"
+            fi
+            ;;
+        usb_plugged)
+            [ -z "$PROOF_REASON" ] && {
+                if printf '%s %s' "$_title" "$_msg" | grep -qiE "disconnect|unplug|removed"; then
+                    PROOF_REASON="USB device detached or power/bus reset detected on router port"
+                else
+                    PROOF_REASON="New USB device enumerated on router host controller"
+                fi
+            }
+            if [ -z "$PROOF_TEXT" ]; then
+                _dm=$(dmesg 2>/dev/null | grep -iE 'usb [0-9]|cdc_ncm|rndis_host|usb0' | tail -n 2 | sed 's/^\[[^]]*\] //' | tr '\n' ' | ' | cut -c 1-220)
+                PROOF_TEXT="Kernel USB: ${_dm:-no recent usb dmesg}
+WAN Dev: ${_wan_dev:-none} | IP: ${_wan_ip:-none}
+Memory: ${_mem_line}"
+            fi
+            ;;
+        lan_plugged)
+            [ -z "$PROOF_REASON" ] && {
+                if printf '%s %s' "$_title" "$_msg" | grep -qiE "unplug|disconnect|down"; then
+                    PROOF_REASON="Ethernet link carrier dropped (cable unplugged or peer powered off)"
+                else
+                    PROOF_REASON="Ethernet physical link negotiated UP"
+                fi
+            }
+            if [ -z "$PROOF_TEXT" ]; then
+                _dm=$(dmesg 2>/dev/null | grep -iE 'lan[0-9]|Link is (Up|Down)' | tail -n 2 | sed 's/^\[[^]]*\] //' | tr '\n' ' | ' | cut -c 1-200)
+                PROOF_TEXT="Link Log: ${_dm:-no recent link event}
+WAN: ${_wan_dev:-none} (carrier=${_wan_car}) | Uptime: ${_up}"
+            fi
+            ;;
+        power_event)
+            [ -z "$PROOF_REASON" ] && PROOF_REASON="Router booted cleanly or recovered from power/reboot cycle"
+            [ -z "$PROOF_TEXT" ] && PROOF_TEXT="Host: ${_host} | Kernel: $(uname -r 2>/dev/null || echo n/a)
+Uptime: ${_up} | Load: ${_load}
+Memory: ${_mem_line}
+WAN: ${_wan_dev:-none} (${_wan_ip:-no-ip})"
+            ;;
+        power_outage|power_anomaly|hardware_critical)
+            [ -z "$PROOF_REASON" ] && PROOF_REASON="Critical hardware or power integrity anomaly detected"
+            [ -z "$PROOF_TEXT" ] && PROOF_TEXT="Host: ${_host} | Uptime: ${_up}
+Load: ${_load} | Memory: ${_mem_line}"
+            ;;
+        new_device)
+            [ -z "$PROOF_REASON" ] && PROOF_REASON="New MAC address appeared in LAN/DHCP table for the first time"
+            [ -z "$PROOF_TEXT" ] && PROOF_TEXT="Host: ${_host} | Active Conntrack: ${_ct_cur}/${_ct_max}
+Uptime: ${_up} | Memory: ${_mem_line}"
+            ;;
+        data_usage|data_quota)
+            [ -z "$PROOF_REASON" ] && PROOF_REASON="Client cumulative traffic exceeded configured quota threshold"
+            if [ -z "$PROOF_TEXT" ]; then
+                _q_used=$(printf '%s' "$_msg" | grep -oE '[0-9]+(\.[0-9]+)?[[:space:]]*(GB|MB|TB)' | head -n 1)
+                _q_lim=$(jq -r '.data_quota_mb // 1024' "$CONF_FILE" 2>/dev/null || echo 1024)
+                _q_lim_fmt=$(awk -v m="${_q_lim:-1024}" 'BEGIN{if(m>=1024) printf "%.2f GB", m/1024; else printf "%.0f MB", m}')
+                _q_ip=$(printf '%s' "$_msg" | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n 1)
+                _q_mac=$(printf '%s' "$_msg" | grep -oE '([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}' | head -n 1)
+                PROOF_TEXT="Used: ${_q_used:-n/a} | Limit: ${_q_lim_fmt}
+Client IP: ${_q_ip:-n/a} | MAC: ${_q_mac:-n/a}
+Reset Window: Rolling session counter"
+            fi
+            ;;
+        router_login)
+            _r_ip=$(printf '%s' "$_msg" | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -n 1)
+            [ -z "$PROOF_REASON" ] && PROOF_REASON="Administrator authenticated to WebUI${_r_ip:+ from $_r_ip}"
+            [ -z "$PROOF_TEXT" ] && PROOF_TEXT="Source IP: ${_r_ip:-unknown} | Method: $(echo "$_msg" | grep -qi 'RSA-OAEP' && echo 'RSA-OAEP encrypted' || echo 'Session login')
+Host: ${_host} | Uptime: ${_up}"
+            ;;
+        cf_quick_url|cf_connected|cf_disconnected)
+            [ -z "$PROOF_REASON" ] && PROOF_REASON="Cloudflare tunnel status changed"
+            [ -z "$PROOF_TEXT" ] && PROOF_TEXT="Host: ${_host} | Mode: Cloudflare Tunnel
+WAN: ${_wan_dev:-none} (${_wan_ip:-no-ip}) | Uptime: ${_up}"
+            ;;
+        v2ray_connected|v2ray_disconnected|v2ray_failover)
+            [ -z "$PROOF_REASON" ] && PROOF_REASON="V2Ray proxy status or active node changed"
+            [ -z "$PROOF_TEXT" ] && PROOF_TEXT="Host: ${_host} | Service: V2Ray
+WAN: ${_wan_dev:-none} (${_wan_ip:-no-ip}) | Uptime: ${_up}"
+            ;;
+        security_alert|adult_content|parental_control)
+            [ -z "$PROOF_REASON" ] && PROOF_REASON="Security/DNS policy filter matched client request or access attempt"
+            [ -z "$PROOF_TEXT" ] && PROOF_TEXT="Host: ${_host} | Conntrack: ${_ct_cur}/${_ct_max}
+WAN: ${_wan_dev:-none} (${_wan_ip:-no-ip}) | Uptime: ${_up}"
+            ;;
+        ipv4_status|ipv6_status)
+            [ -z "$PROOF_REASON" ] && PROOF_REASON=""
+            [ -z "$PROOF_TEXT" ] && PROOF_TEXT=""
+            ;;
+        system_error)
+            # Keep human-readable message from watchdog without injecting raw Load/MemAvail dumps
+            [ -z "$PROOF_REASON" ] && PROOF_REASON=""
+            [ -z "$PROOF_TEXT" ] && PROOF_TEXT=""
+            ;;
+        *)
+            [ -z "$PROOF_REASON" ] && PROOF_REASON="Recorded by MAXNET ${_ev} monitor"
+            [ -z "$PROOF_TEXT" ] && PROOF_TEXT="Host: ${_host} | Load: ${_load} | Memory: ${_mem_line}
+WAN: ${_wan_dev:-none} (${_wan_ip:-no-ip}) | Uptime: ${_up}"
+            ;;
+    esac
 }
 
 init_config() {
     if [ ! -f "$CONF_FILE" ]; then
-        cat << 'CFG' > "$CONF_FILE"
+        _uold=$(umask)
+        umask 077
+        cat << 'CFG' > "${CONF_FILE}.tmp.$$"
 {
   "status": "ok",
   "master_enabled": true,
@@ -188,6 +523,8 @@ init_config() {
     "cpu_spike": true,
     "new_device": true,
     "wan_disconnect": true,
+    "ipv4_status": true,
+    "ipv6_status": true,
     "dhcp_error": true,
     "system_update": true,
     "security_alert": true,
@@ -196,6 +533,9 @@ init_config() {
     "lan_plugged": true,
     "usb_plugged": true,
     "power_event": true,
+    "power_outage": true,
+    "power_anomaly": true,
+    "hardware_critical": true,
     "custom_ip": true,
     "adult_content": true,
     "wifi_event": true
@@ -204,20 +544,51 @@ init_config() {
   "data_quota_mb": 1024
 }
 CFG
+        chmod 600 "${CONF_FILE}.tmp.$$" 2>/dev/null || true
+        mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE" 2>/dev/null || rm -f "${CONF_FILE}.tmp.$$"
+        umask "$_uold"
     fi
 }
 
 init_notif() {
     if [ ! -f "$NOTIF_FILE" ] || ! jq -e 'type=="array"' "$NOTIF_FILE" >/dev/null 2>&1; then
-        echo "[]" > "$NOTIF_FILE"
+        _ntmp="${NOTIF_FILE}.init.$$"
+        if [ -s "$NOTIF_PERSIST_FILE" ] && jq -e 'type=="array"' "$NOTIF_PERSIST_FILE" >/dev/null 2>&1; then
+            cp -f "$NOTIF_PERSIST_FILE" "$_ntmp" 2>/dev/null && mv -f "$_ntmp" "$NOTIF_FILE" || { rm -f "$_ntmp"; echo "[]" > "$NOTIF_FILE"; }
+        else
+            echo "[]" > "$_ntmp" && mv -f "$_ntmp" "$NOTIF_FILE"
+        fi
+    fi
+}
+
+# Flush RAM notification list to flash at most once per 15 min (or immediately when force=1)
+flush_notif_persist() {
+    _force="${1:-0}"
+    [ -s "$NOTIF_FILE" ] && jq -e 'type=="array"' "$NOTIF_FILE" >/dev/null 2>&1 || return 0
+    _now_s=$(date +%s 2>/dev/null || echo 0)
+    _last_s=0
+    [ -f "$NOTIF_SYNC_STAMP" ] && _last_s=$(tr -cd '0-9' < "$NOTIF_SYNC_STAMP" 2>/dev/null)
+    [ -n "$_last_s" ] || _last_s=0
+    _age_s=$((_now_s - _last_s))
+    if [ "$_force" = "1" ] || [ "$_last_s" -eq 0 ] || [ "$_age_s" -ge 900 ] || [ "$_age_s" -lt 0 ]; then
+        if ! cmp -s "$NOTIF_FILE" "$NOTIF_PERSIST_FILE" 2>/dev/null; then
+            _ptmp="${NOTIF_PERSIST_FILE}.tmp.$$"
+            if cp -f "$NOTIF_FILE" "$_ptmp" 2>/dev/null; then
+                chmod 600 "$_ptmp" 2>/dev/null || true
+                mv -f "$_ptmp" "$NOTIF_PERSIST_FILE" 2>/dev/null || rm -f "$_ptmp"
+            else
+                rm -f "$_ptmp"
+            fi
+        fi
+        printf '%s\n' "$_now_s" > "$NOTIF_SYNC_STAMP" 2>/dev/null || true
     fi
 }
 
 with_notif_lock() {
     (
-        flock -x 200 || true
+        flock -x 9 || true
         "$@"
-    ) 200>/tmp/maxnet_notif.lock
+    ) 9>/tmp/maxnet_notif.lock
 }
 
 init_local_config() {
@@ -239,6 +610,47 @@ LCFG
     fi
 }
 
+# ==================== ACTION: GET_EVENT_ROUTING ====================
+if [ "$ACTION" = "get_event_routing" ]; then
+    init_config
+    init_routing_config
+    OUT=$(jq -cn --slurpfile r "$ROUTING_FILE" --slurpfile w "$CONF_FILE" '
+      ($w[0] // {}) as $wh |
+      {
+        status: "ok",
+        routes: ($r[0].routes // {}),
+        data_quota_mb: ($wh.data_quota_mb // 1024),
+        custom_ip_target: ($wh.custom_ip_target // ""),
+        channels: {
+          telegram: { enabled: ($wh.telegram.enabled // false), configured: ((($wh.telegram.bot_token // "") | length) > 0 and (($wh.telegram.chat_id // "") | length) > 0) },
+          discord:  { enabled: ($wh.discord.enabled // false),  configured: ((($wh.discord.webhook_url // "") | length) > 0) },
+          ntfy:     { enabled: ($wh.ntfy.enabled // false),     configured: ((($wh.ntfy.topic_url // "") | length) > 0) }
+        },
+        master_enabled: ($wh.master_enabled // false)
+      }
+    ' 2>/dev/null || echo '{"status":"ok","routes":{}}')
+    send_json_str "$OUT"
+    exit 0
+fi
+
+# ==================== ACTION: SET_EVENT_ROUTING ====================
+if [ "$ACTION" = "set_event_routing" ]; then
+    require_post_method
+    init_config
+    init_routing_config
+    NEXT_R=$(printf '%s' "$POST_DATA" | jq -c --slurpfile cur "$ROUTING_FILE" '{routes: (($cur[0].routes // {}) * (.routes // {}))}' 2>/dev/null || true)
+    if [ -n "$NEXT_R" ]; then
+        umask 077
+        printf '%s\n' "$NEXT_R" > "${ROUTING_FILE}.tmp.$$" && chmod 600 "${ROUTING_FILE}.tmp.$$" 2>/dev/null && mv -f "${ROUTING_FILE}.tmp.$$" "$ROUTING_FILE"
+    fi
+    if printf '%s' "$POST_DATA" | jq -e 'has("data_quota_mb") or has("custom_ip_target")' >/dev/null 2>&1; then
+        NEXT_W=$(printf '%s' "$POST_DATA" | jq -c --slurpfile cur "$CONF_FILE" '($cur[0] // {}) + (if (has("data_quota_mb") and ((.data_quota_mb | tostring) | (length > 0 and (explode | all(. >= 48 and . <= 57))))) then {data_quota_mb:(.data_quota_mb | tonumber)} else {} end) + (if has("custom_ip_target") then {custom_ip_target:(.custom_ip_target // "")} else {} end)' 2>/dev/null || true)
+        [ -n "$NEXT_W" ] && { _uold=$(umask); umask 077; printf '%s\n' "$NEXT_W" > "${CONF_FILE}.tmp.$$" && chmod 600 "${CONF_FILE}.tmp.$$" 2>/dev/null && mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"; umask "$_uold"; }
+    fi
+    send_json_str "$(jq -cn --slurpfile r "$ROUTING_FILE" '{status:"ok", routes:($r[0].routes // {})}')"
+    exit 0
+fi
+
 # ==================== ACTION: GET ====================
 if [ "$ACTION" = "get" ]; then
     init_config
@@ -251,26 +663,145 @@ if [ "$ACTION" = "get" ]; then
     exit 0
 fi
 
-is_safe_webhook_url() {
+is_blocked_webhook_ip() {
     case "$1" in
-        http://*|https://*) ;;
+        ''|0.*|10.*|127.*|169.254.*|192.168.*|22[4-9].*|23[0-9].*|24[0-9].*|25[0-5].*) return 0 ;;
+        100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) return 0 ;;
+        172.1[6-9].*|172.2[0-9].*|172.3[0-1].*) return 0 ;;
+        *:*)
+            _w_v6=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+            printf '%s\n' "$_w_v6" | awk '
+                function expand(s,   a, b, l, r, nl, nr, i, n, tail, oct, g1, g2, out) {
+                    if (s == "" || s ~ /[^0-9a-f:.]/ || index(s, ":::") > 0) return ""
+                    if (index(s, "::") > 0) {
+                        i = index(s, "::")
+                        l = substr(s, 1, i - 1)
+                        r = substr(s, i + 2)
+                        if (index(r, "::") > 0) return ""
+                        nl = (l == "") ? 0 : split(l, a, ":")
+                        nr = (r == "") ? 0 : split(r, b, ":")
+                    } else {
+                        nl = split(s, a, ":")
+                        nr = 0
+                    }
+                    n = 0
+                    for (i = 1; i <= nl; i++) out[++n] = a[i]
+                    if (nr > 0 && index(b[nr], ".") > 0) {
+                        tail = b[nr]; nr--
+                        if (split(tail, oct, ".") != 4) return ""
+                        for (i = 1; i <= 4; i++) if (oct[i] !~ /^[0-9]+$/ || oct[i] + 0 > 255) return ""
+                        g1 = sprintf("%04x", oct[1] * 256 + oct[2])
+                        g2 = sprintf("%04x", oct[3] * 256 + oct[4])
+                        b[++nr] = g1; b[++nr] = g2
+                    } else if (nr == 0 && n > 0 && index(out[n], ".") > 0) {
+                        tail = out[n]; n--
+                        if (split(tail, oct, ".") != 4) return ""
+                        for (i = 1; i <= 4; i++) if (oct[i] !~ /^[0-9]+$/ || oct[i] + 0 > 255) return ""
+                        out[++n] = sprintf("%04x", oct[1] * 256 + oct[2])
+                        out[++n] = sprintf("%04x", oct[3] * 256 + oct[4])
+                    }
+                    if (index(s, "::") > 0) {
+                        if (n + nr >= 8) return ""
+                        while (n + nr < 8) out[++n] = "0000"
+                    }
+                    for (i = 1; i <= nr; i++) out[++n] = b[i]
+                    if (n != 8) return ""
+                    res = ""
+                    for (i = 1; i <= 8; i++) {
+                        if (length(out[i]) < 1 || length(out[i]) > 4 || out[i] ~ /[^0-9a-f]/) return ""
+                        while (length(out[i]) < 4) out[i] = "0" out[i]
+                        res = (i == 1) ? out[i] : res ":" out[i]
+                    }
+                    return res
+                }
+                {
+                    e = expand($0)
+                    if (e == "") exit 0
+                    if (e ~ /^0000:0000:0000:0000:0000:0000:/) exit 0
+                    if (e ~ /^0000:0000:0000:0000:0000:ffff:/) exit 0
+                    if (e ~ /^fe[89abcef]/ || e ~ /^f[cd]/ || e ~ /^ff/) exit 0
+                    if (e ~ /^0064:ff9b:0000:0000:0000:0000:/ || e ~ /^0064:ff9b:0001:/) exit 0
+                    if (e ~ /^2002:/ || e ~ /^2001:0000:/) exit 0
+                    exit 1
+                }
+            ' && return 0
+            ;;
+    esac
+    return 1
+}
+
+is_safe_webhook_url() {
+    local _u="$1" _nl _cr _host _ips _rip _oct_ok
+    _nl=$(printf '\nX'); _nl="${_nl%X}"
+    _cr=$(printf '\r')
+    case "$_u" in
+        ''|*"$_nl"*|*"$_cr"*|*' '*|*'	'*|*\'*|*\"*|*\\*) return 1 ;;
+        [hH][tT][tT][pP]://*|[hH][tT][tT][pP][sS]://*) ;;
         *) return 1 ;;
     esac
-    local _host="${1#http://}"
-    _host="${_host#https://}"
+    _host="${_u#*://}"
     _host="${_host%%/*}"
+    _host="${_host%%\?*}"
+    _host="${_host%%#*}"
     _host="${_host##*@}"
     case "$_host" in
         \[*\]:*) _host="${_host%%]:*}]"; _host="${_host#[}"; _host="${_host%]}" ;;
         \[*\]) _host="${_host#[}"; _host="${_host%]}" ;;
         *:*) _host="${_host%:*}" ;;
     esac
+    _host="${_host%.}"
     _host=$(printf '%s' "$_host" | tr 'A-Z' 'a-z')
     case "$_host" in
-        ""|localhost|*.localhost|127.*|0.0.0.0|::1|::|0:0:0:0:0:0:0:1|169.254.*|fe80:*)
-            return 1 ;;
+        ''|localhost|*.localhost|*.local|*.internal|*.lan|0x*|*[!a-z0-9._:-]*) return 1 ;;
     esac
+    # Reject bare integer, hex, octal, or shorthand IPv4 representations
+    if printf '%s' "$_host" | grep -Eq '^[0-9]+$' || printf '%s' "$_host" | grep -Eq '^0[0-9x]|\.(0[0-9]|0x)'; then
+        if printf '%s' "$_host" | grep -Eq '^[0-9a-fx.]+$'; then
+            return 1
+        fi
+    fi
+    if printf '%s' "$_host" | grep -Eq '^[0-9.]+$'; then
+        _oct_ok=$(printf '%s' "$_host" | awk -F. 'NF==4 && $1<=255 && $2<=255 && $3<=255 && $4<=255 {print 1}')
+        [ "$_oct_ok" = "1" ] || return 1
+    fi
+    if is_blocked_webhook_ip "$_host"; then
+        return 1
+    fi
+    WEBHOOK_RESOLVE_ARG=""
+    if ! printf '%s' "$_host" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' && \
+       ! printf '%s' "$_host" | grep -q ':'; then
+        if command -v nslookup >/dev/null 2>&1; then
+            _ips=$(timeout 3 nslookup "$_host" 2>/dev/null | awk '/^Name:/{ans=1; next} ans && /^Address/{for(i=2;i<=NF;i++) if($i ~ /^[0-9a-fA-F.:]+$/ && $i !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$/) print $i}' || true)
+            [ -n "$_ips" ] || return 1
+            local _first_ip="" _sc _hp_r _pt_r _ripl
+            for _rip in $_ips; do
+                _ripl=$(printf '%s' "$_rip" | tr 'A-Z' 'a-z')
+                if is_blocked_webhook_ip "$_ripl"; then
+                    return 1
+                fi
+                [ -z "$_first_ip" ] && _first_ip="$_ripl"
+            done
+            _sc=$(printf '%s' "$_u" | cut -d: -f1 | tr 'A-Z' 'a-z')
+            _hp_r="${_u#*://}"; _hp_r="${_hp_r%%/*}"; _hp_r="${_hp_r%%\?*}"; _hp_r="${_hp_r%%#*}"; _hp_r="${_hp_r##*@}"
+            _pt_r="80"; [ "$_sc" = "https" ] && _pt_r="443"
+            case "$_hp_r" in *:*) _pt_r="${_hp_r##*:}" ;; esac
+            case "$_pt_r" in ''|*[!0-9]*) return 1 ;; esac
+            case "$_first_ip" in *:*) WEBHOOK_RESOLVE_ARG="${_host}:${_pt_r}:[${_first_ip}]" ;; *) WEBHOOK_RESOLVE_ARG="${_host}:${_pt_r}:${_first_ip}" ;; esac
+        else
+            return 1
+        fi
+    fi
     return 0
+}
+
+is_valid_tg_token() {
+    local _t="$1" _nl _cr
+    _nl=$(printf '\nX'); _nl="${_nl%X}"
+    _cr=$(printf '\r')
+    case "$_t" in
+        ''|*"$_nl"*|*"$_cr"*) return 1 ;;
+    esac
+    printf '%s' "$_t" | grep -Eq '^[0-9]+:[A-Za-z0-9_-]+$'
 }
 
 # ==================== ACTION: SET ====================
@@ -289,8 +820,51 @@ if [ "$ACTION" = "set" ]; then
                 send_json_str '{"status":"error","message":"Blocked unsafe or loopback ntfy topic URL."}'
                 exit 0
             fi
-            echo "$POST_DATA" | jq . > "$CONF_FILE"
-            send_json_str '{"status":"ok","message":"Webhook configuration saved successfully."}'
+            _cur_src="/dev/null"
+            if [ -s "$CONF_FILE" ] && jq -e 'type == "object"' "$CONF_FILE" >/dev/null 2>&1; then
+                _cur_src="$CONF_FILE"
+            fi
+            _uold=$(umask)
+            umask 077
+            CONF_TMP="${CONF_FILE}.tmp.$$"
+            if printf '%s' "$POST_DATA" | jq --slurpfile cur_arr "$_cur_src" '
+                if type != "object" then error("expected object") else
+                    . as $in |
+                    ($cur_arr[0] // {}) as $cur |
+                    ($cur * $in) as $m |
+                    (if ($cur.telegram? | type) == "object" then $cur.telegram else {} end) as $ct |
+                    (if ($in.telegram? | type) == "object" then $in.telegram else {} end) as $it |
+                    ($in.clear_telegram_token == true or $it.clear_token == true or $it.clear_bot_token == true) as $clr_tok |
+                    ($in.clear_telegram_chat_id == true or $it.clear_chat_id == true) as $clr_chat |
+                    (if (($m.telegram // null) | type) == "object" then
+                        $m | .telegram |= (
+                            .bot_token = (
+                                if (($it.bot_token // null) | type) == "string" and ($it.bot_token | length) > 0 then $it.bot_token
+                                elif $clr_tok then ""
+                                else ($ct.bot_token // "")
+                                end
+                            )
+                            | .chat_id = (
+                                if (($it.chat_id // null) | type) == "string" and ($it.chat_id | length) > 0 then $it.chat_id
+                                elif $clr_chat then ""
+                                else ($ct.chat_id // "")
+                                end
+                            )
+                            | del(.clear_token, .clear_bot_token, .clear_chat_id)
+                        )
+                    else $m end)
+                    | del(.clear_telegram_token, .clear_telegram_chat_id)
+                end
+            ' > "$CONF_TMP" 2>/dev/null && [ -s "$CONF_TMP" ]; then
+                chmod 600 "$CONF_TMP" 2>/dev/null || true
+                mv -f "$CONF_TMP" "$CONF_FILE"
+                umask "$_uold"
+                send_json_str '{"status":"ok","message":"Webhook configuration saved successfully."}'
+                exit 0
+            fi
+            rm -f "$CONF_TMP"
+            umask "$_uold"
+            send_json_str '{"status":"error","message":"Failed to save webhook configuration."}'
             exit 0
         fi
     fi
@@ -321,10 +895,16 @@ if [ "$ACTION" = "test" ]; then
             exit 0
         fi
 
+        if ! is_valid_tg_token "$TOKEN"; then
+            send_json_str '{"status":"error","message":"Invalid Telegram Bot Token format."}'
+            exit 0
+        fi
+
         MSG=$(printf "%s\n%s" "✅ Telegram Connected" "Test alert verified from router ($LAN_IP)")
-        RESP=$(curl -s -m 8 -X POST "https://api.telegram.org/bot${TOKEN}/sendMessage" \
-            -d "chat_id=${CHAT_ID}" \
-            --data-urlencode "text=${MSG}" 2>&1)
+        RESP=$(curl -s -m 8 --proto '=https' --max-redirs 0 -X POST \
+            --data-urlencode "chat_id=${CHAT_ID}" \
+            --data-urlencode "text=${MSG}" \
+            -- "https://api.telegram.org/bot${TOKEN}/sendMessage" 2>&1)
 
         if echo "$RESP" | grep -q '"ok":true'; then
             send_json_str '{"status":"ok","message":"Telegram test alert delivered successfully!"}'
@@ -349,7 +929,11 @@ if [ "$ACTION" = "test" ]; then
 
         DISC_TMP="/tmp/discord_resp_$$.txt"
         PAYLOAD=$(jq -cn --arg content "**[MAXNET GATEWAY]** Discord webhook test notification verified successfully from router (${LAN_IP})!" '{username:"MAXNET Gateway",avatar_url:"https://raw.githubusercontent.com/ohhmax/maxnet/main/files/www/favicon.svg",content:$content}')
-        HTTP_CODE=$(curl -s -m 8 -o "$DISC_TMP" -w "%{http_code}" -H "Content-Type: application/json" -X POST -d "$PAYLOAD" "$URL" 2>&1)
+        if [ -n "${WEBHOOK_RESOLVE_ARG:-}" ]; then
+            HTTP_CODE=$(curl -s -m 8 --proto '=https' --max-redirs 0 --resolve "$WEBHOOK_RESOLVE_ARG" -o "$DISC_TMP" -w "%{http_code}" -H "Content-Type: application/json" -X POST -d "$PAYLOAD" -- "$URL" 2>&1)
+        else
+            HTTP_CODE=$(curl -s -m 8 --proto '=https' --max-redirs 0 -o "$DISC_TMP" -w "%{http_code}" -H "Content-Type: application/json" -X POST -d "$PAYLOAD" -- "$URL" 2>&1)
+        fi
 
         if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "204" ]; then
             rm -f "$DISC_TMP"
@@ -373,11 +957,19 @@ if [ "$ACTION" = "test" ]; then
             exit 0
         fi
 
-        RESP=$(curl -s -m 8 -H "Title: MAXNET Gateway" -H "Tags: bell,rocket" -d "ntfy.sh push alert verified successfully from router ($LAN_IP)!" "$TOPIC_URL" 2>&1)
-        if echo "$RESP" | grep -q '"id":'; then
+        NTFY_TMP="/tmp/ntfy_resp_$$.txt"
+        if [ -n "${WEBHOOK_RESOLVE_ARG:-}" ]; then
+            HTTP_CODE=$(curl -sS -m 8 --proto '=http,https' --max-redirs 0 --resolve "$WEBHOOK_RESOLVE_ARG" -o "$NTFY_TMP" -w "%{http_code}" -H "Title: MAXNET Gateway" -H "Tags: bell,rocket" -d "ntfy.sh push alert verified successfully from router ($LAN_IP)!" -- "$TOPIC_URL" 2>/dev/null)
+        else
+            HTTP_CODE=$(curl -sS -m 8 --proto '=http,https' --max-redirs 0 -o "$NTFY_TMP" -w "%{http_code}" -H "Title: MAXNET Gateway" -H "Tags: bell,rocket" -d "ntfy.sh push alert verified successfully from router ($LAN_IP)!" -- "$TOPIC_URL" 2>/dev/null)
+        fi
+        CURL_RC=$?
+        RESP=$(cat "$NTFY_TMP" 2>/dev/null || true)
+        rm -f "$NTFY_TMP"
+        if [ "$CURL_RC" -eq 0 ] && case "$HTTP_CODE" in 2[0-9][0-9]) true ;; *) false ;; esac; then
             send_json_str '{"status":"ok","message":"ntfy.sh test alert published successfully!"}'
         else
-            send_json_str "$(jq -cn --arg msg "ntfy test sent to $TOPIC_URL" '{status:"ok",message:$msg}')"
+            send_json_str "$(jq -cn --arg msg "ntfy error (curl=${CURL_RC}, HTTP ${HTTP_CODE:-000}): ${RESP:-Request failed}" '{status:"error",message:$msg}')"
         fi
         exit 0
     fi
@@ -456,6 +1048,8 @@ if [ "$ACTION" = "dispatch" ]; then
     ID=""
     TITLE=""
     MSG=""
+    REASON=""
+    PROOF=""
     LEVEL=""
     EV_TYPE=""
     TS=""
@@ -464,6 +1058,8 @@ if [ "$ACTION" = "dispatch" ]; then
         ID=$(echo "$POST_DATA" | jq -r '.id // empty' 2>/dev/null)
         TITLE=$(echo "$POST_DATA" | jq -r '.title // empty' 2>/dev/null)
         MSG=$(echo "$POST_DATA" | jq -r '.message // empty' 2>/dev/null)
+        REASON=$(echo "$POST_DATA" | jq -r '.reason // empty' 2>/dev/null)
+        PROOF=$(echo "$POST_DATA" | jq -r '.proof // empty' 2>/dev/null)
         LEVEL=$(echo "$POST_DATA" | jq -r '.level // empty' 2>/dev/null)
         EV_TYPE=$(echo "$POST_DATA" | jq -r '.event_type // empty' 2>/dev/null)
         TS=$(echo "$POST_DATA" | jq -r '.timestamp // empty' 2>/dev/null)
@@ -493,7 +1089,8 @@ if [ "$ACTION" = "dispatch" ]; then
         case "$MSG" in
             *"(${SELF_LAN_IP:-__NONE__},"*|*"MAC: ${SELF_MAC:-__NONE__})"*)
                 CUR_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
-                send_json_str "{\"status\":\"ok\",\"skipped\":true,\"count\":${CUR_COUNT:-0},\"message\":\"Gateway interface excluded from client quota alerts.\"}"
+                case "$CUR_COUNT" in ''|*[!0-9]*) CUR_COUNT=0 ;; esac
+                send_json_str "{\"status\":\"ok\",\"skipped\":true,\"count\":${CUR_COUNT},\"message\":\"Gateway interface excluded from client quota alerts.\"}"
                 exit 0
                 ;;
         esac
@@ -518,7 +1115,8 @@ if [ "$ACTION" = "dispatch" ]; then
         fi
         if [ "$IS_DUP" -eq 1 ]; then
             CUR_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
-            send_json_str "{\"status\":\"ok\",\"deduplicated\":true,\"count\":${CUR_COUNT:-0},\"message\":\"Alert suppressed within cooldown window.\"}"
+            case "$CUR_COUNT" in ''|*[!0-9]*) CUR_COUNT=0 ;; esac
+            send_json_str "{\"status\":\"ok\",\"deduplicated\":true,\"count\":${CUR_COUNT},\"message\":\"Alert suppressed within cooldown window.\"}"
             exit 0
         fi
         if [ -n "$DEV_IDENTITY" ]; then
@@ -532,38 +1130,102 @@ if [ "$ACTION" = "dispatch" ]; then
     fi
 
     init_local_config
+    init_routing_config
 
-    # Check local alert triggers (independent from webhooks)
+    # Check per-event explicit routing rules first (System vs individual Webhooks)
+    HAS_ROUTE="false"
+    ROUTE_SYS="true"
+    ROUTE_TG="true"
+    ROUTE_DC="true"
+    ROUTE_NT="true"
+    if [ -n "$EV_TYPE" ] && jq -e --arg et "$EV_TYPE" '.routes | has($et)' "$ROUTING_FILE" >/dev/null 2>&1; then
+        HAS_ROUTE="true"
+        ROUTE_SYS=$(jq -r --arg et "$EV_TYPE" 'if .routes[$et].system == false then "false" else "true" end' "$ROUTING_FILE" 2>/dev/null)
+        ROUTE_TG=$(jq -r --arg et "$EV_TYPE" 'if .routes[$et].telegram == false then "false" else "true" end' "$ROUTING_FILE" 2>/dev/null)
+        ROUTE_DC=$(jq -r --arg et "$EV_TYPE" 'if .routes[$et].discord == false then "false" else "true" end' "$ROUTING_FILE" 2>/dev/null)
+        ROUTE_NT=$(jq -r --arg et "$EV_TYPE" 'if .routes[$et].ntfy == false then "false" else "true" end' "$ROUTING_FILE" 2>/dev/null)
+    fi
+
+    # Check local alert triggers (explicit routing rule wins over legacy category trigger)
     SAVE_LOCAL=true
-    case "$EV_TYPE" in
-        new_device|wifi_event)
-            SAVE_LOCAL=$(jq -r '.triggers.device // true' "$LOCAL_CONF_FILE" 2>/dev/null)
-            ;;
-        wan_disconnect|lan_plugged|usb_plugged)
-            SAVE_LOCAL=$(jq -r '.triggers.wan // true' "$LOCAL_CONF_FILE" 2>/dev/null)
-            ;;
-        security_alert|router_login|adult_content)
-            SAVE_LOCAL=$(jq -r '.triggers.security // true' "$LOCAL_CONF_FILE" 2>/dev/null)
-            ;;
-        cpu_spike|dhcp_error|power_event)
-            SAVE_LOCAL=$(jq -r '.triggers.health // true' "$LOCAL_CONF_FILE" 2>/dev/null)
-            ;;
-        system_update)
-            SAVE_LOCAL=$(jq -r '.triggers.update // true' "$LOCAL_CONF_FILE" 2>/dev/null)
-            ;;
-    esac
+    if [ "$HAS_ROUTE" = "true" ]; then
+        SAVE_LOCAL="$ROUTE_SYS"
+    else
+        case "$EV_TYPE" in
+            new_device|wifi_event)
+                SAVE_LOCAL=$(jq -r '.triggers.device // true' "$LOCAL_CONF_FILE" 2>/dev/null)
+                ;;
+            wan_disconnect|ipv4_status|ipv6_status|lan_plugged|usb_plugged|cf_connected|cf_disconnected|cf_quick_url|v2ray_connected|v2ray_disconnected|v2ray_failover)
+                SAVE_LOCAL=$(jq -r '.triggers.wan // true' "$LOCAL_CONF_FILE" 2>/dev/null)
+                ;;
+            security_alert|router_login|adult_content)
+                SAVE_LOCAL=$(jq -r '.triggers.security // true' "$LOCAL_CONF_FILE" 2>/dev/null)
+                ;;
+            cpu_spike|dhcp_error|power_event)
+                SAVE_LOCAL=$(jq -r '.triggers.health // true' "$LOCAL_CONF_FILE" 2>/dev/null)
+                ;;
+            system_update)
+                SAVE_LOCAL=$(jq -r '.triggers.update // true' "$LOCAL_CONF_FILE" 2>/dev/null)
+                ;;
+        esac
+    fi
 
     MAX_NOTIFS=$(jq -r '.retention_max_count // 50' "$LOCAL_CONF_FILE" 2>/dev/null)
-    [ -z "$MAX_NOTIFS" ] || [ "$MAX_NOTIFS" -le 0 ] 2>/dev/null && MAX_NOTIFS=50
+    case "$MAX_NOTIFS" in ''|*[!0-9]*) MAX_NOTIFS=50 ;; esac
+    MAX_NOTIFS=$(printf '%s' "$MAX_NOTIFS" | sed 's/^0*//')
+    [ -z "$MAX_NOTIFS" ] && MAX_NOTIFS=50
+    [ "$MAX_NOTIFS" -le 0 ] 2>/dev/null && MAX_NOTIFS=50
+    [ "$MAX_NOTIFS" -gt 1000 ] 2>/dev/null && MAX_NOTIFS=1000
+
+    # Strip duplicate "Time: ..." lines from stored message so UI shows one canonical timestamp
+    MSG=$(printf '%s\n' "$MSG" | sed -E '/^[[:space:]]*Time:[[:space:]]*/d' | awk 'NR==1{b=0} {if($0==""){if(b)next;b=1}else b=0; print}')
+
+    # Honor active per-event snooze/mute window before saving or sending pushes
+    init_local_config
+    SNOOZE_UNTIL=$(jq -r --arg et "$EV_TYPE" '.snoozed[$et] // 0' "$LOCAL_CONF_FILE" 2>/dev/null || echo 0)
+    NOW_EPOCH_SN=$(date +%s)
+    case "$SNOOZE_UNTIL" in ''|*[!0-9]*) SNOOZE_UNTIL=0 ;; esac
+    if [ "$SNOOZE_UNTIL" -gt "$NOW_EPOCH_SN" ] 2>/dev/null; then
+        CUR_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
+        case "$CUR_COUNT" in ''|*[!0-9]*) CUR_COUNT=0 ;; esac
+        send_json_str "{\"status\":\"ok\",\"snoozed\":true,\"count\":${CUR_COUNT},\"message\":\"Event type is currently snoozed.\"}"
+        exit 0
+    fi
+
+    # Normalize category & severity for unified frontend schema
+    case "$EV_TYPE" in
+        new_device|wifi_event|wan_disconnect|ipv4_status|ipv6_status|lan_plugged|usb_plugged|dhcp_error|custom_ip) NOTIF_CAT="network" ;;
+        security_alert|router_login|adult_content|parental_control) NOTIF_CAT="security" ;;
+        data_usage|data_quota) NOTIF_CAT="quota" ;;
+        cf_connected|cf_disconnected|cf_quick_url|v2ray_connected|v2ray_disconnected|v2ray_failover) NOTIF_CAT="vpn" ;;
+        *) NOTIF_CAT="system" ;;
+    esac
+    case "$LEVEL" in
+        danger|crit*|fatal|error) NOTIF_SEV="critical" ;;
+        warn*) NOTIF_SEV="warning" ;;
+        success|healthy) NOTIF_SEV="success" ;;
+        *) NOTIF_SEV="info" ;;
+    esac
+
+    # Capture factual root-cause Reason + live Proof snapshot for every notification
+    capture_event_proof "$EV_TYPE" "$TITLE" "$MSG" "$REASON" "$PROOF"
+    REASON="$PROOF_REASON"
+    PROOF="$PROOF_TEXT"
 
     NEW_ENTRY=$(jq -n \
         --arg id "$ID" \
         --arg title "$TITLE" \
         --arg msg "$MSG" \
+        --arg summary "$MSG" \
+        --arg reason "$REASON" \
+        --arg proof "$PROOF" \
+        --arg diagnostics "$PROOF" \
         --arg level "$LEVEL" \
+        --arg severity "$NOTIF_SEV" \
+        --arg category "$NOTIF_CAT" \
         --arg type "$EV_TYPE" \
         --arg ts "$TS" \
-        '{id: $id, title: $title, message: $msg, level: $level, event_type: $type, timestamp: $ts, read: false}' 2>/dev/null)
+        '{id: $id, title: $title, message: $msg, summary: $summary, reason: $reason, proof: $proof, diagnostics: $diagnostics, level: $level, severity: $severity, category: $category, event_type: $type, timestamp: $ts, read: false}' 2>/dev/null)
 
     # Keep distinct events even when their titles match; only duplicate IDs are replaced.
     if [ "$SAVE_LOCAL" = "true" ] && [ -n "$NEW_ENTRY" ]; then
@@ -576,52 +1238,89 @@ if [ "$ACTION" = "dispatch" ]; then
             ' "$NOTIF_FILE" > "$NOTIF_TMP" 2>/dev/null
             if [ -s "$NOTIF_TMP" ] && jq -e 'type=="array"' "$NOTIF_TMP" >/dev/null 2>&1; then
                 mv -f "$NOTIF_TMP" "$NOTIF_FILE"
+                flush_notif_persist 0
             fi
             rm -f "$NOTIF_TMP"
         }
         with_notif_lock save_notif_entry
     fi
 
-    # Forward to Webhooks if enabled
+    # Forward to Webhooks strictly per checked destination in Event Triggers
     MASTER_EN=$(jq -r '.master_enabled // false' "$CONF_FILE" 2>/dev/null)
     if [ "$MASTER_EN" = "true" ]; then
         EV_EN="true"
-        [ -n "$EV_TYPE" ] && EV_EN=$(jq -r --arg et "$EV_TYPE" '.events[$et] // true' "$CONF_FILE" 2>/dev/null)
+        if [ "$HAS_ROUTE" != "true" ] && [ -n "$EV_TYPE" ]; then
+            EV_EN=$(jq -r --arg et "$EV_TYPE" '.events[$et] // true' "$CONF_FILE" 2>/dev/null)
+        fi
 
         if [ "$EV_EN" = "true" ]; then
-            TG_TEXT=$(format_telegram_msg "$TITLE" "$MSG" "$LEVEL" "$EV_TYPE")
+            TG_TEXT=$(format_telegram_msg "$TITLE" "$MSG" "$LEVEL" "$EV_TYPE" "$REASON" "$PROOF")
 
             # 1. Telegram
             TG_EN=$(jq -r '.telegram.enabled // false' "$CONF_FILE" 2>/dev/null)
             TG_TOK=$(jq -r '.telegram.bot_token // empty' "$CONF_FILE" 2>/dev/null)
             TG_CHAT=$(jq -r '.telegram.chat_id // empty' "$CONF_FILE" 2>/dev/null)
-            if [ "$TG_EN" = "true" ] && [ -n "$TG_TOK" ] && [ -n "$TG_CHAT" ]; then
-                ( curl -s -m 8 -X POST "https://api.telegram.org/bot${TG_TOK}/sendMessage" \
-                    -d "chat_id=${TG_CHAT}" \
-                    --data-urlencode "text=${TG_TEXT}" >/dev/null 2>&1 ) &
+            if [ "$ROUTE_TG" = "true" ] && [ "$TG_EN" = "true" ] && [ -n "$TG_TOK" ] && [ -n "$TG_CHAT" ]; then
+                if is_valid_tg_token "$TG_TOK"; then
+                    (
+                        _tg_resp=$(curl -sS -m 8 --proto '=https' --max-redirs 0 -X POST \
+                            --data-urlencode "chat_id=${TG_CHAT}" \
+                            --data-urlencode "text=${TG_TEXT}" \
+                            -- "https://api.telegram.org/bot${TG_TOK}/sendMessage" 2>&1)
+                        _tg_rc=$?
+                        if [ "$_tg_rc" -ne 0 ] || ! printf '%s' "$_tg_resp" | jq -e '.ok == true' >/dev/null 2>&1; then
+                            _tg_err=$(printf '%s' "$_tg_resp" | jq -r '.description // empty' 2>/dev/null)
+                            [ -z "$_tg_err" ] && _tg_err=$(printf '%s' "$_tg_resp" | tr '\r\n' ' ' | cut -c 1-200)
+                            _tg_err=$(printf '%s' "$_tg_err" | sed "s|${TG_TOK}|[REDACTED]|g; s|bot[0-9][0-9]*:[A-Za-z0-9_-]*|bot[REDACTED]|g")
+                            logger -t maxnet_webhooks "Telegram dispatch failed (rc=${_tg_rc}): ${_tg_err:-empty response}" 2>/dev/null || true
+                        fi
+                    ) </dev/null >/dev/null 2>&1 &
+                fi
             fi
 
             # 2. Discord
             DC_EN=$(jq -r '.discord.enabled // false' "$CONF_FILE" 2>/dev/null)
             DC_URL=$(jq -r '.discord.webhook_url // empty' "$CONF_FILE" 2>/dev/null)
-            if [ "$DC_EN" = "true" ] && [ -n "$DC_URL" ] && is_safe_webhook_url "$DC_URL"; then
+            if [ "$ROUTE_DC" = "true" ] && [ "$DC_EN" = "true" ] && [ -n "$DC_URL" ] && is_safe_webhook_url "$DC_URL"; then
+                _dc_res="${WEBHOOK_RESOLVE_ARG:-}"
                 DC_PAYLOAD=$(jq -n \
                     --arg content "$TG_TEXT" \
                     '{username: "MAXNET Gateway", content: $content}')
-                ( curl -s -m 8 -H "Content-Type: application/json" -X POST -d "$DC_PAYLOAD" "$DC_URL" >/dev/null 2>&1 ) &
+                if [ -n "$_dc_res" ]; then
+                    ( curl -s -m 8 --proto '=https' --max-redirs 0 --resolve "$_dc_res" -H "Content-Type: application/json" -X POST -d "$DC_PAYLOAD" -- "$DC_URL" </dev/null >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+                else
+                    ( curl -s -m 8 --proto '=https' --max-redirs 0 -H "Content-Type: application/json" -X POST -d "$DC_PAYLOAD" -- "$DC_URL" </dev/null >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+                fi
             fi
 
-            # 3. ntfy.sh
+            # 3. ntfy.sh (explicit one-way router alert headers, zero Reply button)
             NT_EN=$(jq -r '.ntfy.enabled // false' "$CONF_FILE" 2>/dev/null)
             NT_URL=$(jq -r '.ntfy.topic_url // empty' "$CONF_FILE" 2>/dev/null)
-            if [ "$NT_EN" = "true" ] && [ -n "$NT_URL" ] && is_safe_webhook_url "$NT_URL"; then
-                ( curl -s -m 8 -d "$TG_TEXT" "$NT_URL" >/dev/null 2>&1 ) &
+            if [ "$ROUTE_NT" = "true" ] && [ "$NT_EN" = "true" ] && [ -n "$NT_URL" ] && is_safe_webhook_url "$NT_URL"; then
+                _nt_res="${WEBHOOK_RESOLVE_ARG:-}"
+                _nt_prio="default"
+                case "$NOTIF_SEV" in critical) _nt_prio="high" ;; warning) _nt_prio="default" ;; *) _nt_prio="low" ;; esac
+                _nt_title=$(printf '%s' "$TITLE" | tr '\r\n' ' ' | cut -c 1-80)
+                if [ -n "$_nt_res" ]; then
+                    ( curl -s -m 8 --proto '=http,https' --max-redirs 0 --resolve "$_nt_res" \
+                        -H "Title: ${_nt_title:-MAXNET Alert}" \
+                        -H "Priority: ${_nt_prio}" \
+                        -H "Tags: router,${NOTIF_CAT:-system}" \
+                        --data-raw "$TG_TEXT" -- "$NT_URL" </dev/null >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+                else
+                    ( curl -s -m 8 --proto '=http,https' --max-redirs 0 \
+                        -H "Title: ${_nt_title:-MAXNET Alert}" \
+                        -H "Priority: ${_nt_prio}" \
+                        -H "Tags: router,${NOTIF_CAT:-system}" \
+                        --data-raw "$TG_TEXT" -- "$NT_URL" </dev/null >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+                fi
             fi
         fi
     fi
 
     REM_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
-    send_json_str "$(jq -cn --arg id "$ID" --argjson cnt "${REM_COUNT:-0}" '{status:"ok",id:$id,count:$cnt,message:"Alert dispatched successfully."}')"
+    case "$REM_COUNT" in ''|*[!0-9]*) REM_COUNT=0 ;; esac
+    send_json_str "$(jq -cn --arg id "$ID" --argjson cnt "$REM_COUNT" '{status:"ok",id:$id,count:$cnt,message:"Alert dispatched successfully."}')"
     exit 0
 fi
 
@@ -629,6 +1328,50 @@ fi
 if [ "$ACTION" = "get_notifications" ]; then
     with_notif_lock init_notif
     send_json_file "$NOTIF_FILE"
+    exit 0
+fi
+
+# ==================== ACTION: MARK_READ ====================
+if [ "$ACTION" = "mark_read" ]; then
+    require_post_method
+    MARK_ID=$(printf '%s' "$QUERY_STRING" | tr '&' '\n' | awk -F= '$1=="id"{print substr($0,4); exit}')
+    [ -z "$MARK_ID" ] && MARK_ID=$(printf '%s' "$POST_DATA" | jq -r '.id // empty' 2>/dev/null || true)
+    MARK_IDS=$(printf '%s' "$POST_DATA" | jq -c 'if (.ids | type) == "array" then .ids else [] end' 2>/dev/null || echo '[]')
+    if [ -n "$MARK_ID" ]; then
+        MARK_IDS=$(printf '%s' "$MARK_IDS" | jq -c --arg id "$MARK_ID" '. + [$id] | unique')
+    fi
+    mark_read_fn() {
+        init_notif
+        NOTIF_TMP="${NOTIF_FILE}.tmp.$$"
+        jq --argjson ids "$MARK_IDS" '
+            if type == "array" then
+                map(if (.id as $i | $ids | index($i)) != null then .read = true else . end)
+            else [] end
+        ' "$NOTIF_FILE" > "$NOTIF_TMP" 2>/dev/null && mv -f "$NOTIF_TMP" "$NOTIF_FILE" && flush_notif_persist 0
+        rm -f "$NOTIF_TMP"
+    }
+    with_notif_lock mark_read_fn
+    REM_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
+    UNREAD_COUNT=$(jq 'map(select(.read != true)) | length' "$NOTIF_FILE" 2>/dev/null || echo 0)
+    case "$REM_COUNT" in ''|*[!0-9]*) REM_COUNT=0 ;; esac
+    case "$UNREAD_COUNT" in ''|*[!0-9]*) UNREAD_COUNT=0 ;; esac
+    send_json_str "$(jq -cn --argjson cnt "$REM_COUNT" --argjson unread "$UNREAD_COUNT" '{status:"ok",count:$cnt,unread_count:$unread,message:"Marked as read."}')"
+    exit 0
+fi
+
+# ==================== ACTION: MARK_ALL_READ ====================
+if [ "$ACTION" = "mark_all_read" ]; then
+    require_post_method
+    mark_all_read_fn() {
+        init_notif
+        NOTIF_TMP="${NOTIF_FILE}.tmp.$$"
+        jq 'if type == "array" then map(.read = true) else [] end' "$NOTIF_FILE" > "$NOTIF_TMP" 2>/dev/null && mv -f "$NOTIF_TMP" "$NOTIF_FILE" && flush_notif_persist 0
+        rm -f "$NOTIF_TMP"
+    }
+    with_notif_lock mark_all_read_fn
+    REM_COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
+    case "$REM_COUNT" in ''|*[!0-9]*) REM_COUNT=0 ;; esac
+    send_json_str "$(jq -cn --argjson cnt "$REM_COUNT" '{status:"ok",count:$cnt,unread_count:0,message:"All notifications marked as read."}')"
     exit 0
 fi
 
@@ -642,7 +1385,7 @@ if [ "$ACTION" = "delete_notification" ]; then
         del_notif_entry() {
             init_notif
             NOTIF_TMP="${NOTIF_FILE}.tmp.$$"
-            jq --arg id "$DEL_ID" 'map(select(.id != $id))' "$NOTIF_FILE" > "$NOTIF_TMP" 2>/dev/null && mv -f "$NOTIF_TMP" "$NOTIF_FILE"
+            jq --arg id "$DEL_ID" 'map(select(.id != $id))' "$NOTIF_FILE" > "$NOTIF_TMP" 2>/dev/null && mv -f "$NOTIF_TMP" "$NOTIF_FILE" && flush_notif_persist 1
             rm -f "$NOTIF_TMP"
         }
         with_notif_lock del_notif_entry
@@ -662,7 +1405,7 @@ if [ "$ACTION" = "clear_notifications" ]; then
     require_post_method
     clear_notif_file() {
         NOTIF_TMP="${NOTIF_FILE}.tmp.$$"
-        echo "[]" > "$NOTIF_TMP" && mv -f "$NOTIF_TMP" "$NOTIF_FILE"
+        echo "[]" > "$NOTIF_TMP" && mv -f "$NOTIF_TMP" "$NOTIF_FILE" && flush_notif_persist 1
         rm -f "$NOTIF_TMP"
     }
     with_notif_lock clear_notif_file
@@ -675,6 +1418,7 @@ if [ "$ACTION" = "get_local_config" ]; then
     init_local_config
     with_notif_lock init_notif
     COUNT=$(jq 'length' "$NOTIF_FILE" 2>/dev/null || echo 0)
+    case "$COUNT" in ''|*[!0-9]*) COUNT=0 ;; esac
     SIZE=$(ls -lh "$NOTIF_FILE" 2>/dev/null | awk '{print $5}')
     TMP_LCFG="/tmp/lcfg_out_$$.json"
     jq --argjson cnt "$COUNT" --arg sz "${SIZE:-0B}" '. + {count: $cnt, file_size: $sz}' "$LOCAL_CONF_FILE" 2>/dev/null > "$TMP_LCFG"
@@ -691,11 +1435,28 @@ fi
 if [ "$ACTION" = "set_local_config" ]; then
     require_post_method
     init_local_config
-    if [ -n "$POST_DATA" ] && echo "$POST_DATA" | jq . >/dev/null 2>&1; then
+    if [ -n "$POST_DATA" ] && printf '%s' "$POST_DATA" | jq -e 'type == "object"' >/dev/null 2>&1; then
         TMP_LCFG="${LOCAL_CONF_FILE}.tmp.$$"
-        echo "$POST_DATA" | jq . > "$TMP_LCFG" && mv -f "$TMP_LCFG" "$LOCAL_CONF_FILE"
-        rm -f "$TMP_LCFG"
-        NEW_MAX=$(echo "$POST_DATA" | jq -r '.retention_max_count // empty' 2>/dev/null)
+        _um_lc=$(umask); umask 077
+        if printf '%s' "$POST_DATA" | jq -c --slurpfile cur "$LOCAL_CONF_FILE" '
+            ($cur[0] // {}) as $c |
+            $c
+            + (if has("retention_max_count") then {retention_max_count: ((.retention_max_count | tonumber? // 50) | floor | if . < 1 then 1 elif . > 1000 then 1000 else . end)} else {} end)
+            + (if has("retention_days") then {retention_days: ((.retention_days | tonumber? // 30) | floor | if . < 1 then 1 elif . > 3650 then 3650 else . end)} else {} end)
+            + (if (.triggers | type) == "object" then {triggers: (($c.triggers // {}) + .triggers)} else {} end)
+            + (if (.snoozed | type) == "object" then {snoozed: (($c.snoozed // {}) + .snoozed)} else {} end)
+        ' > "$TMP_LCFG" 2>/dev/null && [ -s "$TMP_LCFG" ]; then
+            chmod 600 "$TMP_LCFG" 2>/dev/null || true
+            mv -f "$TMP_LCFG" "$LOCAL_CONF_FILE"
+        else
+            rm -f "$TMP_LCFG"
+            umask "$_um_lc"
+            send_json_str '{"status":"error","message":"Failed to update local notification preferences."}'
+            exit 0
+        fi
+        umask "$_um_lc"
+        NEW_MAX=$(jq -r '.retention_max_count // empty' "$LOCAL_CONF_FILE" 2>/dev/null)
+        case "$NEW_MAX" in ''|*[!0-9]*) NEW_MAX="" ;; esac
         if [ -n "$NEW_MAX" ] && [ "$NEW_MAX" -gt 0 ] 2>/dev/null && [ -f "$NOTIF_FILE" ]; then
             prune_notif_cfg() {
                 init_notif
@@ -740,14 +1501,18 @@ if [ "$ACTION" = "set_retention" ]; then
     if [ -n "$NEW_MAX" ]; then
         [ "$NEW_MAX" -lt 1 ] && NEW_MAX=1
         [ "$NEW_MAX" -gt 1000 ] && NEW_MAX=1000
-        jq --argjson m "$NEW_MAX" '.retention_max_count = $m' "$LOCAL_CONF_FILE" > "${LOCAL_CONF_FILE}.tmp.$$" 2>/dev/null && mv -f "${LOCAL_CONF_FILE}.tmp.$$" "$LOCAL_CONF_FILE"
-        rm -f "${LOCAL_CONF_FILE}.tmp.$$"
     fi
     if [ -n "$NEW_DAYS" ]; then
         [ "$NEW_DAYS" -lt 1 ] && NEW_DAYS=1
         [ "$NEW_DAYS" -gt 3650 ] && NEW_DAYS=3650
-        jq --argjson d "$NEW_DAYS" '.retention_days = $d' "$LOCAL_CONF_FILE" > "${LOCAL_CONF_FILE}.tmp.$$" 2>/dev/null && mv -f "${LOCAL_CONF_FILE}.tmp.$$" "$LOCAL_CONF_FILE"
-        rm -f "${LOCAL_CONF_FILE}.tmp.$$"
+    fi
+    if [ -n "$NEW_MAX" ] || [ -n "$NEW_DAYS" ]; then
+        TMP_RET="${LOCAL_CONF_FILE}.tmp.$$"
+        jq --arg m "$NEW_MAX" --arg d "$NEW_DAYS" '
+            (if $m != "" then .retention_max_count = ($m | tonumber) else . end)
+            | (if $d != "" then .retention_days = ($d | tonumber) else . end)
+        ' "$LOCAL_CONF_FILE" > "$TMP_RET" 2>/dev/null && mv -f "$TMP_RET" "$LOCAL_CONF_FILE"
+        rm -f "$TMP_RET"
     fi
 
     # Prune notifications if current count exceeds new max
@@ -762,6 +1527,54 @@ if [ "$ACTION" = "set_retention" ]; then
     fi
 
     send_json_str '{"status":"ok","message":"Notification retention policy updated."}'
+    exit 0
+fi
+
+# ==================== ACTION: SNOOZE / UNSNOOZE EVENT TYPE ====================
+if [ "$ACTION" = "get_snoozed" ]; then
+    init_local_config
+    NOW_SN=$(date +%s)
+    SN_JSON=$(jq -c --argjson now "$NOW_SN" '(.snoozed // {}) | with_entries(select((.value | tonumber? // 0) > $now))' "$LOCAL_CONF_FILE" 2>/dev/null)
+    [ -z "$SN_JSON" ] && SN_JSON='{}'
+    send_json_str "$(jq -cn --argjson sn "$SN_JSON" '{status:"ok",snoozed:$sn}')"
+    exit 0
+fi
+
+if [ "$ACTION" = "snooze_event" ]; then
+    require_post_method
+    init_local_config
+    SN_EV=$(printf '%s' "$POST_DATA" | jq -r '.event_type // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9_-')
+    SN_SEC=$(printf '%s' "$POST_DATA" | jq -r '.seconds // 3600' 2>/dev/null | tr -cd '0-9' | sed 's/^0*//')
+    [ -z "$SN_SEC" ] && SN_SEC=3600
+    [ "$SN_SEC" -gt 604800 ] && SN_SEC=604800
+    if [ -z "$SN_EV" ]; then
+        send_json_str '{"status":"error","message":"Missing event_type"}'
+        exit 0
+    fi
+    NOW_SN=$(date +%s)
+    UNTIL_SN=$((NOW_SN + SN_SEC))
+    save_snooze_locked() {
+        TMP_SN="${LOCAL_CONF_FILE}.tmp.$$"
+        _um_sn=$(umask); umask 077
+        jq --arg ev "$SN_EV" --argjson u "$UNTIL_SN" '.snoozed = ((.snoozed // {}) + {($ev): $u})' "$LOCAL_CONF_FILE" > "$TMP_SN" 2>/dev/null && chmod 600 "$TMP_SN" 2>/dev/null && mv -f "$TMP_SN" "$LOCAL_CONF_FILE"
+        rm -f "$TMP_SN"
+        umask "$_um_sn"
+    }
+    with_notif_lock save_snooze_locked
+    send_json_str "$(jq -cn --arg ev "$SN_EV" --argjson u "$UNTIL_SN" '{status:"ok",event_type:$ev,until:$u}')"
+    exit 0
+fi
+
+if [ "$ACTION" = "unsnooze_event" ]; then
+    require_post_method
+    init_local_config
+    SN_EV=$(printf '%s' "$POST_DATA" | jq -r '.event_type // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9_-')
+    if [ -n "$SN_EV" ]; then
+        TMP_SN="${LOCAL_CONF_FILE}.tmp.$$"
+        jq --arg ev "$SN_EV" '.snoozed = ((.snoozed // {}) | del(.[$ev]))' "$LOCAL_CONF_FILE" > "$TMP_SN" 2>/dev/null && mv -f "$TMP_SN" "$LOCAL_CONF_FILE"
+        rm -f "$TMP_SN"
+    fi
+    send_json_str '{"status":"ok"}'
     exit 0
 fi
 

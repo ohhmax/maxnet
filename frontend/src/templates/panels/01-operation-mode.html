@@ -1,0 +1,186 @@
+<!-- MAXNET Router OS — Panel: acc-operation-mode | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 0. OPERATION MODE / ROUTER ROLES (HUB LIST -> DEDICATED MODE PAGES) -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-operation-mode">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-operation-mode')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#10b981;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="8.5" y="14" width="7" height="7" rx="1.5"/><path d="M6.5 10v2.5h11V10M12 12.5V14"/></svg>
+              </div>
+              <span class="acc-main-title">Operation Mode</span>
+            </div>
+            <div class="acc-right-action">
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body" data-mn-polished="1">
+
+              <!-- ===== HUB: CLEAN 6-MODE ICON LIST ===== -->
+              <div id="opModeHubListView">
+                <div class="setting-section-header">Choose Operation Mode</div>
+                <div class="mn-surface-group" id="opModeHubGroup">
+                  <div class="setting-row-item setting-clickable-row opmode-hub-row" data-role="router" onclick="openOperationModeDetail('router')">
+                    <div class="snc-icon-box" style="color:#10b981; width:36px; height:36px; min-width:36px; margin-right:12px;">
+                      <svg viewBox="0 0 24 24"><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 17.5h.01M10 17.5h.01M7 14V9M17 14V9M12 14V7"/><path d="M9 5a4.5 4.5 0 0 1 6 0"/></svg>
+                    </div>
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Main Router <span class="mn-pill mn-pill-good opmode-hub-active-pill" data-active-pill="router" style="display:none; margin-left:6px; font-size:10px;">Active</span></span>
+                      <span class="setting-label-sub">Full routing, WAN, DHCP, NAT, Firewall &amp; DNS</span>
+                    </div>
+                    <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                  </div>
+
+                  <div class="setting-row-item setting-clickable-row opmode-hub-row" data-role="mesh_node" onclick="openOperationModeDetail('mesh_node')">
+                    <div class="snc-icon-box" style="color:#06b6d4; width:36px; height:36px; min-width:36px; margin-right:12px;">
+                      <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.4 7.1 6.5 15.8M13.6 7.1l3.9 8.7M7.5 18h9"/></svg>
+                    </div>
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Mesh Node <span class="mn-pill mn-pill-good opmode-hub-active-pill" data-active-pill="mesh_node" style="display:none; margin-left:6px; font-size:10px;">Active</span></span>
+                      <span class="setting-label-sub">Auto-paired satellite with roaming &amp; SSID sync</span>
+                    </div>
+                    <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                  </div>
+
+                  <div class="setting-row-item setting-clickable-row opmode-hub-row" data-role="ap" onclick="openOperationModeDetail('ap')">
+                    <div class="snc-icon-box" style="color:#3b82f6; width:36px; height:36px; min-width:36px; margin-right:12px;">
+                      <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1.2"/></svg>
+                    </div>
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Access Point <span class="mn-pill mn-pill-good opmode-hub-active-pill" data-active-pill="ap" style="display:none; margin-left:6px; font-size:10px;">Active</span></span>
+                      <span class="setting-label-sub">Wired Ethernet backhaul with standalone Wi-Fi</span>
+                    </div>
+                    <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                  </div>
+
+                  <div class="setting-row-item setting-clickable-row opmode-hub-row" data-role="repeater" onclick="openOperationModeDetail('repeater')">
+                    <div class="snc-icon-box" style="color:#8b5cf6; width:36px; height:36px; min-width:36px; margin-right:12px;">
+                      <svg viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
+                    </div>
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Wi-Fi Repeater <span class="mn-pill mn-pill-good opmode-hub-active-pill" data-active-pill="repeater" style="display:none; margin-left:6px; font-size:10px;">Active</span></span>
+                      <span class="setting-label-sub">Extend Wi-Fi wirelessly with backup hotspot auto-switch</span>
+                    </div>
+                    <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                  </div>
+
+                  <div class="setting-row-item setting-clickable-row opmode-hub-row" data-role="bridge" onclick="openOperationModeDetail('bridge')">
+                    <div class="snc-icon-box" style="color:#f59e0b; width:36px; height:36px; min-width:36px; margin-right:12px;">
+                      <svg viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="8" rx="2"/><path d="M7 12h.01M10.5 12h.01M14 12h.01M17.5 12h.01M6 8V5M18 8V5"/></svg>
+                    </div>
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Bridge <span class="mn-pill mn-pill-good opmode-hub-active-pill" data-active-pill="bridge" style="display:none; margin-left:6px; font-size:10px;">Active</span></span>
+                      <span class="setting-label-sub">Transparent Layer-2 switch with optional VLAN</span>
+                    </div>
+                    <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                  </div>
+
+                  <div class="setting-row-item setting-clickable-row opmode-hub-row" data-role="wisp" onclick="openOperationModeDetail('wisp')">
+                    <div class="snc-icon-box" style="color:#ec4899; width:36px; height:36px; min-width:36px; margin-right:12px;">
+                      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+                    </div>
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">WISP Router <span class="mn-pill mn-pill-good opmode-hub-active-pill" data-active-pill="wisp" style="display:none; margin-left:6px; font-size:10px;">Active</span></span>
+                      <span class="setting-label-sub">Wireless WAN with private LAN, NAT &amp; DHCP</span>
+                    </div>
+                    <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                  </div>
+                </div>
+                <div style="font-size:11.5px; color:var(--text-dim); padding:10px 6px 0; line-height:1.45;">
+                  Tap any mode to view its overview, setup guide, warnings, or edit settings. Only one mode runs at a time.
+                </div>
+              </div>
+
+              <!-- ===== DEDICATED MODE DETAIL VIEW ===== -->
+              <div id="opModeRoleDetailView" style="display:none;">
+                <!-- TOP ACTIVATION SWITCH CARD -->
+                <div class="mn-surface-group" style="margin-bottom:12px;">
+                  <div class="setting-row-item">
+                    <div class="snc-icon-box" id="opModeDetailIcon" style="color:#10b981; width:36px; height:36px; min-width:36px; margin-right:12px;"></div>
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold" id="opModeDetailSwitchTitle">Enable Mode</span>
+                      <span class="setting-label-sub" id="opModeDetailSwitchSub">Currently Inactive</span>
+                    </div>
+                    <div class="toggle-wrap-cell">
+                      <label class="toggle-switch" aria-label="Activate this operation mode">
+                        <input type="checkbox" id="opModeDetailToggle" onchange="onOpModeDetailToggleChange(this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- SEGMENTED TABS: OVERVIEW (INFO ONLY) | MANAGE HOTSPOT / SETTINGS -->
+                <div class="tr-sticky-tabs-wrap" style="margin-bottom:12px;">
+                  <div class="tr-view-tabs tr-view-tabs-2" id="opModeDetailTabs" role="tablist">
+                    <button type="button" role="tab" aria-selected="true" class="tr-view-tab is-active" data-opmode-tab="overview" onclick="switchOpModeDetailTab('overview')">Overview</button>
+                    <button type="button" role="tab" aria-selected="false" class="tr-view-tab" id="opModeSecondTabBtn" data-opmode-tab="edit" onclick="switchOpModeDetailTab('edit')">Manage Hotspot</button>
+                  </div>
+                </div>
+
+                <!-- TAB 1: OVERVIEW (STRICTLY READ-ONLY INFO & GUIDE) -->
+                <div id="opModeOverviewTab" style="display:flex; flex-direction:column;">
+                  <div id="opModeOverviewUplinkWrap" style="display:none;">
+                    <div class="setting-section-header">Connected Source Wi-Fi</div>
+                    <div class="mn-surface-group">
+                      <div id="repeaterActiveCard" class="mn-uplink-card">
+                        <div class="mn-uplink-head" id="repeaterActiveBox">
+                          <div style="display:flex; align-items:center; gap:8px; min-width:0; flex:1;">
+                            <span class="opmode-status-dot" id="repeaterActiveDot"></span>
+                            <span class="setting-label-bold" id="repeaterConnectedSsid" style="font-size:15.5px !important; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">No Wi-Fi Selected</span>
+                          </div>
+                          <span class="mn-pill mn-pill-mono mn-pill-neutral" id="repeaterSignalPill">Offline</span>
+                        </div>
+                        <div class="mn-telemetry-line" id="repeaterConnectedInfo">No active Wi-Fi uplink configured.</div>
+                        <div class="rep-meta-grid" id="repeaterPlainMetaGrid" style="display:none;"></div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div id="opModeOverviewDynamic"></div>
+                </div>
+
+                <!-- TAB 2: EDIT (STRICTLY SETTINGS & CONTROLS) -->
+                <div id="opModeEditTab" style="display:none; flex-direction:column;">
+                  <!-- UNIFIED WI-FI UPLINK CONTROLS + SCANNER + BACKUP HOTSPOTS (REPEATER / WISP) -->
+                  <div id="opModeWifiUplinkPanel" style="display:none;">
+                    <div id="repeaterConnectProgressWrap" style="display:none; margin-bottom:10px; padding:12px 14px; border-radius:14px; background:var(--card-inner, rgba(148,163,184,0.08)); border:1px solid var(--border-sub);">
+                      <div style="display:flex; justify-content:space-between; align-items:center; font-size:11.5px; margin-bottom:5px;">
+                        <span id="repeaterConnectStageText" style="color:var(--text-muted); font-weight:600;">Connecting to upstream router...</span>
+                        <span id="repeaterConnectStagePct" style="color:var(--mn-accent); font-family:var(--font-mono); font-weight:700;">25%</span>
+                      </div>
+                      <div class="repeater-progress-track"><div class="repeater-progress-bar" id="repeaterConnectProgressBar" style="width:25%;"></div></div>
+                    </div>
+                    <div id="repeaterAuthErrorBanner" class="repeater-auth-error-banner" style="display:none; margin-bottom:10px;"></div>
+
+                    <!-- CLEAN SAVED HOTSPOTS LIST ONLY (MAX 10, DEFAULT DHCP PER HOTSPOT) -->
+                    <div id="repeaterSavedHotspotsWrap">
+                      <div class="setting-section-header" style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                        <span>Saved Hotspots</span>
+                        <span id="wifiHotspotsCount" style="font-family:var(--font-mono); font-size:11px; color:var(--text-muted); font-weight:700;">0 / 10</span>
+                      </div>
+                      <div class="mn-surface-group">
+                        <div id="wifiHotspotsList" style="display:flex; flex-direction:column;">
+                          <div style="font-size:12px; color:var(--text-dim); padding:13px 16px;">No saved hotspots yet. Tap below to add one.</div>
+                        </div>
+
+                        <!-- CLEAN ADD ROW (OPENS MODAL WITH MANUAL / SCAN / QR TOGGLES) -->
+                        <div class="setting-row-item setting-clickable-row" id="btnAddHotspotToggle" onclick="openHotspotModal(null)" style="justify-content:center; gap:7px; color:var(--mn-accent, #38bdf8);">
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                          <span id="hsAddSlotLabel" style="font-size:13px; font-weight:700;">Add Hotspot</span>
+                        </div>
+                      </div>
+                      <div style="font-size:11.5px; color:var(--text-dim); padding:8px 6px 0; line-height:1.45;">
+                        Default IP mode is <strong>Auto / DHCP</strong> so switching between hotspots never causes IP conflicts. Tap <strong>⋮</strong> for Auto-Switch &amp; extra actions.
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- DYNAMIC PER-ROLE SETTINGS PANEL (CONTROLS ONLY) -->
+                  <div id="opModeRolePanel" style="display:flex; flex-direction:column;"></div>
+                </div>
+              </div>
+
+            </div>
+          </div>
+        </div>
+

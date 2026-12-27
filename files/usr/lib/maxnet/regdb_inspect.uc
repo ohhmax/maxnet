@@ -1,4 +1,7 @@
 #!/usr/bin/ucode
+// MAXNET Router OS — regdb_inspect
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
 // MAXNET Read-Only Binary Regulatory Database Inspector (RGDB v19/v20)
 // Parses /lib/firmware/regulatory.db without mutating regulatory state.
 

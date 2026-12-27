@@ -1,0 +1,247 @@
+#!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — observatory
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# MAXNET Network Observatory Lazy Telemetry Endpoint
+# Only invoked when user selects "Network Observatory" as Main Page Display.
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+. /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+require_auth
+
+echo "Content-Type: application/json"
+echo "Cache-Control: no-cache, no-store, must-revalidate"
+echo ""
+
+# 1. Active WAN interface & raw byte counters (frontend computes live delta rates cleanly)
+WAN_IF=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}' || true)
+[ -z "$WAN_IF" ] && WAN_IF="eth0"
+WAN_RX=$(cat "/sys/class/net/${WAN_IF}/statistics/rx_bytes" 2>/dev/null || echo 0)
+WAN_TX=$(cat "/sys/class/net/${WAN_IF}/statistics/tx_bytes" 2>/dev/null || echo 0)
+LAN_RX=$(cat /sys/class/net/br-lan/statistics/rx_bytes 2>/dev/null || echo 0)
+LAN_TX=$(cat /sys/class/net/br-lan/statistics/tx_bytes 2>/dev/null || echo 0)
+NOW_MS=$(awk '{printf "%d", $1 * 1000}' /proc/uptime 2>/dev/null || echo 0)
+
+# 2. CPU / RAM / ZRAM / Load / Temp / Uptime
+UP_SEC=$(awk '{printf "%d", $1}' /proc/uptime 2>/dev/null || echo 0)
+LOAD1=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "0.00")
+LOAD5=$(awk '{print $2}' /proc/loadavg 2>/dev/null || echo "0.00")
+MEM_TOT=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+MEM_AVAIL=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+[ -z "$MEM_AVAIL" ] && MEM_AVAIL=0
+MEM_USED=0
+[ "$MEM_TOT" -gt "$MEM_AVAIL" ] 2>/dev/null && MEM_USED=$((MEM_TOT - MEM_AVAIL))
+ZRAM_TOT=$(awk '/^SwapTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+ZRAM_FREE=$(awk '/^SwapFree:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+ZRAM_USED=0
+[ "$ZRAM_TOT" -gt "$ZRAM_FREE" ] 2>/dev/null && ZRAM_USED=$((ZRAM_TOT - ZRAM_FREE))
+TEMP_C=0
+for tz in /sys/class/thermal/thermal_zone*/temp; do
+  [ -r "$tz" ] || continue
+  _tv=$(cat "$tz" 2>/dev/null || echo 0)
+  case "$_tv" in ''|*[!0-9]*) continue ;; esac
+  [ "$_tv" -gt 1000 ] && _tv=$((_tv / 1000))
+  [ "$_tv" -gt "$TEMP_C" ] && [ "$_tv" -lt 130 ] && TEMP_C="$_tv"
+done
+
+# 3. Cached Ping Latency/Jitter (refresh at most every 12s so CPU stays near 0%)
+PING_CACHE="/tmp/maxnet_obs_ping.cache"
+PING_MS="-1"
+JITTER_MS="0"
+NOW_S=$(date +%s)
+CACHE_TS=0
+if [ -r "$PING_CACHE" ]; then
+  read -r CACHE_TS PING_MS JITTER_MS < "$PING_CACHE" 2>/dev/null || true
+  case "$CACHE_TS" in ''|*[!0-9]*) CACHE_TS=0 ;; esac
+fi
+if [ $((NOW_S - CACHE_TS)) -ge 12 ]; then
+  printf '%s %s %s\n' "$NOW_S" "$PING_MS" "$JITTER_MS" > "${PING_CACHE}.tmp.$$" 2>/dev/null && mv -f "${PING_CACHE}.tmp.$$" "$PING_CACHE" || true
+  (
+    _pout=$(ping -c 2 -W 1 1.1.1.1 2>/dev/null || true)
+    _rtt=$(printf '%s\n' "$_pout" | awk -F'/' '/round-trip|rtt/{print $5}' 2>/dev/null || true)
+    _mdev=$(printf '%s\n' "$_pout" | awk -F'/' '/round-trip|rtt/{print $7}' | awk '{print $1}' 2>/dev/null || true)
+    if [ -n "$_rtt" ]; then
+      _pm=$(awk -v v="$_rtt" 'BEGIN{printf "%.1f", v+0}')
+      _jm=$(awk -v v="${_mdev:-0}" 'BEGIN{printf "%.1f", v+0}')
+    else
+      _pm="-1"
+      _jm="0"
+    fi
+    printf '%s %s %s\n' "$(date +%s)" "$_pm" "$_jm" > "${PING_CACHE}.tmp.$$" 2>/dev/null && mv -f "${PING_CACHE}.tmp.$$" "$PING_CACHE" || true
+  ) </dev/null >/dev/null 2>&1 &
+fi
+
+# 4. Wi-Fi Analytics per radio (cached 4s)
+WIFI_JSON="[]"
+if command -v iwinfo >/dev/null 2>&1; then
+  _wlist=""
+  for _if in $(iwinfo 2>/dev/null | awk '/ESSID:/{print $1}'); do
+    _info=$(iwinfo "$_if" info 2>/dev/null || true)
+    _ssid=$(printf '%s\n' "$_info" | sed -n 's/.*ESSID: "\(.*\)".*/\1/p' | head -n 1)
+    _chan=$(printf '%s\n' "$_info" | sed -n 's/.*Channel: \([0-9]*\).*/\1/p' | head -n 1)
+    _freq=$(printf '%s\n' "$_info" | sed -n 's/.*(\([0-9.]*\) GHz).*/\1/p' | head -n 1)
+    _ht=$(printf '%s\n' "$_info" | sed -n 's/.*HT Mode: \([A-Za-z0-9+_-]*\).*/\1/p' | head -n 1)
+    _sig=$(printf '%s\n' "$_info" | sed -n 's/.*Signal: \([-0-9]*\) dBm.*/\1/p' | head -n 1)
+    _noi=$(printf '%s\n' "$_info" | sed -n 's/.*Noise: \([-0-9]*\) dBm.*/\1/p' | head -n 1)
+    _txp=$(printf '%s\n' "$_info" | sed -n 's/.*Tx-Power: \([0-9]*\) dBm.*/\1/p' | head -n 1)
+    _rate=$(printf '%s\n' "$_info" | sed -n 's/.*Bit Rate: \([0-9.]*\) MBit\/s.*/\1/p' | head -n 1)
+    _ccnt=$(iwinfo "$_if" assoclist 2>/dev/null | grep -cE '^[0-9A-Fa-f]{2}:' || true)
+    case "$_ccnt" in ''|*[!0-9]*) _ccnt=0 ;; esac
+    _band="2.4 GHz"
+    case "$_freq" in 5.*|6.*) _band="${_freq%%.*} GHz" ;; esac
+    _entry=$(jq -cn \
+      --arg iface "$_if" \
+      --arg ssid "${_ssid:-Hidden}" \
+      --arg band "$_band" \
+      --arg chan "${_chan:-0}" \
+      --arg ht "${_ht:-}" \
+      --arg sig "${_sig:-}" \
+      --arg noi "${_noi:-}" \
+      --arg txp "${_txp:-}" \
+      --arg rate "${_rate:-}" \
+      --argjson clients "${_ccnt:-0}" \
+      '{iface:$iface,ssid:$ssid,band:$band,channel:$chan,ht_mode:$ht,signal_dbm:$sig,noise_dbm:$noi,tx_power_dbm:$txp,bitrate_mbps:$rate,clients:$clients}')
+    if [ -z "$_wlist" ]; then _wlist="$_entry"; else _wlist="${_wlist},${_entry}"; fi
+  done
+  [ -n "$_wlist" ] && WIFI_JSON="[${_wlist}]"
+fi
+
+# 5. Connected DHCP clients + per-IP active connections & byte totals from nf_conntrack
+TMP_CLIENTS="/tmp/obs_clients_$$.tsv"
+TMP_CT="/tmp/obs_ct_$$.tsv"
+: > "$TMP_CLIENTS"
+: > "$TMP_CT"
+if [ -r /proc/net/nf_conntrack ]; then
+  awk '
+    {
+      src=""; bytes=0; dport=""; dst="";
+      for (i=1; i<=NF; i++) {
+        if (src=="" && $i ~ /^src=/) src=substr($i,5);
+        else if (dst=="" && $i ~ /^dst=/) dst=substr($i,5);
+        else if (dport=="" && $i ~ /^dport=/) dport=substr($i,7);
+        else if ($i ~ /^bytes=/) bytes += substr($i,7);
+      }
+      if (src ~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/) {
+        conns[src]++;
+        tb[src]+=bytes;
+      }
+    }
+    END {
+      for (ip in conns) printf "%s\t%d\t%.0f\n", ip, conns[ip], tb[ip];
+    }
+  ' /proc/net/nf_conntrack 2>/dev/null > "$TMP_CT" || true
+fi
+
+if [ -r /tmp/dhcp.leases ]; then
+  awk -v ctfile="$TMP_CT" -v arpfile="/proc/net/arp" '
+    BEGIN {
+      while ((getline line < ctfile) > 0) {
+        split(line, a, "\t");
+        cc[a[1]] = a[2] + 0;
+        cb[a[1]] = a[3] + 0;
+      }
+      close(ctfile);
+      while ((getline line < arpfile) > 0) {
+        if (NR==1) continue;
+        split(line, b, /[ \t]+/);
+        if (b[3] == "0x2") online[b[1]] = 1;
+      }
+      close(arpfile);
+    }
+    {
+      mac = tolower($2); ip = $3; name = $4;
+      if (name == "*" || name == "") name = "Device-" substr(mac, 13, 5);
+      on = (ip in online) ? 1 : 0;
+      printf "%s\t%s\t%s\t%d\t%d\t%.0f\n", ip, mac, name, on, (ip in cc ? cc[ip] : 0), (ip in cb ? cb[ip] : 0);
+    }
+  ' /tmp/dhcp.leases 2>/dev/null > "$TMP_CLIENTS" || true
+fi
+
+CLIENTS_JSON=$(jq -Rsc '
+  split("\n") | map(select(length > 0) | split("\t") | {
+    ip: .[0],
+    mac: .[1],
+    name: .[2],
+    online: ((.[3] | tonumber) == 1),
+    conns: (.[4] | tonumber),
+    bytes: (.[5] | tonumber)
+  }) | sort_by((if .online then 0 else 1 end), -(.bytes))
+' < "$TMP_CLIENTS" 2>/dev/null || echo '[]')
+rm -f "$TMP_CLIENTS" "$TMP_CT"
+
+# 6. DNS Statistics & Optional Domain Activity (strictly honest: never fake domains if logqueries disabled)
+DNS_CACHE=$(uci -q get dhcp.@dnsmasq[0].cachesize 2>/dev/null || echo "0")
+DNS_LOG=$(uci -q get dhcp.@dnsmasq[0].logqueries 2>/dev/null || echo "0")
+DNS_LOGFILE=$(uci -q get dhcp.@dnsmasq[0].logfacility 2>/dev/null || echo "")
+RES_JSON=$(awk '/^nameserver /{print $2}' /tmp/resolv.conf.d/resolv.conf.auto 2>/dev/null | head -n 6 | jq -Rsc 'split("\n") | map(select(length > 0)) | unique' 2>/dev/null || echo '[]')
+DOMAINS_JSON="[]"
+DNS_QUERIES=0
+DNS_BLOCKED=0
+QUERY_LOG_ON=false
+if [ "$DNS_LOG" = "1" ]; then
+  QUERY_LOG_ON=true
+  _dsrc=""
+  if [ -n "$DNS_LOGFILE" ] && [ -r "$DNS_LOGFILE" ]; then
+    _dsrc=$(tail -n 600 "$DNS_LOGFILE" 2>/dev/null || true)
+  elif command -v logread >/dev/null 2>&1; then
+    _dsrc=$(logread 2>/dev/null | grep 'dnsmasq\[' | tail -n 600 || true)
+  fi
+  if [ -n "$_dsrc" ]; then
+    DNS_QUERIES=$(printf '%s\n' "$_dsrc" | grep -c 'query\[' || true)
+    DNS_BLOCKED=$(printf '%s\n' "$_dsrc" | grep -cE 'config .* is (0\.0\.0\.0|NXDOMAIN|::)' || true)
+    DOMAINS_JSON=$(printf '%s\n' "$_dsrc" | awk '
+      /query\[A/ {
+        for (i=1; i<=NF; i++) if ($i ~ /^query\[/) { dom=$(i+1); if (dom ~ /\./ && dom !~ /\.lan$|\.local$|\.arpa$/) cnt[tolower(dom)]++; }
+      }
+      END {
+        for (d in cnt) printf "%d\t%s\n", cnt[d], d;
+      }
+    ' | sort -rn | head -n 12 | jq -Rsc '
+      split("\n") | map(select(length > 0) | split("\t") | {
+        count: (.[0] | tonumber),
+        domain: .[1]
+      })
+    ' 2>/dev/null || echo '[]')
+  fi
+fi
+
+# Fallback popular destination hint list from active HTTPS/DNS ports if query logging is off: keep honest flag!
+HOSTNAME=$(uci -q get system.@system[0].hostname 2>/dev/null || cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
+
+jq -cn \
+  --arg host "$HOSTNAME" \
+  --arg wan_if "$WAN_IF" \
+  --argjson ts_ms "${NOW_MS:-0}" \
+  --argjson wan_rx "${WAN_RX:-0}" \
+  --argjson wan_tx "${WAN_TX:-0}" \
+  --argjson lan_rx "${LAN_RX:-0}" \
+  --argjson lan_tx "${LAN_TX:-0}" \
+  --argjson up_sec "${UP_SEC:-0}" \
+  --arg load1 "${LOAD1:-0.00}" \
+  --arg load5 "${LOAD5:-0.00}" \
+  --argjson mem_tot "${MEM_TOT:-0}" \
+  --argjson mem_used "${MEM_USED:-0}" \
+  --argjson zram_tot "${ZRAM_TOT:-0}" \
+  --argjson zram_used "${ZRAM_USED:-0}" \
+  --argjson temp_c "${TEMP_C:-0}" \
+  --argjson ping_ms "${PING_MS:--1}" \
+  --argjson jitter_ms "${JITTER_MS:-0}" \
+  --argjson wifi "$WIFI_JSON" \
+  --argjson clients "$CLIENTS_JSON" \
+  --argjson resolvers "$RES_JSON" \
+  --argjson dns_cache "${DNS_CACHE:-0}" \
+  --argjson dns_log_on "$QUERY_LOG_ON" \
+  --argjson dns_queries "${DNS_QUERIES:-0}" \
+  --argjson dns_blocked "${DNS_BLOCKED:-0}" \
+  --argjson domains "$DOMAINS_JSON" \
+  '{
+    status:"ok",
+    hostname:$host,
+    ts_ms:$ts_ms,
+    bw:{wan_if:$wan_if,wan_rx:$wan_rx,wan_tx:$wan_tx,lan_rx:$lan_rx,lan_tx:$lan_tx},
+    perf:{uptime_sec:$up_sec,load1:$load1,load5:$load5,mem_total_kb:$mem_tot,mem_used_kb:$mem_used,zram_total_kb:$zram_tot,zram_used_kb:$zram_used,temp_c:$temp_c,ping_ms:$ping_ms,jitter_ms:$jitter_ms},
+    wifi:$wifi,
+    clients:$clients,
+    dns:{cache_size:$dns_cache,query_log_enabled:$dns_log_on,queries:$dns_queries,blocked:$dns_blocked,resolvers:$resolvers,top_domains:$domains}
+  }'

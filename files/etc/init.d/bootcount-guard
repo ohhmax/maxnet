@@ -1,11 +1,16 @@
 #!/bin/sh /etc/rc.common
+# ==============================================================================
+# MAXNET Router OS — bootcount-guard
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET OS Boot Recovery Reset Service
 # Resets bootcount to 0 once userspace services successfully start
 
 START=99
 
 boot() {
-	if [ -s /etc/fw_env.config ] && grep -q '^/dev/mtd' /etc/fw_env.config 2>/dev/null && command -v fw_setenv >/dev/null 2>&1; then
+	if [ -s /etc/fw_env.config ] && grep -qE '^/dev/(mtd|ubi)' /etc/fw_env.config 2>/dev/null && command -v fw_setenv >/dev/null 2>&1; then
 		fw_setenv bootcount 0 2>/dev/null || true
 	fi
 	echo "MAXNET Recovery Guard: System reached userspace successfully. bootcount reset to 0." > /dev/kmsg 2>/dev/null || true

@@ -22,5 +22,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src/main.ts", "src/vite-env.d.ts"]
+  "include": ["src/main.ts", "src/vite-env.d.ts", "src/**/*.ts"]
 }

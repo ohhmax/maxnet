@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — packages
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
@@ -26,10 +31,8 @@ RAW_PKG=$(get_qs_param "pkg")
 [ -z "$RAW_PKG" ] && RAW_PKG=$(get_qs_param "package")
 [ -z "$RAW_PKG" ] && [ -n "$POST_DATA" ] && RAW_PKG=$(printf '%s' "$POST_DATA" | jq -r '(.pkg // .package // empty)' 2>/dev/null)
 PKG=$(printf '%s' "$RAW_PKG" | sed 's/%2B/+/g; s/%2b/+/g' | tr -cd 'a-zA-Z0-9._+-')
-case "$PKG" in ""|.|..|-*|*..*) PKG="" ;; esac
-if [ -n "$PKG" ] && ! printf '%s' "$PKG" | grep -Eq '^[a-zA-Z0-9][a-zA-Z0-9._+-]*$'; then
-    PKG=""
-fi
+case "$PKG" in ""|.|..|-*|*..*|*[!a-zA-Z0-9._+-]*) PKG="" ;; esac
+case "$PKG" in [a-zA-Z0-9]*) ;; *) PKG="" ;; esac
 
 RAW_QUERY=$(get_qs_param "query")
 [ -z "$RAW_QUERY" ] && RAW_QUERY=$(get_qs_param "q")
@@ -52,7 +55,7 @@ clear_pkg_live_meta() {
 }
 
 release_pkg_lock() {
-    rmdir "$PKG_LOCK_DIR" 2>/dev/null || true
+    rm -rf "$PKG_LOCK_DIR" 2>/dev/null || true
     exec 9>&- 2>/dev/null || true
 }
 
@@ -72,6 +75,19 @@ acquire_pkg_lock() {
     else
         _lock_tries=0
         while ! mkdir "$PKG_LOCK_DIR" 2>/dev/null; do
+            _old_pid=""
+            [ -f "$PKG_LOCK_DIR/pid" ] && _old_pid=$(tr -cd '0-9' < "$PKG_LOCK_DIR/pid" 2>/dev/null)
+            _pid_alive=0
+            if [ -n "$_old_pid" ] && kill -0 "$_old_pid" 2>/dev/null; then
+                _old_cmd=$(tr '\0' ' ' < "/proc/$_old_pid/cmdline" 2>/dev/null || true)
+                case "$_old_cmd" in
+                    *packages*|*apk*|*opkg*) _pid_alive=1 ;;
+                esac
+            fi
+            if [ -n "$_old_pid" ] && [ "$_pid_alive" -eq 0 ]; then
+                rm -rf "$PKG_LOCK_DIR" 2>/dev/null || true
+                continue
+            fi
             _lock_tries=$((_lock_tries + 1))
             if [ "$_lock_tries" -ge 60 ]; then
                 echo '{"status":"error","message":"Another package operation is already in progress. Please retry in a moment."}'
@@ -79,6 +95,7 @@ acquire_pkg_lock() {
             fi
             sleep 1
         done
+        printf '%s\n' "$$" > "$PKG_LOCK_DIR/pid.tmp.$$" 2>/dev/null && mv -f "$PKG_LOCK_DIR/pid.tmp.$$" "$PKG_LOCK_DIR/pid" 2>/dev/null || rm -f "$PKG_LOCK_DIR/pid.tmp.$$" 2>/dev/null
         trap 'release_pkg_lock' EXIT INT TERM
     fi
     # Recover stale opkg lock left behind by interrupted operations when no opkg process is running
@@ -210,7 +227,7 @@ case "$ACTION" in
             /installed size:/ { if (!got_sz) { getline; v=$1+0; u=$2; b=v; if(u=="KiB")b=int(v*1024); else if(u=="MiB")b=int(v*1048576); else if(u=="GiB")b=int(v*1073741824); sz=b; got_sz=1 } }
             /description:/ { if (!got_desc) { getline; desc=$0; got_desc=1 } }
             END {
-                gsub(/\\/, "\\\\", desc); gsub(/"/, "\\\"", desc); gsub(/\r/, "", desc);
+                gsub(/\r/, "", desc);
                 printf "%d\t%s\n", sz+0, desc
             }' 2>/dev/null)
         PKG_BYTES=$(printf '%s' "$INFO_META" | cut -f1)
@@ -227,7 +244,7 @@ case "$ACTION" in
         TO_INST=$(printf '%s\n' "$SIM_OUT" | awk '/^\([ ]*[0-9]+\/[ ]*[0-9]+\) Installing / { for(i=1;i<=NF;i++) if($i=="Installing") { print $(i+1); break } }' | tr '\n' ' ')
         VER=$(printf '%s\n' "$SIM_OUT" | awk -v p="$PKG" '/^\([ ]*[0-9]+\/[ ]*[0-9]+\) Installing / { for(i=1;i<=NF;i++) if($i=="Installing" && $(i+1)==p) { v=$(i+2); gsub(/[()]/,"",v); print v; exit } }')
         if [ -n "$TO_INST" ]; then
-            SZ_RES=$(apk info -s $TO_INST 2>/dev/null | awk '
+            SZ_RES=$(apk info -s -- $TO_INST 2>/dev/null | awk '
                 function norm_name(h) {
                     sub(/ installed size:$/, "", h)
                     if (match(h, /-[0-9][0-9A-Za-z.~]*-r[0-9]+$/)) return substr(h, 1, RSTART-1)
@@ -340,11 +357,10 @@ case "$ACTION" in
     fi
     OUT=$(cat "$PKG_LIVE_LOG" 2>/dev/null || true)
     clear_pkg_live_meta
-    OUT_JSON=$(printf '%s' "$OUT" | jq -Rs .)
     if [ "$RET" -eq 0 ]; then
-        echo "{\"status\":\"ok\",\"pkg_manager\":\"$MGR\",\"message\":\"Package database updated successfully.\",\"output\":$OUT_JSON}"
+        jq -cn --arg mgr "$MGR" --arg output "$OUT" '{status:"ok",pkg_manager:$mgr,message:"Package database updated successfully.",output:$output}'
     else
-        echo "{\"status\":\"error\",\"pkg_manager\":\"$MGR\",\"message\":\"Failed to update package database.\",\"output\":$OUT_JSON}"
+        jq -cn --arg mgr "$MGR" --arg output "$OUT" '{status:"error",pkg_manager:$mgr,message:"Failed to update package database.",output:$output}'
     fi
     exit 0
     ;;
@@ -406,7 +422,7 @@ case "$ACTION" in
               summary: $summary
             }'
     else
-        echo "{\"status\":\"error\",\"pkg_manager\":\"$MGR\",\"message\":\"Failed to install package '$PKG'.\",\"output\":$OUT_JSON}"
+        jq -cn --arg mgr "$MGR" --arg pkg "$PKG" --arg output "$OUT" '{status:"error",pkg_manager:$mgr,message:("Failed to install package \u0027" + $pkg + "\u0027."),output:$output}'
     fi
     exit 0
     ;;
@@ -474,7 +490,7 @@ case "$ACTION" in
         exit 0
     fi
     if is_critical_base_pkg "$PKG"; then
-        echo "{\"status\":\"error\",\"pkg_manager\":\"$MGR\",\"message\":\"Core OS package '$PKG' is protected from WebUI removal.\"}"
+        jq -cn --arg mgr "$MGR" --arg pkg "$PKG" '{status:"error",pkg_manager:$mgr,message:("Core OS package \u0027" + $pkg + "\u0027 is protected from WebUI removal.")}'
         exit 0
     fi
     acquire_pkg_lock
@@ -546,7 +562,7 @@ Package '$PKG' is still required by another installed package."
               summary: $summary
             }'
     else
-        echo "{\"status\":\"error\",\"pkg_manager\":\"$MGR\",\"message\":\"Failed to uninstall package '$PKG'.\",\"output\":$OUT_JSON}"
+        jq -cn --arg mgr "$MGR" --arg pkg "$PKG" --arg output "$OUT" '{status:"error",pkg_manager:$mgr,message:("Failed to uninstall package \u0027" + $pkg + "\u0027."),output:$output}'
     fi
     exit 0
     ;;
@@ -612,7 +628,7 @@ Package '$PKG' is still required by another installed package."
         BATCH_NAMES=$(printf '%s\n' "$RAW_TSV" | awk -F'\t' '{printf "%s ", $2}')
         SIZE_MAP="{}"
         if [ -n "$BATCH_NAMES" ]; then
-            SIZE_MAP=$(apk info -s $BATCH_NAMES 2>/dev/null | awk '
+            SIZE_MAP=$(apk info -s -- $BATCH_NAMES 2>/dev/null | awk '
                 function norm_name(h) {
                     sub(/ installed size:$/, "", h)
                     if (match(h, /-[0-9][0-9A-Za-z.~]*-r[0-9]+$/)) return substr(h, 1, RSTART-1)
@@ -678,6 +694,7 @@ Package '$PKG' is still required by another installed package."
 
   list|*)
     DISC_FILE="/tmp/maxnet_pkg_list.$$.json"
+    trap 'rm -f "$DISC_FILE" 2>/dev/null || true' EXIT INT TERM
     discover_packages_json > "$DISC_FILE" 2>/dev/null || echo '{}' > "$DISC_FILE"
     REPO_CACHED=false
     pkg_repo_cache_ready "$MGR" && REPO_CACHED=true

@@ -1,0 +1,41 @@
+<!-- MAXNET Router OS — Panel: acc-notifications | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- DEDICATED NOTIFICATIONS & ALERTS PANEL (PAGE VIEW, NO POPUPS) -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-notifications">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-notifications')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#f59e0b;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              </div>
+              <span class="acc-main-title">Notifications</span>
+            </div>
+            <div class="acc-right-action" style="display:flex; align-items:center; gap:8px;">
+              <button type="button" class="round-action-btn" id="btnMarkAllNotifsRead" onclick="event.stopPropagation(); markAllNotificationsRead();" title="Mark all as read" aria-label="Mark all as read" style="display:none; width:28px; height:28px; min-width:28px;">
+                <svg viewBox="0 0 24 24" style="width:14px; height:14px;"><polyline points="20 6 9 17 4 12"/></svg>
+              </button>
+              <span class="card-badge amber" id="notifActiveBadge">0 ALERTS</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body notif-page-body">
+              <!-- CATEGORY FILTER BAR (SEARCH MOVED TO TOP BAR LIKE INTERNET TRAFFIC) -->
+              <div class="notif-toolbar mn-pinned-tabs">
+                <div class="notif-filter-strip" id="notifFilterStrip" role="tablist" aria-label="Filter notifications">
+                  <button type="button" class="notif-chip is-active" data-nf="all" onclick="setNotifFilter('all')">All</button>
+                  <button type="button" class="notif-chip" data-nf="unread" onclick="setNotifFilter('unread')">Unread</button>
+                  <button type="button" class="notif-chip" data-nf="critical" onclick="setNotifFilter('critical')">Critical</button>
+                  <button type="button" class="notif-chip" data-nf="network" onclick="setNotifFilter('network')">Network</button>
+                  <button type="button" class="notif-chip" data-nf="security" onclick="setNotifFilter('security')">Security</button>
+                  <button type="button" class="notif-chip" data-nf="quota" onclick="setNotifFilter('quota')">Quota</button>
+                  <button type="button" class="notif-chip" data-nf="vpn" onclick="setNotifFilter('vpn')">VPN/Tunnel</button>
+                  <button type="button" class="notif-chip" data-nf="system" onclick="setNotifFilter('system')">System</button>
+                </div>
+              </div>
+              <!-- NOTIFICATIONS LIST -->
+              <div id="notificationsListPageContainer" class="adb-grouped-list notif-feed-group">
+                <!-- Rendered dynamically via loadNotificationsPage -->
+              </div>
+            </div>
+          </div>
+        </div>
+

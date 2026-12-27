@@ -1,0 +1,41 @@
+<!-- MAXNET Router OS — Panel: acc-event-triggers | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 1C. EVENT TRIGGERS (UNIFIED ROUTING: SYSTEM ALERT VS WEBHOOKS) -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-event-triggers">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-event-triggers')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#f59e0b;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              </div>
+              <span class="acc-main-title">Event Triggers</span>
+            </div>
+            <div class="acc-right-action">
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <div class="setting-section-header">Thresholds</div>
+              <div class="mn-surface-group">
+                <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('webhook_data_quota')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Data Quota Alert Threshold</span>
+                    <span class="setting-label-sub" id="disp_webhook_data_quota">1024 MB (1.0 GB)</span>
+                  </div>
+                  <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                </div>
+                <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('webhook_custom_ip')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Monitored Watchdog Target IP</span>
+                    <span class="setting-label-sub" id="disp_webhook_custom_ip">Not configured</span>
+                  </div>
+                  <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                </div>
+              </div>
+              <div id="eventTriggersMatrixContainer" style="display:flex; flex-direction:column; gap:10px; margin-top:6px;"></div>
+              <div style="font-size:10.5px; line-height:1.45; color:var(--text-dim); opacity:0.65; padding:10px 2px 2px;">
+                Check where each event sends alerts: <strong>System</strong> = WebUI bell notification, <strong>Telegram</strong> = Telegram bot, <strong>Discord</strong> = Discord webhook, <strong>ntfy.sh</strong> = ntfy push topic. Configure channels in Webhooks.
+              </div>
+            </div>
+          </div>
+        </div>
+

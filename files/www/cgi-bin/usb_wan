@@ -7,41 +7,69 @@
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
 . /www/cgi-bin/lib/ip_validate.sh 2>/dev/null || . "$(dirname "$0")/lib/ip_validate.sh" 2>/dev/null || exit 1
+[ -r /lib/functions/maxnet_usb_tether.sh ] && . /lib/functions/maxnet_usb_tether.sh
 
+
+mkdir -p /etc/config
+CONFIG_FILE="/etc/config/usb_wan"
+
+[ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 65536 2>/dev/null || true)
+_uw_act=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
+[ -z "$_uw_act" ] && _uw_act=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
+case "$_uw_act" in
+    set_pin|delete_pin|save|save_config|add_device|delete_device|set_tether_proto|reconnect|reset_stats)
+        require_post_method
+        ;;
+esac
 
 echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo ""
 
-mkdir -p /etc/config
-CONFIG_FILE="/etc/config/usb_wan"
-
 if [ ! -f "$CONFIG_FILE" ]; then
     cat << 'EOF' > "$CONFIG_FILE"
 config usb_wan 'global'
-	option mode 'balanced'
+	option mode 'failover'
 	option watchdog '1'
 	option ping_target '1.1.1.1'
 	option ping_interval '15'
 	option dns_override '1.1.1.1 8.8.8.8'
+	option ping_targets_v4 '1.1.1.1 8.8.8.8'
+	option ping_targets_v6 '2606:4700:4700::1111 2001:4860:4860::8888'
+	option fail_threshold '3'
+	option recover_threshold '2'
+	option cooldown_sec '45'
+	option grace_sec '20'
+	option dns_strict '0'
 	option auto_reconnect '1'
-	option tether_proto 'ncm'
+	option tether_proto 'auto'
+
+config device 'wan'
+	option name 'Ethernet WAN'
+	option interface 'wan'
+	option enabled '1'
+	option priority '1'
+	option metric '10'
+	option weight '50'
+	option mtu '1500'
 
 config device 'usb0'
-	option name 'USB Modem 1 (Primary)'
+	option name 'USB WAN 1'
 	option interface 'usb0'
 	option enabled '1'
-	option metric '100'
+	option priority '2'
+	option metric '20'
 	option weight '50'
-	option mtu '1420'
+	option mtu '1400'
 
 config device 'usb1'
-	option name 'USB Modem 2 (Secondary)'
+	option name 'USB WAN 2'
 	option interface 'usb1'
 	option enabled '1'
-	option metric '110'
+	option priority '3'
+	option metric '30'
 	option weight '50'
-	option mtu '1420'
+	option mtu '1400'
 EOF
 fi
 
@@ -59,14 +87,43 @@ fi
 [ -z "$ACTION" ] && ACTION="get"
 
 find_usb_vbus_gpios() {
-    local found="" pm pctrl_name c chip_dir base ngpio pin_num sys_gpio
+    local found="" pm pctrl_name pctrl_dev c chip_dir chip_label chip_dev base ngpio pin_num sys_gpio custom_pin resolved
+    # 0. Honor explicit user-configured GPIO pin from /etc/maxnet_hardware.json (.gpio_map.vbus_gpio)
+    if [ -r /etc/maxnet_hardware.json ]; then
+        custom_pin=$(jq -r '.gpio_map.vbus_gpio // empty' /etc/maxnet_hardware.json 2>/dev/null || echo "")
+        case "$custom_pin" in
+            ''|*[!0-9]*) custom_pin="" ;;
+        esac
+        if [ -n "$custom_pin" ]; then
+            resolved=""
+            for c in /sys/class/gpio/gpiochip*; do
+                [ -r "$c/base" ] || continue
+                base=$(cat "$c/base" 2>/dev/null || echo 0)
+                ngpio=$(cat "$c/ngpio" 2>/dev/null || echo 0)
+                if [ "$custom_pin" -ge "$base" ] 2>/dev/null && [ "$custom_pin" -lt $((base + ngpio)) ] 2>/dev/null; then
+                    resolved="$custom_pin"
+                    break
+                elif [ "$custom_pin" -lt "$ngpio" ] 2>/dev/null && [ -z "$resolved" ]; then
+                    resolved=$((base + custom_pin))
+                fi
+            done
+            if [ -n "$resolved" ]; then
+                printf '%s' "$resolved"
+                return 0
+            fi
+        fi
+    fi
     for pm in /sys/kernel/debug/pinctrl/*/pinmux-pins; do
         [ -r "$pm" ] || continue
         chip_dir=""
         pctrl_name=$(basename "$(dirname "$pm")")
+        # MediaTek pinctrl-moore uses "<dev>-<driver>" in debugfs (e.g. 1001f000.pinctrl-pinctrl_moore)
+        pctrl_dev="${pctrl_name%-*}"
         for c in /sys/class/gpio/gpiochip*; do
-            [ -r "$c/label" ] || continue
-            if [ "$(cat "$c/label" 2>/dev/null)" = "$pctrl_name" ]; then
+            [ -e "$c" ] || continue
+            chip_label=$(cat "$c/label" 2>/dev/null || echo "")
+            chip_dev=$(basename "$(readlink -f "$c/device" 2>/dev/null || echo "")" 2>/dev/null || echo "")
+            if [ "$chip_label" = "$pctrl_name" ] || [ "$chip_dev" = "$pctrl_name" ] || [ "$chip_dev" = "$pctrl_dev" ]; then
                 chip_dir="$c"
                 break
             fi
@@ -76,7 +133,7 @@ find_usb_vbus_gpios() {
         ngpio=$(cat "$chip_dir/ngpio" 2>/dev/null || echo 0)
         case "$base" in ''|*[!0-9]*) continue ;; esac
         case "$ngpio" in ''|*[!0-9]*) continue ;; esac
-        for pin_num in $(awk 'tolower($0) ~ /8af8800\.usb|usb.*vbus|usb.*supply|usb_supply/ && match($0, /^pin [0-9]+/) { p=$2; gsub(/[^0-9]/,"",p); if(p!="") print p }' "$pm" 2>/dev/null); do
+        for pin_num in $(awk 'tolower($0) ~ /8af8800\.usb|11200000\.usb|usb.*vbus|usb.*supply|usb_supply/ && match($0, /^pin [0-9]+/) { p=$2; gsub(/[^0-9]/,"",p); if(p!="") print p }' "$pm" 2>/dev/null); do
             [ "$pin_num" -lt "$ngpio" ] 2>/dev/null || continue
             sys_gpio=$((base + pin_num))
             found="$found $sys_gpio"
@@ -120,10 +177,14 @@ set_usb_vbus_gpio_state() {
 
 set_usb_power_phase() {
     # Usage: set_usb_power_phase <on|off>  -> prints "<cycled_count>|<method>|<vbus_supported>"
-    local target="$1" gpio_val="1" dis_val="0" auth_val="1"
+    local target="$1" gpio_val="1" dis_val="0" auth_val="1" active_low="false"
     local g_cnt=0 p_cnt=0 a_cnt=0 cnt=0 method="none" sup="false" pdis udev
+    [ -r /etc/maxnet_hardware.json ] && active_low=$(jq -r 'if .gpio_map.vbus_active_low == true then "true" else "false" end' /etc/maxnet_hardware.json 2>/dev/null || echo "false")
     if [ "$target" = "off" ]; then
         gpio_val="0"; dis_val="1"; auth_val="0"
+    fi
+    if [ "$active_low" = "true" ]; then
+        [ "$gpio_val" = "1" ] && gpio_val="0" || gpio_val="1"
     fi
 
     g_cnt=$(set_usb_vbus_gpio_state "$gpio_val")
@@ -136,7 +197,7 @@ set_usb_power_phase() {
         fi
     done
 
-    if [ "$g_cnt" -eq 0 ] && [ "$p_cnt" -eq 0 ]; then
+    if [ "$g_cnt" -eq 0 ]; then
         for udev in /sys/bus/usb/devices/[0-9]*-[0-9]*; do
             case "$(basename "$udev")" in *:*) continue ;; esac
             [ -w "$udev/authorized" ] || continue
@@ -154,7 +215,7 @@ set_usb_power_phase() {
     if [ "$g_cnt" -gt 0 ]; then
         cnt="$g_cnt"; method="vbus_gpio"
     elif [ "$p_cnt" -gt 0 ]; then
-        cnt="$p_cnt"; method="port_power"
+        cnt="$p_cnt"; method="port_disable_only"
     elif [ "$a_cnt" -gt 0 ]; then
         cnt="$a_cnt"; method="usb_reauthorize"
     fi
@@ -162,7 +223,8 @@ set_usb_power_phase() {
 }
 
 get_usb_vbus_status() {
-    local gpios="" g val="" state="on" method="port_power" supported=false
+    local gpios="" g val="" state="on" method="port_disable_only" supported=false note="" active_low="false"
+    [ -r /etc/maxnet_hardware.json ] && active_low=$(jq -r 'if .gpio_map.vbus_active_low == true then "true" else "false" end' /etc/maxnet_hardware.json 2>/dev/null || echo "false")
     gpios=$(find_usb_vbus_gpios)
     if [ -n "$gpios" ]; then
         supported=true
@@ -173,15 +235,20 @@ get_usb_vbus_status() {
             fi
             if [ -r "/sys/class/gpio/gpio${g}/value" ]; then
                 val=$(tr -d '[:space:]' < "/sys/class/gpio/gpio${g}/value" 2>/dev/null || echo "")
-                [ "$val" = "0" ] && state="off"
+                if [ "$active_low" = "true" ]; then
+                    [ "$val" = "1" ] && state="off"
+                else
+                    [ "$val" = "0" ] && state="off"
+                fi
                 break
             fi
         done
-    elif [ -f /tmp/maxnet_usb_vbus_off ]; then
-        state="off"
+    else
+        note="Hardware 5V VBUS GPIO unavailable (logical port reset only; 5V rail stays always-on)."
+        [ -f /tmp/maxnet_usb_vbus_off ] && state="off"
     fi
-    jq -cn --argjson sup "$supported" --arg st "$state" --arg m "$method" --arg g "$gpios" \
-        '{status:"ok",action:"vbus_power",vbus_supported:$sup,state:$st,method:$m,gpios:$g}'
+    jq -cn --argjson sup "$supported" --arg st "$state" --arg m "$method" --arg g "$gpios" --arg n "$note" \
+        '{status:"ok",action:"vbus_power",vbus_supported:$sup,state:$st,method:$m,gpios:$g,note:$n}'
 }
 
 apply_usb_vbus_action() {
@@ -209,8 +276,13 @@ apply_usb_vbus_action() {
     fi
     res=$(set_usb_power_phase "$mode")
     cnt="${res%%|*}"; res="${res#*|}"; method="${res%%|*}"; sup="${res#*|}"
-    jq -cn --argjson n "${cnt:-0}" --arg st "$mode" --arg m "$method" --arg g "$g_list" --argjson sup "$sup" \
-        '{status:"ok",action:"vbus_power",state:$st,cycled:$n,method:$m,gpios:$g,vbus_supported:$sup,message:("USB port power turned " + ($st|ascii_upcase) + " (" + $m + ").")}'
+    if [ "$sup" = "true" ]; then
+        _msg="USB 5V VBUS power turned $(printf '%s' "$mode" | tr 'a-z' 'A-Z') (${method})."
+    else
+        _msg="Hardware 5V VBUS is always-on on this board (no VBUS GPIO). Logical USB data port $( [ "$mode" = "off" ] && echo "disabled" || echo "enabled" ) via ${method}."
+    fi
+    jq -cn --argjson n "${cnt:-0}" --arg st "$mode" --arg m "$method" --arg g "$g_list" --argjson sup "$sup" --arg msg "$_msg" \
+        '{status:"ok",action:"vbus_power",state:$st,cycled:$n,method:$m,gpios:$g,vbus_supported:$sup,message:$msg}'
 }
 
 if [ "$ACTION" = "vbus_power" ]; then
@@ -250,76 +322,284 @@ if [ "$ACTION" = "power_cycle" ]; then
     exit 0
 fi
 
-if [ "$ACTION" = "restart" ] || [ "$ACTION" = "restart_modems" ]; then
+if [ "$ACTION" = "restart" ] || [ "$ACTION" = "restart_modems" ] || [ "$ACTION" = "recover" ]; then
     require_post_method
     TARGET_IFACE=$(echo "$POST_DATA" | jq -r '.iface // .interface // empty' 2>/dev/null)
     [ -z "$TARGET_IFACE" ] && TARGET_IFACE=$(echo "$QUERY_STRING" | sed -n 's/^.*iface=\([^&]*\).*$/\1/p')
-    [ -z "$TARGET_IFACE" ] && TARGET_IFACE="all"
+    [ -z "$TARGET_IFACE" ] && TARGET_IFACE="usb0"
+
+    REC_MODE=$(echo "$POST_DATA" | jq -r '.mode // .recovery_mode // empty' 2>/dev/null)
+    [ -z "$REC_MODE" ] && REC_MODE=$(echo "$QUERY_STRING" | sed -n 's/^.*mode=\([^&]*\).*$/\1/p')
 
     REBOOT_ADB=$(echo "$POST_DATA" | jq -r '.reboot_adb // false' 2>/dev/null)
     [ "$REBOOT_ADB" != "true" ] && REBOOT_ADB=$(echo "$QUERY_STRING" | grep -q "reboot_adb=true" && echo "true" || echo "false")
+    [ "$REBOOT_ADB" = "true" ] && REC_MODE="adb_reboot"
+    [ -z "$REC_MODE" ] && REC_MODE="restart_iface"
+
+    CONFIRM_REBOOT=$(echo "$POST_DATA" | jq -r '.confirm // false' 2>/dev/null)
+    [ "$CONFIRM_REBOOT" != "true" ] && CONFIRM_REBOOT=$(echo "$QUERY_STRING" | grep -q "confirm=true" && echo "true" || echo "false")
 
     SERIAL=$(echo "$POST_DATA" | jq -r '.serial // empty' 2>/dev/null)
     [ -z "$SERIAL" ] && SERIAL=$(echo "$QUERY_STRING" | sed -n 's/^.*serial=\([^&]*\).*$/\1/p')
+    _nl=$(printf '\nX'); _nl="${_nl%X}"
+    _cr=$(printf '\r')
     if [ -n "$SERIAL" ]; then
-        if ! printf '%s' "$SERIAL" | grep -Eq '^[A-Za-z0-9._:-]+$' || [ "${SERIAL#-}" != "$SERIAL" ]; then
-            echo '{"status":"error","message":"Invalid ADB device serial"}'
-            exit 0
-        fi
+        case "$SERIAL" in
+            *"$_nl"*|*"$_cr"*|-*|*[!A-Za-z0-9._:-]*)
+                echo '{"status":"error","message":"Invalid ADB device serial"}'
+                exit 0
+                ;;
+        esac
     fi
 
-    if [ "$REBOOT_ADB" = "true" ]; then
+    # Resolve target interface & ADB serial safely
+    case "$TARGET_IFACE" in all|usb[0-5]|ncm0) ;; *) TARGET_IFACE="usb0" ;; esac
+    ACT_IF="$TARGET_IFACE"
+    [ "$ACT_IF" = "all" ] && ACT_IF="usb0"
+    NET_SEC="wan_usb"
+    case "$ACT_IF" in usb[1-5]) NET_SEC="wan_${ACT_IF}" ;; esac
+    if [ -z "$SERIAL" ] && [ -r "/sys/class/net/$ACT_IF/device/../serial" ]; then
+        SERIAL=$(cat "/sys/class/net/$ACT_IF/device/../serial" 2>/dev/null | tr -d '\r\n ')
+    fi
+    if [ -z "$SERIAL" ]; then
+        SERIAL=$(timeout 2 adb get-serialno 2>/dev/null | tr -d '\r\n ')
+    fi
+    # Re-validate serial from sysfs or adb get-serialno before passing to -s
+    if [ -n "$SERIAL" ]; then
+        case "$SERIAL" in
+            unknown|*"$_nl"*|*"$_cr"*|-*|*[!A-Za-z0-9._:-]*) SERIAL="" ;;
+        esac
+    fi
+    adb_cmd() {
         if [ -n "$SERIAL" ]; then
-            adb -s "$SERIAL" reboot </dev/null >/dev/null 2>&1 &
-            jq -cn --arg s "$SERIAL" '{status:"ok",action:"reboot_adb",serial:$s,message:("ADB reboot signal dispatched to phone hardware (" + $s + "). Device is restarting.")}'
+            adb -s "$SERIAL" "$@"
         else
-            adb reboot </dev/null >/dev/null 2>&1 &
-            echo '{"status": "ok", "action": "reboot_adb", "message": "ADB reboot signal dispatched to connected Android phone hardware."}'
+            adb "$@"
         fi
-        exit 0
-    fi
+    }
+    adb_tmo() {
+        _t="$1"; shift
+        if [ -n "$SERIAL" ]; then
+            timeout "$_t" adb -s "$SERIAL" "$@"
+        else
+            timeout "$_t" adb "$@"
+        fi
+    }
 
-    if [ "$TARGET_IFACE" = "all" ] || [ -z "$TARGET_IFACE" ]; then
-        for uif in usb0 usb1 usb2 usb3 usb4 usb5; do
-            [ -d "/sys/class/net/${uif}" ] || [ -n "$(uci -q get usb_wan.${uif})" ] || continue
-            net_sec=$([ "$uif" = "usb0" ] && echo "wan_usb" || echo "wan_${uif}")
-            ifup "$net_sec" >/dev/null 2>&1 || true
-        done
-        /etc/init.d/network reload >/dev/null 2>&1 || true
-        echo '{"status": "ok", "action": "restart_interfaces", "target": "all", "message": "All detected USB modem interfaces restarted and fresh DHCP leases acquired."}'
-        exit 0
-    else
-        case "$TARGET_IFACE" in ''|*[!a-zA-Z0-9_-]*) TARGET_IFACE="usb0" ;; esac
-        if [ "$TARGET_IFACE" = "usb0" ]; then
-            ifdown wan_usb >/dev/null 2>&1 || true
-            sleep 1
-            ifup wan_usb >/dev/null 2>&1 || true
-        else
-            ifdown "wan_${TARGET_IFACE}" >/dev/null 2>&1 || true
-            sleep 1
-            ifup "wan_${TARGET_IFACE}" >/dev/null 2>&1 || true
-        fi
-        jq -cn --arg t "$TARGET_IFACE" '{status:"ok",action:"restart_interface",target:$t,message:("USB interface " + $t + " soft-restarted and DHCP lease renewed successfully.")}'
+    case "$REC_MODE" in
+        adb_reboot)
+            if [ "$CONFIRM_REBOOT" != "true" ]; then
+                echo '{"status":"error","action":"adb_reboot","requires_confirm":true,"message":"Confirmation required before rebooting attached phone."}'
+                exit 0
+            fi
+            if [ -n "$SERIAL" ]; then
+                adb -s "$SERIAL" reboot </dev/null >/dev/null 2>&1 &
+                jq -cn --arg s "$SERIAL" '{status:"ok",action:"adb_reboot",serial:$s,message:("Phone reboot command sent (" + $s + ").")}'
+            else
+                adb reboot </dev/null >/dev/null 2>&1 &
+                echo '{"status":"ok","action":"adb_reboot","message":"Phone reboot command sent."}'
+            fi
+            exit 0
+            ;;
+        renew_dhcp)
+            _dpid=$(pgrep -f "udhcpc.*-i $ACT_IF" 2>/dev/null | head -n 1)
+            if [ -n "$_dpid" ]; then
+                kill -USR1 "$_dpid" 2>/dev/null || true
+            else
+                ifup "$NET_SEC" >/dev/null 2>&1 || true
+            fi
+            if [ "$ACT_IF" = "usb0" ]; then ifup wan_usb6 >/dev/null 2>&1 || true; fi
+            jq -cn --arg t "$ACT_IF" '{status:"ok",action:"renew_dhcp",target:$t,message:("DHCP lease renewal triggered on " + $t + ".")}'
+            exit 0
+            ;;
+        restart_tether)
+            if [ -z "$SERIAL" ] || ! timeout 3 adb devices 2>/dev/null | grep -q "device$"; then
+                echo '{"status":"error","action":"restart_tether","message":"No authorized ADB handset detected to restart tethering."}'
+                exit 0
+            fi
+            _conf_p=$(uci -q get usb_wan.global.tether_proto || echo "auto")
+            _target_p="rndis"
+            if command -v usb_tether_detect_adb_profile >/dev/null 2>&1; then
+                _tdump=$(adb_tmo 5 shell "dumpsys tethering 2>/dev/null | head -n 80" 2>/dev/null)
+                usb_tether_detect_adb_profile "$SERIAL" "$_tdump" "$_conf_p"
+                _target_p="$_UT_TARGET_PROTO"
+                [ "$_target_p" = "ncm" ] && usb_tether_prepare_android_ncm "$SERIAL" "$_UT_NCM_PROFILE" >/dev/null 2>&1 || true
+                [ "$_target_p" = "rndis" ] && usb_tether_clear_forced_ncm "$SERIAL" >/dev/null 2>&1 || true
+            elif [ "$_conf_p" = "ncm" ]; then
+                _target_p="ncm"
+            fi
+            (
+                adb_cmd shell 'svc usb setFunctions ""' >/dev/null 2>&1 || true
+                sleep 3
+                adb_tmo 6 wait-for-device >/dev/null 2>&1 || true
+                adb_cmd shell svc usb setFunctions "$_target_p" >/dev/null 2>&1 || true
+                sleep 4
+                ifup "$NET_SEC" >/dev/null 2>&1 || true
+                [ "$ACT_IF" = "usb0" ] && ifup wan_usb6 >/dev/null 2>&1 || true
+            ) </dev/null >/dev/null 2>&1 &
+            jq -cn --arg p "$_target_p" --arg s "$SERIAL" '{status:"ok",action:"restart_tether",protocol:$p,serial:$s,message:("Restarting USB tethering (" + $p + ") on " + $s + ".")}'
+            exit 0
+            ;;
+        reinit_usb)
+            _node=""
+            if [ -r "/sys/class/net/$ACT_IF/device/../authorized" ]; then
+                _node=$(readlink -f "/sys/class/net/$ACT_IF/device/.." 2>/dev/null)
+            elif [ -r "/sys/class/net/$ACT_IF/device/../../authorized" ]; then
+                _node=$(readlink -f "/sys/class/net/$ACT_IF/device/../.." 2>/dev/null)
+            elif command -v usb_tether_find_dev_dir >/dev/null 2>&1; then
+                _node=$(usb_tether_find_dev_dir "$SERIAL" 2>/dev/null || true)
+            fi
+            if [ -z "$_node" ] || [ ! -w "$_node/authorized" ]; then
+                echo '{"status":"error","action":"reinit_usb","message":"USB controller authorization node not found for device."}'
+                exit 0
+            fi
+            (
+                echo 0 > "$_node/authorized" 2>/dev/null || true
+                sleep 2
+                echo 1 > "$_node/authorized" 2>/dev/null || true
+                sleep 5
+                ifup "$NET_SEC" >/dev/null 2>&1 || true
+                [ "$ACT_IF" = "usb0" ] && ifup wan_usb6 >/dev/null 2>&1 || true
+            ) </dev/null >/dev/null 2>&1 &
+            jq -cn --arg n "$_node" '{status:"ok",action:"reinit_usb",node:$n,message:"USB port re-initialized (authorized 0 -> 1); interface will re-enumerate in ~6s."}'
+            exit 0
+            ;;
+        adb_recover)
+            rm -f /tmp/usb_ncm_unsupported_* /tmp/usb_ncm_checked_* 2>/dev/null || true
+            if [ -n "$SERIAL" ] && timeout 3 adb devices 2>/dev/null | grep -q "device$"; then
+                (
+                    adb_cmd shell svc power stayon true >/dev/null 2>&1 || true
+                    adb_cmd shell settings put global stay_on_while_plugged_in 7 >/dev/null 2>&1 || true
+                    adb_cmd shell settings put global tether_offload_disabled 0 >/dev/null 2>&1 || true
+                    _conf_p=$(uci -q get usb_wan.global.tether_proto || echo "auto")
+                    _tdump=$(adb_tmo 5 shell "dumpsys tethering 2>/dev/null | head -n 80" 2>/dev/null)
+                    if command -v usb_tether_detect_adb_profile >/dev/null 2>&1; then
+                        usb_tether_detect_adb_profile "$SERIAL" "$_tdump" "$_conf_p"
+                        [ "$_UT_TARGET_PROTO" = "ncm" ] && usb_tether_prepare_android_ncm "$SERIAL" "$_UT_NCM_PROFILE" >/dev/null 2>&1 || true
+                        adb_cmd shell 'svc usb setFunctions ""' >/dev/null 2>&1 || true
+                        sleep 3
+                        adb_tmo 6 wait-for-device >/dev/null 2>&1 || true
+                        adb_cmd shell svc usb setFunctions "$_UT_TARGET_PROTO" >/dev/null 2>&1 || true
+                        sleep 4
+                    fi
+                    ifup "$NET_SEC" >/dev/null 2>&1 || true
+                    [ "$ACT_IF" = "usb0" ] && ifup wan_usb6 >/dev/null 2>&1 || true
+                ) </dev/null >/dev/null 2>&1 &
+                jq -cn --arg s "$SERIAL" '{status:"ok",action:"adb_recover",serial:$s,message:("ADB modem recovery sequence triggered for " + $s + ".")}'
+            else
+                timeout 3 adb kill-server >/dev/null 2>&1 || true
+                ( timeout 3 adb start-server >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+                ( /etc/init.d/usb_tether_watchdog restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+                echo '{"status":"ok","action":"adb_recover","message":"No active ADB device; cleared NCM negative caches and restarted USB watchdog."}'
+            fi
+            exit 0
+            ;;
+        restart_iface|*)
+            if [ "$TARGET_IFACE" = "all" ]; then
+                for uif in usb0 usb1 usb2 usb3 usb4 usb5; do
+                    [ -d "/sys/class/net/${uif}" ] || [ -n "$(uci -q get usb_wan.${uif})" ] || continue
+                    net_sec=$([ "$uif" = "usb0" ] && echo "wan_usb" || echo "wan_${uif}")
+                    ifdown "$net_sec" >/dev/null 2>&1 || true
+                    ifup "$net_sec" >/dev/null 2>&1 || true
+                done
+                ifup wan_usb6 >/dev/null 2>&1 || true
+                echo '{"status":"ok","action":"restart_iface","target":"all","message":"All detected USB tethering interfaces restarted and DHCP renewed."}'
+            else
+                ifdown "$NET_SEC" >/dev/null 2>&1 || true
+                sleep 1
+                ifup "$NET_SEC" >/dev/null 2>&1 || true
+                [ "$ACT_IF" = "usb0" ] && ifup wan_usb6 >/dev/null 2>&1 || true
+                jq -cn --arg t "$ACT_IF" '{status:"ok",action:"restart_iface",target:$t,message:("Interface " + $t + " restarted and DHCP lease renewed.")}'
+            fi
+            exit 0
+            ;;
+    esac
+fi
+
+if [ "$ACTION" = "set_pin" ]; then
+    require_post_method
+    P_MAC=$(echo "$POST_DATA" | jq -r '.mac // empty' 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -cd '0-9a-f:')
+    P_IP=$(echo "$POST_DATA" | jq -r '.ip // empty' 2>/dev/null | tr -cd '0-9.')
+    P_WAN=$(echo "$POST_DATA" | jq -r '.wan // "auto"' 2>/dev/null | tr -cd 'a-zA-Z0-9_-')
+    P_NAME=$(echo "$POST_DATA" | jq -r '.name // empty' 2>/dev/null | tr -d '\r\n\t' | cut -c1-48)
+    case "$P_WAN" in
+        auto|wan|lan[1-4]|usb[0-5]) ;;
+        *) echo '{"status":"error","message":"Invalid WAN target (allowed: auto, wan, lan1-4, usb0-5)"}'; exit 0 ;;
+    esac
+    if [ -z "$P_IP" ] && [ -z "$P_MAC" ]; then
+        echo '{"status":"error","message":"Select a device (IP or MAC required)"}'
         exit 0
     fi
+    if [ -n "$P_IP" ] && ! printf '%s' "$P_IP" | awk -F. 'NF==4 && $1>=1 && $1<=254 && $2>=0 && $2<=255 && $3>=0 && $3<=255 && $4>=1 && $4<=254 && $0 !~ /^127\.|^0\.|^169\.254\./ {ok=1} END{exit !ok}'; then
+        echo '{"status":"error","message":"Invalid usable device IPv4 address"}'
+        exit 0
+    fi
+    if [ -n "$P_MAC" ] && ! printf '%s' "$P_MAC" | grep -Eq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'; then
+        P_MAC=""
+    fi
+    PIN_ID="pin_$(printf '%s' "${P_MAC:-$P_IP}" | tr -cd 'a-zA-Z0-9')"
+    if [ "$P_WAN" = "auto" ]; then
+        uci -q delete "usb_wan.${PIN_ID}" 2>/dev/null || true
+    else
+        uci -q set "usb_wan.${PIN_ID}=pin"
+        uci -q set "usb_wan.${PIN_ID}.enabled=1"
+        uci -q set "usb_wan.${PIN_ID}.wan=$P_WAN"
+        [ -n "$P_IP" ] && uci -q set "usb_wan.${PIN_ID}.ip=$P_IP"
+        [ -n "$P_MAC" ] && uci -q set "usb_wan.${PIN_ID}.mac=$P_MAC"
+        [ -n "$P_NAME" ] && uci -q set "usb_wan.${PIN_ID}.name=$P_NAME"
+    fi
+    uci commit usb_wan
+    rm -f /tmp/.multilink_cfg.cache 2>/dev/null || true
+    [ -x /etc/init.d/multilinkd ] && ( /etc/init.d/multilinkd restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+    jq -cn --arg id "$PIN_ID" --arg w "$P_WAN" '{status:"ok",id:$id,wan:$w,message:(if $w == "auto" then "Device reset to automatic priority routing" else ("Device assigned to " + $w) end)}'
+    exit 0
+fi
+
+if [ "$ACTION" = "delete_pin" ]; then
+    require_post_method
+    PIN_ID=$(echo "$POST_DATA" | jq -r '.id // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9_')
+    case "$PIN_ID" in
+        pin_*) uci -q delete "usb_wan.${PIN_ID}" 2>/dev/null || true; uci commit usb_wan ;;
+        *) echo '{"status":"error","message":"Invalid pin id"}'; exit 0 ;;
+    esac
+    rm -f /tmp/.multilink_cfg.cache 2>/dev/null || true
+    [ -x /etc/init.d/multilinkd ] && ( /etc/init.d/multilinkd restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+    echo '{"status":"ok","message":"Device WAN assignment removed"}'
+    exit 0
 fi
 
 if [ "$ACTION" = "save" ] || [ "$ACTION" = "save_config" ]; then
     [ "${REQUEST_METHOD:-}" = "POST" ] || { echo '{"status":"error","error":"Method Not Allowed","message":"POST required for state-changing action"}'; exit 0; }
-    MODE=$(echo "$POST_DATA" | jq -r '.mode // "balanced"' 2>/dev/null)
+    MODE=$(echo "$POST_DATA" | jq -r '.mode // "failover"' 2>/dev/null)
+    case "$MODE" in balanced|failover|broadcast) ;; *) MODE="failover" ;; esac
     WATCHDOG=$(echo "$POST_DATA" | jq -r '.watchdog // 1' 2>/dev/null)
-    PING_TARGET=$(echo "$POST_DATA" | jq -r '.ping_target // "1.1.1.1"' 2>/dev/null)
+    [ "$WATCHDOG" = "true" ] && WATCHDOG=1; [ "$WATCHDOG" = "false" ] && WATCHDOG=0
+    case "$WATCHDOG" in 0|1) ;; *) WATCHDOG=1 ;; esac
+
+    PING_TARGET=$(echo "$POST_DATA" | jq -r '.ping_target // "1.1.1.1"' 2>/dev/null | tr -cd 'a-zA-Z0-9.:_-')
+    case "$PING_TARGET" in ''|-*) PING_TARGET="1.1.1.1" ;; esac
+    PING_V4=$(echo "$POST_DATA" | jq -r 'if has("ping_targets_v4") then (.ping_targets_v4 // "") else "__KEEP__" end' 2>/dev/null)
+    PING_V6=$(echo "$POST_DATA" | jq -r 'if has("ping_targets_v6") then (.ping_targets_v6 // "") else "__KEEP__" end' 2>/dev/null)
     PING_INT=$(echo "$POST_DATA" | jq -r '.ping_interval // 15' 2>/dev/null)
     case "$PING_INT" in ''|*[!0-9]*) PING_INT=15 ;; esac
-    PING_TARGET=$(echo "$PING_TARGET" | tr -cd 'a-zA-Z0-9.:_-')
-    [ -n "$PING_TARGET" ] || PING_TARGET="1.1.1.1"
+    [ "$PING_INT" -lt 5 ] && PING_INT=5; [ "$PING_INT" -gt 120 ] && PING_INT=120
+
+    FAIL_THRESH=$(echo "$POST_DATA" | jq -r 'if has("fail_threshold") then (.fail_threshold // 2) else "__KEEP__" end' 2>/dev/null)
+    REC_THRESH=$(echo "$POST_DATA" | jq -r 'if has("recover_threshold") then (.recover_threshold // 2) else "__KEEP__" end' 2>/dev/null)
+    COOLDOWN_SEC=$(echo "$POST_DATA" | jq -r 'if has("cooldown_sec") then (.cooldown_sec // 45) else "__KEEP__" end' 2>/dev/null)
+    GRACE_SEC=$(echo "$POST_DATA" | jq -r 'if has("grace_sec") then (.grace_sec // 20) else "__KEEP__" end' 2>/dev/null)
+    DNS_STRICT=$(echo "$POST_DATA" | jq -r 'if has("dns_strict") then (if .dns_strict == true or .dns_strict == 1 or .dns_strict == "1" then "1" else "0" end) else "__KEEP__" end' 2>/dev/null)
+
     DNS_OVERRIDE=$(echo "$POST_DATA" | jq -r 'if has("dns_override") then (.dns_override // "") else "__KEEP__" end' 2>/dev/null)
     AUTO_REC=$(echo "$POST_DATA" | jq -r '.auto_reconnect // 1' 2>/dev/null)
-    TETHER_PROTO=$(echo "$POST_DATA" | jq -r '.tether_proto // "ncm"' 2>/dev/null)
+    [ "$AUTO_REC" = "true" ] && AUTO_REC=1; [ "$AUTO_REC" = "false" ] && AUTO_REC=0
+    case "$AUTO_REC" in 0|1) ;; *) AUTO_REC=1 ;; esac
+    TETHER_PROTO=$(echo "$POST_DATA" | jq -r '.tether_proto // "auto"' 2>/dev/null)
+    case "$TETHER_PROTO" in auto|ncm|rndis|ecm) ;; *) TETHER_PROTO="auto" ;; esac
 
     if [ "$DNS_OVERRIDE" != "__KEEP__" ] && [ -n "$(printf '%s' "$DNS_OVERRIDE" | tr -d ' ,\t\r\n')" ]; then
         DNS_OVERRIDE=$(normalize_dns_list "$DNS_OVERRIDE" 1) || {
-            echo '{"status":"error","message":"Invalid USB WAN DNS server IP address."}'
+            echo '{"status":"error","message":"Invalid USB Tethering DNS server IP address."}'
             exit 0
         }
     elif [ "$DNS_OVERRIDE" != "__KEEP__" ]; then
@@ -334,22 +614,69 @@ if [ "$ACTION" = "save" ] || [ "$ACTION" = "save_config" ]; then
     uci -q set usb_wan.global.auto_reconnect="$AUTO_REC"
     uci -q set usb_wan.global.tether_proto="$TETHER_PROTO"
 
-    # Per device weights & metrics
-    DEVS=$(echo "$POST_DATA" | jq -c '.devices[]?' 2>/dev/null)
-    if [ -n "$DEVS" ]; then
-        echo "$DEVS" | while read -r d; do
-            [ -z "$d" ] && continue
-            D_ID=$(echo "$d" | jq -r '.id' 2>/dev/null | tr -cd 'a-zA-Z0-9_')
-            D_EN=$(echo "$d" | jq -r '.enabled' 2>/dev/null)
-            D_WEIGHT=$(echo "$d" | jq -r '.weight // 50' 2>/dev/null)
-            D_METRIC=$(echo "$d" | jq -r '.metric // 100' 2>/dev/null)
-            D_MTU=$(echo "$d" | jq -r '.mtu // 1400' 2>/dev/null)
-            D_NAME=$(echo "$d" | jq -r '.name // empty' 2>/dev/null)
+    if [ "$PING_V4" != "__KEEP__" ]; then
+        PING_V4=$(printf '%s' "$PING_V4" | tr ',' ' ' | tr -cd 'a-zA-Z0-9.: _-')
+        PING_V4=$(echo $PING_V4)
+        [ -n "$PING_V4" ] && uci -q set usb_wan.global.ping_targets_v4="$PING_V4" || uci -q set usb_wan.global.ping_targets_v4="$PING_TARGET"
+    fi
+    if [ "$PING_V6" != "__KEEP__" ]; then
+        PING_V6=$(printf '%s' "$PING_V6" | tr ',' ' ' | tr -cd '0-9a-fA-F: ')
+        PING_V6=$(echo $PING_V6)
+        [ -n "$PING_V6" ] && uci -q set usb_wan.global.ping_targets_v6="$PING_V6"
+    fi
+    if [ "$FAIL_THRESH" != "__KEEP__" ]; then
+        case "$FAIL_THRESH" in ''|*[!0-9]*) FAIL_THRESH=2 ;; esac
+        [ "$FAIL_THRESH" -lt 1 ] && FAIL_THRESH=1; [ "$FAIL_THRESH" -gt 10 ] && FAIL_THRESH=10
+        uci -q set usb_wan.global.fail_threshold="$FAIL_THRESH"
+    fi
+    if [ "$REC_THRESH" != "__KEEP__" ]; then
+        case "$REC_THRESH" in ''|*[!0-9]*) REC_THRESH=2 ;; esac
+        [ "$REC_THRESH" -lt 1 ] && REC_THRESH=1; [ "$REC_THRESH" -gt 10 ] && REC_THRESH=10
+        uci -q set usb_wan.global.recover_threshold="$REC_THRESH"
+    fi
+    if [ "$COOLDOWN_SEC" != "__KEEP__" ]; then
+        case "$COOLDOWN_SEC" in ''|*[!0-9]*) COOLDOWN_SEC=45 ;; esac
+        [ "$COOLDOWN_SEC" -lt 5 ] && COOLDOWN_SEC=5; [ "$COOLDOWN_SEC" -gt 300 ] && COOLDOWN_SEC=300
+        uci -q set usb_wan.global.cooldown_sec="$COOLDOWN_SEC"
+    fi
+    if [ "$GRACE_SEC" != "__KEEP__" ]; then
+        case "$GRACE_SEC" in ''|*[!0-9]*) GRACE_SEC=20 ;; esac
+        [ "$GRACE_SEC" -lt 0 ] && GRACE_SEC=0; [ "$GRACE_SEC" -gt 300 ] && GRACE_SEC=300
+        uci -q set usb_wan.global.grace_sec="$GRACE_SEC"
+    fi
+    if [ "$DNS_STRICT" != "__KEEP__" ]; then
+        uci -q set usb_wan.global.dns_strict="$DNS_STRICT"
+    fi
 
-            [ -z "$D_ID" ] && continue
+    # Per device weights, priorities & metrics (single jq pass, pure jq - no Oniguruma)
+    DEVS_TSV=$(printf '%s' "$POST_DATA" | jq -r '.devices[]? | [(.id // ""), (.enabled // 1 | tostring), (.weight // 50 | tostring), (.metric // 100 | tostring), (.mtu // 1400 | tostring), (.priority // "" | tostring), ((.name // "") | tostring | split("\t") | join(" ") | split("\r") | join(" ") | split("\n") | join(" "))] | @tsv' 2>/dev/null)
+    if [ -n "$DEVS_TSV" ]; then
+        while IFS='	' read -r D_ID D_EN D_WEIGHT D_METRIC D_MTU D_PRIO D_NAME; do
+            D_ID=$(printf '%s' "$D_ID" | tr -cd 'a-zA-Z0-9_')
+            case "$D_ID" in
+                wan|lan[1-4]|usb[0-9]|usb[0-9][0-9]|eth[0-9]|eth[0-9][0-9]|ncm[0-9]|wwan[0-9]) ;;
+                *) continue ;;
+            esac
+            case "$D_EN" in
+                0|false|False|FALSE|off|no) D_EN=0 ;;
+                1|true|True|TRUE|on|yes) D_EN=1 ;;
+                *) D_EN=1 ;;
+            esac
             case "$D_WEIGHT" in ''|*[!0-9]*) D_WEIGHT=50 ;; esac
+            [ "$D_WEIGHT" -lt 1 ] 2>/dev/null && D_WEIGHT=1
+            [ "$D_WEIGHT" -gt 100 ] 2>/dev/null && D_WEIGHT=100
+            case "$D_PRIO" in
+                ''|*[!0-9]*) D_PRIO="" ;;
+                *)
+                    [ "$D_PRIO" -lt 1 ] && D_PRIO=1
+                    [ "$D_PRIO" -gt 9 ] && D_PRIO=9
+                    D_METRIC=$((D_PRIO * 10))
+                    ;;
+            esac
             case "$D_METRIC" in ''|*[!0-9]*) D_METRIC=100 ;; esac
             case "$D_MTU" in ''|*[!0-9]*) D_MTU=1400 ;; esac
+            [ "$D_MTU" -lt 576 ] 2>/dev/null && D_MTU=576
+            [ "$D_MTU" -gt 1500 ] 2>/dev/null && D_MTU=1500
             if ! uci -q get "usb_wan.$D_ID" >/dev/null; then
                 uci -q set "usb_wan.$D_ID=device"
                 uci -q set "usb_wan.$D_ID.interface=$D_ID"
@@ -357,70 +684,109 @@ if [ "$ACTION" = "save" ] || [ "$ACTION" = "save_config" ]; then
             uci -q set "usb_wan.$D_ID.enabled=$D_EN"
             uci -q set "usb_wan.$D_ID.weight=$D_WEIGHT"
             uci -q set "usb_wan.$D_ID.metric=$D_METRIC"
+            [ -n "$D_PRIO" ] && uci -q set "usb_wan.$D_ID.priority=$D_PRIO"
             uci -q set "usb_wan.$D_ID.mtu=$D_MTU"
             [ -n "$D_NAME" ] && uci -q set "usb_wan.$D_ID.name=$D_NAME"
 
-            # Apply MTU to network uci
-            if [ "$D_ID" = "usb0" ]; then
-                uci -q set network.wan_usb.mtu="$D_MTU"
-                uci -q set network.wan_usb.metric="$D_METRIC"
-            else
-                uci -q set "network.wan_${D_ID}.mtu=$D_MTU" 2>/dev/null
-                uci -q set "network.wan_${D_ID}.metric=$D_METRIC" 2>/dev/null
+            # Apply priority metric & MTU to network uci (sync IPv6 interface metrics too)
+            case "$D_ID" in
+                wan)
+                    uci -q set network.wan.metric="$D_METRIC" 2>/dev/null
+                    uci -q set network.wan6.metric="$D_METRIC" 2>/dev/null
+                    ;;
+                usb0)
+                    uci -q set network.wan_usb.mtu="$D_MTU"
+                    uci -q set network.wan_usb.metric="$D_METRIC"
+                    uci -q set network.wan_usb6.metric="$D_METRIC" 2>/dev/null
+                    ;;
+                *)
+                    uci -q set "network.wan_${D_ID}.mtu=$D_MTU" 2>/dev/null
+                    uci -q set "network.wan_${D_ID}.metric=$D_METRIC" 2>/dev/null
+                    ;;
+            esac
+        done <<EOF_DEVS
+$DEVS_TSV
+EOF_DEVS
+    fi
+
+    # Optional explicit WAN priority assignments (e.g. wan=1, usb0=2, usb1=3)
+    PRIOS_TSV=$(printf '%s' "$POST_DATA" | jq -r '.wan_priorities[]? | [(.id // ""), (.priority // "" | tostring)] | @tsv' 2>/dev/null)
+    if [ -n "$PRIOS_TSV" ]; then
+        while IFS='	' read -r W_ID W_PRIO; do
+            W_ID=$(printf '%s' "$W_ID" | tr -cd 'a-zA-Z0-9_')
+            case "$W_ID" in wan|lan[1-4]|usb[0-5]) ;; *) continue ;; esac
+            case "$W_PRIO" in ''|*[!0-9]*) continue ;; esac
+            [ "$W_PRIO" -lt 1 ] && W_PRIO=1
+            [ "$W_PRIO" -gt 9 ] && W_PRIO=9
+            W_MET=$((W_PRIO * 10))
+            if ! uci -q get "usb_wan.$W_ID" >/dev/null 2>&1; then
+                uci -q set "usb_wan.$W_ID=device"
+                uci -q set "usb_wan.$W_ID.interface=$W_ID"
+                uci -q set "usb_wan.$W_ID.enabled=1"
             fi
-        done
+            uci -q set "usb_wan.$W_ID.priority=$W_PRIO"
+            uci -q set "usb_wan.$W_ID.metric=$W_MET"
+            case "$W_ID" in
+                wan)
+                    uci -q set network.wan.metric="$W_MET" 2>/dev/null
+                    uci -q set network.wan6.metric="$W_MET" 2>/dev/null
+                    ;;
+                usb0)
+                    uci -q set network.wan_usb.metric="$W_MET" 2>/dev/null
+                    uci -q set network.wan_usb6.metric="$W_MET" 2>/dev/null
+                    ;;
+                lan[1-4])
+                    uci -q set network.wan_lan.metric="$W_MET" 2>/dev/null
+                    uci -q set network.wan_lan6.metric="$W_MET" 2>/dev/null
+                    ;;
+                *)
+                    uci -q set "network.wan_${W_ID}.metric=$W_MET" 2>/dev/null
+                    ;;
+            esac
+        done <<EOF_PRIOS
+$PRIOS_TSV
+EOF_PRIOS
     fi
 
     uci commit usb_wan
     uci commit network 2>/dev/null
 
-    # Apply or clear DNS override when explicitly supplied
-    if [ "$DNS_OVERRIDE" != "__KEEP__" ]; then
-        if [ -n "$DNS_OVERRIDE" ]; then
+    # Apply or clear DNS override / strict DNS policy across usb0..usb5 safely
+    if [ "$DNS_OVERRIDE" != "__KEEP__" ] || [ "$DNS_STRICT" != "__KEEP__" ]; then
+        _dns_val=$(uci -q get usb_wan.global.dns_override || echo "")
+        _strict_val=$(uci -q get usb_wan.global.dns_strict || echo "0")
+        if command -v usb_tether_apply_dns_uci >/dev/null 2>&1; then
+            usb_tether_apply_dns_uci "$_dns_val" "$_strict_val"
+        elif [ -n "$_dns_val" ]; then
             uci -q set network.wan_usb.peerdns='0'
             uci -q delete network.wan_usb.dns
-            for _ds in $DNS_OVERRIDE; do
-                uci -q add_list network.wan_usb.dns="$_ds"
-            done
-        else
-            uci -q delete network.wan_usb.dns
-            uci -q set network.wan_usb.peerdns='1'
-        fi
-        uci commit network 2>/dev/null
-    fi
-
-    # Trigger route re-balancing across all active USB modems (usb0..usb5)
-    if [ "$MODE" = "balanced" ]; then
-        ECMP_ARGS=""
-        ECMP_CNT=0
-        for uif in usb0 usb1 usb2 usb3 usb4 usb5; do
-            [ -d "/sys/class/net/${uif}" ] || continue
-            ugw=$(ip -4 route show dev "$uif" 2>/dev/null | awk '/default/{print $3; exit}')
-            [ -z "$ugw" ] && ugw=$(ip -4 -o addr show dev "$uif" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | sed 's/\.[0-9]*$/.1/')
-            if [ -n "$ugw" ]; then
-                ECMP_ARGS="$ECMP_ARGS nexthop via $ugw dev $uif weight 1"
-                ECMP_CNT=$((ECMP_CNT + 1))
-            fi
-        done
-        if [ "$ECMP_CNT" -gt 1 ]; then
-            ip route replace default scope global $ECMP_ARGS 2>/dev/null
+            for _ds in $_dns_val; do uci -q add_list network.wan_usb.dns="$_ds"; done
+            uci commit network 2>/dev/null
         fi
     fi
 
-    echo '{"status": "ok", "message": "USB WAN and load balancing settings applied"}'
+    # Clear cached configs and restart multilinkd + watchdog cleanly (avoids dual-writer default route races)
+    rm -f /tmp/.multilink_cfg.cache /tmp/usb_ncm_unsupported_* /tmp/usb_ncm_checked_* 2>/dev/null || true
+    [ -x /etc/init.d/multilinkd ] && ( /etc/init.d/multilinkd restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+    [ -x /etc/init.d/usb_tether_watchdog ] && ( /etc/init.d/usb_tether_watchdog restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
+
+    echo '{"status": "ok", "message": "USB Tethering and Multi-WAN settings applied"}'
     exit 0
 fi
 
 if [ "$ACTION" = "add_device" ]; then
     [ "${REQUEST_METHOD:-}" = "POST" ] || { echo '{"status":"error","error":"Method Not Allowed","message":"POST required for state-changing action"}'; exit 0; }
     NEW_DEV=$(echo "$POST_DATA" | jq -r '.device // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9')
-    NEW_NAME=$(echo "$POST_DATA" | jq -r '.name // empty' 2>/dev/null)
+    NEW_NAME=$(echo "$POST_DATA" | jq -r '.name // empty' 2>/dev/null | tr -d '\000-\037\177' | cut -c1-48)
     [ -z "$NEW_NAME" ] && NEW_NAME="USB Modem ($NEW_DEV)"
 
-    if [ -z "$NEW_DEV" ]; then
-        echo '{"status": "error", "message": "Device name required (e.g. usb1, usb2, eth2)"}'
-        exit 0
-    fi
+    case "$NEW_DEV" in
+        usb[0-9]|usb[0-9][0-9]|eth[0-9]|eth[0-9][0-9]|ncm[0-9]|wwan[0-9]) ;;
+        *)
+            echo '{"status": "error", "message": "Invalid device name (allowed: usb0-99, eth0-99, ncm0-9, wwan0-9)"}'
+            exit 0
+            ;;
+    esac
 
     uci -q set "usb_wan.$NEW_DEV=device"
     uci -q set "usb_wan.$NEW_DEV.name=$NEW_NAME"
@@ -451,22 +817,77 @@ if [ "$ACTION" = "add_device" ]; then
     exit 0
 fi
 
-# DEFAULT GET ACTION: Scan system for all USB interfaces & return status
-USB_MAX_SPEED=$(cat /sys/bus/usb/devices/*-*/speed 2>/dev/null | sort -n | tail -n 1)
-DEFAULT_PROTO="rndis"
-if [ -n "$USB_MAX_SPEED" ] && [ "$USB_MAX_SPEED" -ge 5000 ] 2>/dev/null; then
-    DEFAULT_PROTO="ncm"
+if [ "$ACTION" = "ping" ]; then
+    P_IFACE=$(printf '%s' "$QUERY_STRING" | sed -n 's/^.*iface=\([^&]*\).*$/\1/p' | tr -cd 'a-zA-Z0-9')
+    case "$P_IFACE" in
+        usb[0-9]|usb[0-9][0-9]) ;;
+        *) P_IFACE="usb0" ;;
+    esac
+    P_TARGET=$(uci -q get usb_wan.global.ping_target || echo "1.1.1.1")
+    P_TARGET=$(printf '%s' "$P_TARGET" | awk '{print $1}' | tr -cd '0-9.')
+    [ -z "$P_TARGET" ] && P_TARGET="1.1.1.1"
+    if [ ! -d "/sys/class/net/$P_IFACE" ]; then
+        jq -cn --arg i "$P_IFACE" --arg t "$P_TARGET" '{status:"offline",iface:$i,target:$t,online:false,latency_ms:0}'
+        exit 0
+    fi
+    P_OUT=$(timeout 2 ping -c 1 -W 1 -I "$P_IFACE" -- "$P_TARGET" 2>/dev/null || true)
+    P_MS=$(printf '%s\n' "$P_OUT" | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | head -n 1)
+    if [ -n "$P_MS" ]; then
+        jq -cn --arg i "$P_IFACE" --arg t "$P_TARGET" --argjson ms "$P_MS" '{status:"ok",iface:$i,target:$t,online:true,latency_ms:$ms}'
+    else
+        # Fallback: try secondary configured target or 8.8.8.8
+        P_ALT="8.8.8.8"
+        [ "$P_TARGET" = "8.8.8.8" ] && P_ALT="1.1.1.1"
+        P_OUT=$(timeout 2 ping -c 1 -W 1 -I "$P_IFACE" "$P_ALT" 2>/dev/null || true)
+        P_MS=$(printf '%s\n' "$P_OUT" | sed -n 's/.*time=\([0-9.]*\).*/\1/p' | head -n 1)
+        if [ -n "$P_MS" ]; then
+            jq -cn --arg i "$P_IFACE" --arg t "$P_ALT" --argjson ms "$P_MS" '{status:"ok",iface:$i,target:$t,online:true,latency_ms:$ms}'
+        else
+            jq -cn --arg i "$P_IFACE" --arg t "$P_TARGET" '{status:"timeout",iface:$i,target:$t,online:false,latency_ms:0}'
+        fi
+    fi
+    exit 0
 fi
 
-MODE=$(uci -q get usb_wan.global.mode || echo "balanced")
+# DEFAULT GET ACTION: Scan system for all USB interfaces & return rich telemetry
+DEFAULT_PROTO="auto"
+MODE=$(uci -q get usb_wan.global.mode || echo "failover")
 WATCHDOG=$(uci -q get usb_wan.global.watchdog || echo "1")
 PING_TARGET=$(uci -q get usb_wan.global.ping_target || echo "1.1.1.1")
+PING_V4=$(uci -q get usb_wan.global.ping_targets_v4 || echo "1.1.1.1 8.8.8.8")
+PING_V6=$(uci -q get usb_wan.global.ping_targets_v6 || echo "2606:4700:4700::1111 2001:4860:4860::8888")
 PING_INT=$(uci -q get usb_wan.global.ping_interval || echo "15")
 case "$PING_INT" in ''|*[!0-9]*) PING_INT=15 ;; esac
+FAIL_THRESH=$(uci -q get usb_wan.global.fail_threshold || echo "2")
+REC_THRESH=$(uci -q get usb_wan.global.recover_threshold || echo "2")
+COOLDOWN_SEC=$(uci -q get usb_wan.global.cooldown_sec || echo "45")
+GRACE_SEC=$(uci -q get usb_wan.global.grace_sec || echo "20")
+DNS_STRICT=$(uci -q get usb_wan.global.dns_strict || echo "0")
+case "$FAIL_THRESH" in ''|*[!0-9]*) FAIL_THRESH=2 ;; esac
+case "$REC_THRESH" in ''|*[!0-9]*) REC_THRESH=2 ;; esac
+case "$COOLDOWN_SEC" in ''|*[!0-9]*) COOLDOWN_SEC=45 ;; esac
+case "$GRACE_SEC" in ''|*[!0-9]*) GRACE_SEC=20 ;; esac
 DNS_OVERRIDE=$(uci -q get usb_wan.global.dns_override || echo "")
 AUTO_REC=$(uci -q get usb_wan.global.auto_reconnect || echo "1")
 TETHER_PROTO=$(uci -q get usb_wan.global.tether_proto || echo "$DEFAULT_PROTO")
 [ -z "$TETHER_PROTO" ] && TETHER_PROTO="$DEFAULT_PROTO"
+
+ML_RAW=$(cat /tmp/multilink_status.json 2>/dev/null)
+WD_RAW=$(cat /tmp/usb_tether_state.json 2>/dev/null)
+echo "$WD_RAW" | jq -e . >/dev/null 2>&1 || WD_RAW="{}"
+
+EFF_MODE=""; ACT_CNT=0; ROUTER_CPU=0; DNS_OK=true
+_ml_meta=$(printf '%s' "$ML_RAW" | jq -r '[(.mode // ""), (.active_count // 0), (.router_cpu_pct // 0), (if .dns_ok == false then "false" else "true" end)] | @tsv' 2>/dev/null)
+if [ -n "$_ml_meta" ]; then
+    IFS='	' read -r EFF_MODE ACT_CNT ROUTER_CPU DNS_OK <<EOF_ML
+$_ml_meta
+EOF_ML
+else
+    ML_RAW="{}"
+fi
+case "$ACT_CNT" in ''|*[!0-9]*) ACT_CNT=0 ;; esac
+case "$ROUTER_CPU" in ''|*[!0-9.]*) ROUTER_CPU=0 ;; esac
+case "$DNS_OK" in true|false) ;; *) DNS_OK=true ;; esac
 
 ALL_DEVS="usb0 usb1 usb2 usb3 usb4 usb5"
 DEVICES_JSON=""
@@ -482,47 +903,120 @@ for dev in $ALL_DEVS; do
     NAME=$(uci -q get "usb_wan.$dev.name" || echo "USB Tethering ($dev)")
     ENABLED=$(uci -q get "usb_wan.$dev.enabled" || echo "1")
     METRIC=$(uci -q get "usb_wan.$dev.metric" || echo "100")
+    PRIO=$(uci -q get "usb_wan.$dev.priority" || echo "")
     WEIGHT=$(uci -q get "usb_wan.$dev.weight" || echo "50")
     MTU_CONF=$(uci -q get "usb_wan.$dev.mtu" || echo "1400")
     case "$METRIC" in ''|*[!0-9]*) METRIC=100 ;; esac
+    case "$PRIO" in
+        ''|*[!0-9]*) PRIO=$(( (METRIC + 9) / 10 )); [ "$PRIO" -lt 1 ] && PRIO=1; [ "$PRIO" -gt 9 ] && PRIO=9 ;;
+    esac
     case "$WEIGHT" in ''|*[!0-9]*) WEIGHT=50 ;; esac
     case "$MTU_CONF" in ''|*[!0-9]*) MTU_CONF=1400 ;; esac
 
     IP_ADDR="--"
+    IPV6_ADDR="--"
+    GW_ADDR=""
     MAC_ADDR=""
     CARRIER="down"
     RX_BYTES=0
     TX_BYTES=0
-    SPEED="USB 3.0 (5 Gbps)"
-    DRIVER="cdc_ncm"
+    SPEED="--"
+    DRIVER="none"
+    PROTOCOL="Disconnected"
+    VID_PID=""
+    DHCP_STATUS="disconnected"
 
     if [ "$PHYS_PRESENT" = "true" ]; then
         IP_ADDR=$(ip -4 -o addr show dev "$dev" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1)
         [ -z "$IP_ADDR" ] && IP_ADDR="--"
+        IPV6_ADDR=$(ip -6 -o addr show dev "$dev" scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+        [ -z "$IPV6_ADDR" ] && IPV6_ADDR="--"
+        GW_ADDR=$(ip -4 route show table all dev "$dev" 2>/dev/null | awk '/^default/{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
         MAC_ADDR=$(cat "$SYS_PATH/address" 2>/dev/null || echo "")
         CARRIER=$(cat "$SYS_PATH/operstate" 2>/dev/null || echo "unknown")
         RX_BYTES=$(cat "$SYS_PATH/statistics/rx_bytes" 2>/dev/null || echo 0)
         TX_BYTES=$(cat "$SYS_PATH/statistics/tx_bytes" 2>/dev/null || echo 0)
         case "$RX_BYTES" in ''|*[!0-9]*) RX_BYTES=0 ;; esac
         case "$TX_BYTES" in ''|*[!0-9]*) TX_BYTES=0 ;; esac
-        
-        # Check driver
-        DRIVER=$(readlink "$SYS_PATH/device/driver" 2>/dev/null | awk -F/ '{print $NF}')
-        [ -z "$DRIVER" ] && DRIVER="cdc_ncm"
 
-        # Check USB speed
-        USB_VER=$(cat "$SYS_PATH/device/../speed" 2>/dev/null || echo "5000")
+        if [ "$IP_ADDR" != "--" ]; then
+            DHCP_STATUS="bound"
+        elif pgrep -f "udhcpc.*-i $dev" >/dev/null 2>&1; then
+            DHCP_STATUS="renewing"
+        else
+            DHCP_STATUS="none"
+        fi
+
+        DRIVER=$(readlink "$SYS_PATH/device/driver" 2>/dev/null | awk -F/ '{print $NF}')
+        if [ -z "$DRIVER" ]; then
+            _icls=$(cat "$SYS_PATH/device/bInterfaceClass" 2>/dev/null || echo "")
+            _isub=$(cat "$SYS_PATH/device/bInterfaceSubClass" 2>/dev/null || echo "")
+            if [ "$_icls" = "02" ] && [ "$_isub" = "0d" ]; then
+                DRIVER="cdc_ncm"
+            elif [ "$_icls" = "e0" ]; then
+                DRIVER="rndis_host"
+            elif [ "$_icls" = "02" ] && [ "$_isub" = "06" ]; then
+                DRIVER="cdc_ether"
+            else
+                DRIVER="usbnet"
+            fi
+        fi
+
+        case "$DRIVER" in
+            cdc_ncm) PROTOCOL="CDC-NCM" ;;
+            rndis_host) PROTOCOL="RNDIS" ;;
+            cdc_ether) PROTOCOL="CDC-ECM" ;;
+            *) PROTOCOL="$DRIVER" ;;
+        esac
+
+        USB_DEV_DIR=$(readlink -f "$SYS_PATH/device/.." 2>/dev/null || true)
+        if [ -n "$USB_DEV_DIR" ] && [ -f "$USB_DEV_DIR/idVendor" ]; then
+            VID_PID="$(cat "$USB_DEV_DIR/idVendor" 2>/dev/null):$(cat "$USB_DEV_DIR/idProduct" 2>/dev/null)"
+        fi
+        USB_VER=$(cat "$SYS_PATH/device/../speed" 2>/dev/null || echo "")
+        LINK_SPD=$(cat "$SYS_PATH/speed" 2>/dev/null | tr -cd '0-9')
+        [ -z "$LINK_SPD" ] && LINK_SPD=0
         if [ "$USB_VER" = "480" ]; then
             SPEED="USB 2.0 (480 Mbps)"
-            [ -z "$(readlink "$SYS_PATH/device/driver" 2>/dev/null)" ] && DRIVER="rndis_host"
-        elif [ "$USB_VER" = "5000" ] || [ "$USB_VER" = "10000" ]; then
+        elif [ "$USB_VER" = "5000" ]; then
             SPEED="USB 3.0 (5000 Mbps SuperSpeed)"
+        elif [ "$USB_VER" = "10000" ]; then
+            SPEED="USB 3.1 (10000 Mbps SuperSpeed+)"
+        else
+            SPEED="USB (${USB_VER:-unknown} Mbps)"
         fi
     fi
 
+    LAT_MS=0; JIT_MS=0; LOSS_PCT=0; UP_SEC=0; RX_MBPS=0; TX_MBPS=0
+    V4_UP=false; V6_UP=false; H_STATE=""; H_REASON=""; EFF_W=0
+    _ml_row=$(printf '%s' "$ML_RAW" | jq -r --arg d "$dev" '
+        ((.links // []) | map(select((.id == $d) or (.iface == $d))) | .[0]) as $l |
+        if $l then
+            [($l.latency_ms // 0), ($l.jitter_ms // 0), ($l.loss_pct // 0), ($l.uptime_sec // 0),
+             ($l.rx_mbps // 0), ($l.tx_mbps // 0), (if $l.ipv4_up == true then "true" else "false" end),
+             (if $l.ipv6_up == true then "true" else "false" end), ($l.status // $l.state // ""),
+             (($l.reason // "") | tostring | split("\t") | join(" ") | split("\r") | join(" ") | split("\n") | join(" ")), ($l.effective_weight // 0)] | @tsv
+        else empty end' 2>/dev/null)
+    if [ -n "$_ml_row" ]; then
+        IFS='	' read -r LAT_MS JIT_MS LOSS_PCT UP_SEC RX_MBPS TX_MBPS V4_UP V6_UP H_STATE H_REASON EFF_W <<EOF_MLL
+$_ml_row
+EOF_MLL
+    fi
+    case "$LAT_MS" in ''|*[!0-9.]*) LAT_MS=0 ;; esac
+    case "$JIT_MS" in ''|*[!0-9.]*) JIT_MS=0 ;; esac
+    case "$LOSS_PCT" in ''|*[!0-9.]*) LOSS_PCT=0 ;; esac
+    case "$UP_SEC" in ''|*[!0-9]*) UP_SEC=0 ;; esac
+    case "$RX_MBPS" in ''|*[!0-9.]*) RX_MBPS=0 ;; esac
+    case "$TX_MBPS" in ''|*[!0-9.]*) TX_MBPS=0 ;; esac
+    case "$EFF_W" in ''|*[!0-9.]*) EFF_W=0 ;; esac
+    [ "$V4_UP" != "true" ] && [ "$IP_ADDR" != "--" ] && V4_UP=true
+    [ "$V6_UP" != "true" ] && [ "$IPV6_ADDR" != "--" ] && V6_UP=true
+
     STATUS="disconnected"
     if [ "$PHYS_PRESENT" = "true" ]; then
-        if [ "$IP_ADDR" != "--" ]; then
+        if [ "$H_STATE" = "DOWN" ] && [ "$IP_ADDR" != "--" ]; then
+            STATUS="degraded"
+        elif [ "$IP_ADDR" != "--" ] || [ "$IPV6_ADDR" != "--" ]; then
             STATUS="connected"
         else
             STATUS="standby"
@@ -531,33 +1025,91 @@ for dev in $ALL_DEVS; do
 
     DEV_OBJ=$(jq -cn \
         --arg id "$dev" --arg name "$NAME" --arg iface "$dev" \
-        --arg ip "$IP_ADDR" --arg mac "$MAC_ADDR" \
-        --argjson mtu "$MTU_CONF" --argjson metric "$METRIC" --argjson weight "$WEIGHT" \
+        --arg ip "$IP_ADDR" --arg ipv6 "$IPV6_ADDR" --arg gw "$GW_ADDR" --arg mac "$MAC_ADDR" \
+        --argjson mtu "$MTU_CONF" --argjson metric "$METRIC" --argjson priority "$PRIO" --argjson weight "$WEIGHT" --argjson eff_weight "${EFF_W:-0}" \
         --argjson enabled "$([ "$ENABLED" = "1" ] && echo true || echo false)" \
         --argjson present "$PHYS_PRESENT" \
-        --arg status "$STATUS" --arg carrier "$CARRIER" \
-        --arg speed "$SPEED" --arg driver "$DRIVER" \
+        --arg status "$STATUS" --arg health_state "${H_STATE:-$STATUS}" --arg health_reason "$H_REASON" \
+        --arg carrier "$CARRIER" --arg dhcp_status "$DHCP_STATUS" \
+        --arg speed "$SPEED" --argjson link_spd "${LINK_SPD:-0}" --arg driver "$DRIVER" --arg protocol "$PROTOCOL" --arg vid_pid "$VID_PID" \
+        --argjson v4_up "${V4_UP:-false}" --argjson v6_up "${V6_UP:-false}" \
+        --argjson lat "${LAT_MS:-0}" --argjson jit "${JIT_MS:-0}" --argjson loss "${LOSS_PCT:-0}" \
+        --argjson up "${UP_SEC:-0}" --argjson rxm "${RX_MBPS:-0}" --argjson txm "${TX_MBPS:-0}" \
         --argjson rx "$RX_BYTES" --argjson tx "$TX_BYTES" \
-        '{id:$id,name:$name,interface:$iface,ip:$ip,mac:$mac,mtu:$mtu,metric:$metric,weight:$weight,enabled:$enabled,present:$present,status:$status,carrier:$carrier,speed:$speed,driver:$driver,rx_bytes:$rx,tx_bytes:$tx}')
+        '{id:$id,name:$name,interface:$iface,ip:$ip,ipv6_addr:$ipv6,gw:$gw,mac:$mac,mtu:$mtu,metric:$metric,priority:$priority,weight:$weight,effective_weight:$eff_weight,enabled:$enabled,present:$present,status:$status,health_state:$health_state,health_reason:$health_reason,carrier:$carrier,dhcp_status:$dhcp_status,speed:$speed,link_speed_mbps:$link_spd,driver:$driver,protocol:$protocol,vid_pid:$vid_pid,ipv4_up:$v4_up,ipv6_up:$v6_up,latency_ms:$lat,jitter_ms:$jit,loss_pct:$loss,uptime_sec:$up,rx_mbps:$rxm,tx_mbps:$txm,rx_bytes:$rx,tx_bytes:$tx}')
     DEVICES_JSON="${DEVICES_JSON}${DEVICES_JSON:+,}${DEV_OBJ}"
 done
 
+MODE_J=$(jq -Rn --arg v "$MODE" '$v')
+PROTO_J=$(jq -Rn --arg v "$TETHER_PROTO" '$v')
 DNS_J=$(jq -Rn --arg v "$DNS_OVERRIDE" '$v')
 PING_J=$(jq -Rn --arg v "$PING_TARGET" '$v')
+PINGV4_J=$(jq -Rn --arg v "$PING_V4" '$v')
+PINGV6_J=$(jq -Rn --arg v "$PING_V6" '$v')
+EFFMODE_J=$(jq -Rn --arg v "$EFF_MODE" '$v')
+
+WAN_PRIOS_JSON=""
+for wp_dev in wan usb0 usb1; do
+    wp_lbl="Ethernet WAN (wan)"
+    wp_def_p=1
+    case "$wp_dev" in
+        usb0) wp_lbl="USB WAN 1 (usb0)"; wp_def_p=2 ;;
+        usb1) wp_lbl="USB WAN 2 (usb1)"; wp_def_p=3 ;;
+    esac
+    wp_met=$(uci -q get "usb_wan.${wp_dev}.metric" 2>/dev/null || echo "")
+    if [ -z "$wp_met" ]; then
+        case "$wp_dev" in
+            wan) wp_met=$(uci -q get network.wan.metric 2>/dev/null || echo 10) ;;
+            usb0) wp_met=$(uci -q get network.wan_usb.metric 2>/dev/null || echo 20) ;;
+            usb1) wp_met=$(uci -q get network.wan_usb1.metric 2>/dev/null || echo 30) ;;
+        esac
+    fi
+    wp_prio=$(uci -q get "usb_wan.${wp_dev}.priority" 2>/dev/null || echo "")
+    case "$wp_prio" in ''|*[!0-9]*) wp_prio="$wp_def_p" ;; esac
+    wp_ip=$(ip -4 -o addr show dev "$wp_dev" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+    wp_pres=false; [ -d "/sys/class/net/$wp_dev" ] && [ "$(cat "/sys/class/net/$wp_dev/carrier" 2>/dev/null || echo 0)" = "1" ] && wp_pres=true
+    wp_obj=$(jq -cn --arg id "$wp_dev" --arg lbl "$wp_lbl" --arg ip "${wp_ip:---}" --argjson pr "$wp_prio" --argjson met "${wp_met:-$((wp_prio*10))}" --argjson pres "$wp_pres" '{id:$id,label:$lbl,priority:$pr,metric:$met,ip:$ip,present:$pres}')
+    WAN_PRIOS_JSON="${WAN_PRIOS_JSON}${WAN_PRIOS_JSON:+,}${wp_obj}"
+done
+
+PINS_JSON=""
+for psec in $(uci -q show usb_wan 2>/dev/null | sed -n 's/^usb_wan\.\([^.=]*\)=pin$/\1/p'); do
+    p_ip=$(uci -q get "usb_wan.${psec}.ip" 2>/dev/null || echo "")
+    p_mac=$(uci -q get "usb_wan.${psec}.mac" 2>/dev/null || echo "")
+    p_wan=$(uci -q get "usb_wan.${psec}.wan" 2>/dev/null || echo "auto")
+    p_name=$(uci -q get "usb_wan.${psec}.name" 2>/dev/null || echo "${p_ip:-$p_mac}")
+    p_obj=$(jq -cn --arg id "$psec" --arg ip "$p_ip" --arg mac "$p_mac" --arg wan "$p_wan" --arg name "$p_name" '{id:$id,ip:$ip,mac:$mac,wan:$wan,name:$name}')
+    PINS_JSON="${PINS_JSON}${PINS_JSON:+,}${p_obj}"
+done
 
 cat << JSON
 {
   "status": "ok",
   "developer": "Mahendra Mali - Max",
   "load_balancing": {
-    "mode": "$MODE",
+    "mode": $MODE_J,
+    "effective_mode": $EFFMODE_J,
+    "active_count": $ACT_CNT,
+    "router_cpu_pct": $ROUTER_CPU,
+    "dns_ok": $DNS_OK,
     "watchdog": $([ "$WATCHDOG" = "1" ] && echo true || echo false),
     "ping_target": $PING_J,
+    "ping_targets_v4": $PINGV4_J,
+    "ping_targets_v6": $PINGV6_J,
     "ping_interval": $PING_INT,
+    "fail_threshold": $FAIL_THRESH,
+    "recover_threshold": $REC_THRESH,
+    "cooldown_sec": $COOLDOWN_SEC,
+    "grace_sec": $GRACE_SEC,
+    "dns_strict": $([ "$DNS_STRICT" = "1" ] && echo true || echo false),
     "dns_override": $DNS_J,
     "auto_reconnect": $([ "$AUTO_REC" = "1" ] && echo true || echo false),
-    "tether_proto": "$TETHER_PROTO"
+    "tether_proto": $PROTO_J
   },
+  "recovery_state": $WD_RAW,
+  "multilink": $ML_RAW,
+  "wan_priorities": [${WAN_PRIOS_JSON}],
+  "device_pins": [${PINS_JSON}],
   "devices": [${DEVICES_JSON}]
 }
 JSON

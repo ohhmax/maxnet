@@ -1,0 +1,63 @@
+<!-- MAXNET Router OS — Panel: acc-system-time | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- ROUTER DATE, TIME, TIMEZONE, AND NTP SETTINGS -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-system-time">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-system-time')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#06b6d4;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              </div>
+              <span class="acc-main-title">Date &amp; Time</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge sky">CLOCK</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content"><div class="settings-card-body">
+            <div class="system-time-settings" style="display:flex; flex-direction:column; gap:0;">
+              <div class="setting-section-header">Clock &amp; Timezone</div>
+              <div class="setting-row-item system-time-field-row system-time-sync-row">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Automatic Time Sync</span>
+                  <span class="setting-label-sub">Synchronize the router clock using NTP</span>
+                </div>
+                <div class="toggle-wrap-cell"><label class="toggle-switch"><input type="checkbox" id="systemNtpEnabled" checked onchange="saveSystemSettingsPage()"><span class="toggle-slider"></span></label></div>
+              </div>
+              <div class="setting-row-item system-time-field-row setting-clickable-row" role="button" tabindex="0" onclick="openSystemDateTimeEditor()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openSystemDateTimeEditor();}">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Date &amp; Time</span>
+                  <span class="setting-label-sub" id="systemDateTimeDisplay">Loading router time...</span>
+                </div>
+                <div class="setting-arrow-col" aria-hidden="true"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+              </div>
+              <input type="hidden" id="systemDateTimeInput" aria-label="Router date and time">
+              <div class="setting-row-item system-time-field-row setting-clickable-row" role="button" tabindex="0" onclick="openSystemTimezoneEditor()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openSystemTimezoneEditor();}">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Timezone</span>
+                  <span class="setting-label-sub" id="systemTimezoneDisplay">Loading timezone...</span>
+                </div>
+                <div class="setting-arrow-col" aria-hidden="true"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+              </div>
+              <input type="hidden" id="systemTimezoneInput" aria-label="Selected timezone">
+              <div class="system-ntp-section">
+                <div class="system-ntp-heading">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">NTP Servers</span>
+                    <span class="setting-label-sub">Configured time servers</span>
+                  </div>
+                  <div class="system-ntp-actions">
+                    <button type="button" class="round-action-btn system-ntp-reset" onclick="resetSystemNtpServers()" title="Restore default NTP servers" aria-label="Restore default NTP servers">
+                      <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5"/></svg>
+                    </button>
+                    <button type="button" class="round-action-btn" onclick="openSettingModal('ntp_server')" title="Add NTP server" aria-label="Add NTP server">
+                      <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    </button>
+                  </div>
+                </div>
+                <div id="systemNtpServersList" class="system-ntp-list"></div>
+              </div>
+
+            </div>
+          </div></div>
+        </div>
+

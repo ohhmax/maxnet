@@ -1,3 +1,7 @@
+// MAXNET Router OS — lan_names
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -8,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -83,6 +86,9 @@ func cleanDNSLabel(raw string) string {
 func probeHTTPTitle(ip string, timeout time.Duration) string {
 	client := &http.Client{
 		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 		Transport: &http.Transport{
 			DisableKeepAlives: true,
 		},
@@ -112,9 +118,23 @@ func probeHTTPTitle(ip string, timeout time.Duration) string {
 	return title
 }
 
+func cleanTSVField(raw string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\r' || r == '\n' || r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, raw)
+}
+
 func cleanDisplayName(raw string) string {
+	raw = strings.Map(func(r rune) rune {
+		if r == 0 || r == '\r' || r == '\n' || r == '\t' {
+			return ' '
+		}
+		return r
+	}, raw)
 	raw = strings.TrimSpace(raw)
-	raw = strings.Trim(raw, "\x00\r\n\t ")
 	if len(raw) > 64 {
 		raw = strings.TrimSpace(raw[:64])
 	}
@@ -209,7 +229,7 @@ func writeFileIfChangedAndHupDnsmasq(path string, data []byte) {
 		_ = os.Remove(tmp)
 		return
 	}
-	_ = exec.Command("killall", "-HUP", "dnsmasq").Run()
+	_ = runCmdTimeout(3*time.Second, "killall", "-HUP", "dnsmasq")
 }
 
 func writeFileIfChangedAtomic(path string, data []byte) bool {
@@ -270,7 +290,12 @@ func syncAvahiHostname(host string) {
 			continue
 		}
 		if inSrv && (strings.HasPrefix(trim, "allow-interfaces=") || strings.HasPrefix(trim, "#allow-interfaces=")) {
-			out = append(out, "allow-interfaces=br-lan")
+			if strings.HasPrefix(trim, "allow-interfaces=") && strings.TrimSpace(strings.TrimPrefix(trim, "allow-interfaces=")) != "" {
+				// Preserve mode-specific interface binding (e.g. repeater $w_if set by net_helpers.sh)
+				out = append(out, line)
+			} else {
+				out = append(out, "allow-interfaces=br-lan")
+			}
 			sawAllow = true
 			continue
 		}
@@ -287,7 +312,7 @@ func syncAvahiHostname(host string) {
 	_ = os.Remove("/etc/avahi/hosts")
 	if writeFileIfChangedAtomic("/etc/avahi/avahi-daemon.conf", []byte(strings.Join(out, "\n"))) {
 		go func() {
-			_ = exec.Command("/etc/init.d/avahi-daemon", "restart").Run()
+			_ = runCmdTimeout(8*time.Second, "/etc/init.d/avahi-daemon", "restart")
 		}()
 	}
 }
@@ -720,7 +745,7 @@ func probePingReachable(ip string) bool {
 	if net.ParseIP(ip) == nil || strings.HasPrefix(ip, "-") {
 		return false
 	}
-	return exec.Command("ping", "-4", "-c", "1", "-W", "1", ip).Run() == nil
+	return runCmdTimeout(2500*time.Millisecond, "ping", "-4", "-c", "1", "-W", "1", ip) == nil
 }
 
 func probeMulticastSSDP(wait time.Duration) map[string]bool {
@@ -935,7 +960,7 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 			ssdpRes = probeMulticastSSDP(350 * time.Millisecond)
 		}()
 
-		sem := make(chan struct{}, 16)
+		sem := make(chan struct{}, 6)
 		for _, ip := range ipList {
 			targetIP := ip
 			wg.Add(1)
@@ -1078,19 +1103,19 @@ func refreshLANNames(forceProbe bool) []lanNameRecord {
 		list = list[:512]
 	}
 	for _, r := range list {
-		tsv.WriteString(r.MAC)
+		tsv.WriteString(cleanTSVField(r.MAC))
 		tsv.WriteByte('\t')
-		tsv.WriteString(r.IP)
+		tsv.WriteString(cleanTSVField(r.IP))
 		tsv.WriteByte('\t')
-		tsv.WriteString(r.Name)
+		tsv.WriteString(cleanTSVField(r.Name))
 		tsv.WriteByte('\t')
-		tsv.WriteString(r.MDNS)
+		tsv.WriteString(cleanTSVField(r.MDNS))
 		tsv.WriteByte('\t')
-		tsv.WriteString(r.NetBIOS)
+		tsv.WriteString(cleanTSVField(r.NetBIOS))
 		tsv.WriteByte('\t')
-		tsv.WriteString(r.Service)
+		tsv.WriteString(cleanTSVField(r.Service))
 		tsv.WriteByte('\t')
-		tsv.WriteString(r.Caps)
+		tsv.WriteString(cleanTSVField(r.Caps))
 		tsv.WriteByte('\n')
 	}
 

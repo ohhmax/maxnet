@@ -1,5 +1,10 @@
 #!/bin/sh
 # ==============================================================================
+# MAXNET Router OS — operation_mode
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# ==============================================================================
 # MAXNET Universal Router Role & Mesh Transition Engine
 # Supports ALL 6 Roles across Qualcomm IPQ95xx & MediaTek Filogic models:
 #   1) router    : Main Router (WAN, LAN, DHCP, NAT, Firewall, DNS, QoS, Mesh Controller)
@@ -10,20 +15,142 @@
 #   6) wisp      : WISP (Wi-Fi WAN + NAT + Firewall + Local DHCP + Local Wi-Fi)
 # ==============================================================================
 
-TARGET_MODE="${1:-router}"
-AP_IP_MODE="${2:-dhcp}"
-STATIC_IP="${3:-}"
-STATIC_MASK="${4:-255.255.255.0}"
-STATIC_GW="${5:-}"
-STATIC_DNS="${6:-}"
-EXTRA_ARG1="${7:-}"
-EXTRA_ARG2="${8:-}"
+PRESET_SSID=0
+_ARG_IDX=0
+for _raw_arg in "$@"; do
+    if [ "$_raw_arg" = "--preset-ssid" ]; then
+        PRESET_SSID=1
+        continue
+    fi
+    _ARG_IDX=$((_ARG_IDX + 1))
+    case "$_ARG_IDX" in
+        1) TARGET_MODE="$_raw_arg" ;;
+        2) AP_IP_MODE="$_raw_arg" ;;
+        3) STATIC_IP="$_raw_arg" ;;
+        4) STATIC_MASK="$_raw_arg" ;;
+        5) STATIC_GW="$_raw_arg" ;;
+        6) STATIC_DNS="$_raw_arg" ;;
+        7) EXTRA_ARG1="$_raw_arg" ;;
+        8) EXTRA_ARG2="$_raw_arg" ;;
+    esac
+done
+[ -z "$TARGET_MODE" ] && TARGET_MODE="router"
+[ -z "$AP_IP_MODE" ] && AP_IP_MODE="dhcp"
+[ -z "$STATIC_MASK" ] && STATIC_MASK="255.255.255.0"
 
 CFG="maxnet_mesh"
 CFG_FILE="/etc/config/maxnet_mesh"
+OPMODE_LOCK="/tmp/opmode_gesture.lock"
+OPMODE_LOCK_OWNED=0
+OPMODE_TXN_DIR="/etc/config/.opmode_txn"
+OPMODE_TXN_FILES="network dhcp wireless firewall maxnet_mesh"
 
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 . /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null || true
+. /usr/lib/maxnet/wifi_defaults.sh 2>/dev/null || true
+
+release_opmode_lock() {
+    if [ "$OPMODE_LOCK_OWNED" -eq 1 ] && [ -d "$OPMODE_LOCK" ]; then
+        local _opid=""
+        [ -r "$OPMODE_LOCK/pid" ] && _opid=$(cat "$OPMODE_LOCK/pid" 2>/dev/null || true)
+        if [ -z "$_opid" ] || [ "$_opid" = "$$" ]; then
+            rm -rf "$OPMODE_LOCK" 2>/dev/null || true
+        fi
+    fi
+    OPMODE_LOCK_OWNED=0
+}
+
+acquire_opmode_lock() {
+    [ "${MAXNET_OPMODE_LOCK_HELD:-0}" = "1" ] && return 0
+    local i=0 now mt opid
+    while ! mkdir "$OPMODE_LOCK" 2>/dev/null; do
+        now=$(date +%s 2>/dev/null || echo 0)
+        mt=$(cat "$OPMODE_LOCK/ts" 2>/dev/null || echo 0)
+        opid=$(cat "$OPMODE_LOCK/pid" 2>/dev/null || true)
+        case "$mt" in ''|*[!0-9]*) mt=0 ;; esac
+        if [ -n "$opid" ] && [ "$opid" != "$$" ] && [ ! -d "/proc/$opid" ]; then
+            rm -rf "$OPMODE_LOCK" 2>/dev/null || true
+            continue
+        fi
+        if [ "$now" -gt 0 ] && [ "$((now - mt))" -ge 60 ]; then
+            rm -rf "$OPMODE_LOCK" 2>/dev/null || true
+            continue
+        fi
+        i=$((i + 1))
+        [ "$i" -ge 30 ] && { logger -t maxnet_opmode "Lock busy, aborting $TARGET_MODE"; return 1; }
+        sleep 1
+    done
+    printf '%s\n' "$$" > "$OPMODE_LOCK/pid" 2>/dev/null || true
+    date +%s > "$OPMODE_LOCK/ts" 2>/dev/null || true
+    OPMODE_LOCK_OWNED=1
+    trap 'release_opmode_lock' EXIT INT TERM HUP
+    return 0
+}
+
+begin_opmode_txn() {
+    rm -rf "$OPMODE_TXN_DIR" 2>/dev/null || true
+    mkdir -p "$OPMODE_TXN_DIR" 2>/dev/null || return 0
+    local f
+    for f in $OPMODE_TXN_FILES; do
+        [ -f "/etc/config/$f" ] && cp -f "/etc/config/$f" "$OPMODE_TXN_DIR/$f" 2>/dev/null || true
+    done
+    printf '%s\n' "$TARGET_MODE" > "$OPMODE_TXN_DIR/.target_mode" 2>/dev/null || true
+    sync
+}
+
+commit_opmode_txn() {
+    if [ -d "$OPMODE_TXN_DIR" ]; then
+        rm -rf "$OPMODE_TXN_DIR" 2>/dev/null || true
+        sync
+    fi
+}
+
+apply_mode_default_ssids() {
+    local tgt_mode="$1" prev_mode="${2:-}" global_uc sec rdev band cur_ssid cur_uc cur_src cur_enc target_ssid mac4 changed=0
+    global_uc=$(uci -q get system.maxnet_settings.user_configured 2>/dev/null || echo 0)
+    [ "$global_uc" = "1" ] && return 0
+    type get_maxnet_mode_ssid >/dev/null 2>&1 || return 0
+    mac4=$(get_maxnet_mac4 2>/dev/null | tr 'a-f' 'A-F' || true)
+    for sec in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+        [ "$(uci -q get "wireless.${sec}.mode" 2>/dev/null || echo ap)" = "sta" ] && continue
+        cur_uc=$(uci -q get "wireless.${sec}.user_configured" 2>/dev/null || echo 0)
+        cur_src=$(uci -q get "wireless.${sec}.ssid_source" 2>/dev/null || echo "")
+        [ "$cur_uc" = "1" ] || [ "$cur_src" = "user" ] && continue
+        if [ "$cur_src" = "mesh_sync" ] && [ "$tgt_mode" = "mesh_node" ]; then
+            continue
+        fi
+        if [ "$cur_src" = "repeater_mirror" ] && [ "$tgt_mode" = "repeater" ]; then
+            continue
+        fi
+        cur_ssid=$(uci -q get "wireless.${sec}.ssid" 2>/dev/null || echo "")
+        cur_enc=$(uci -q get "wireless.${sec}.encryption" 2>/dev/null || echo "none")
+        if [ "$cur_src" = "mesh_sync" ] && [ "$prev_mode" = "mesh_node" ] && [ "$tgt_mode" != "mesh_node" ]; then
+            :
+        elif [ "$cur_src" = "repeater_mirror" ] && [ "$prev_mode" = "repeater" ] && [ "$tgt_mode" != "repeater" ]; then
+            :
+        elif ! is_maxnet_default_ssid "$cur_ssid"; then
+            continue
+        elif [ "$cur_enc" != "none" ] && [ -n "$cur_enc" ] && [ "$PRESET_SSID" != "1" ]; then
+            continue
+        fi
+        rdev=$(uci -q get "wireless.${sec}.device" 2>/dev/null || true)
+        [ -n "$rdev" ] || continue
+        band=$(uci -q get "wireless.${rdev}.band" 2>/dev/null || echo "")
+        case "$band" in
+            5g|5G|5ghz) band="5g" ;;
+            2g|2G|2.4g|24g) band="2g" ;;
+            *) continue ;;
+        esac
+        target_ssid=$(get_maxnet_mode_ssid "$band" "$tgt_mode" "$mac4")
+        if [ -n "$target_ssid" ] && [ "$cur_ssid" != "$target_ssid" ]; then
+            uci -q set "wireless.${sec}.ssid=$target_ssid"
+            uci -q set "wireless.${sec}.ssid_source=mode_preset"
+            uci -q set "wireless.${sec}.user_configured=0"
+            changed=1
+        fi
+    done
+    [ "$changed" -eq 1 ] && uci -q commit wireless || true
+}
 
 ensure_cfg() {
     if [ ! -f "$CFG_FILE" ]; then
@@ -186,7 +313,11 @@ apply_upstream_ip_config() {
         uci -q set "${CFG}.local.ap_static_ip=$s_ip"
     else
         local host_name
-        host_name=$(uci -q get system.@system[0].hostname || echo "MAXNET-NODE")
+        if type get_node_dhcp_hostname >/dev/null 2>&1; then
+            host_name=$(get_node_dhcp_hostname "$role_name")
+        else
+            host_name=$(uci -q get system.@system[0].hostname || echo "MAXNET-NODE")
+        fi
         uci -q delete network.lan.netmask
         uci -q set network.lan.proto='dhcp'
         uci -q set network.lan.hostname="$host_name"
@@ -225,14 +356,22 @@ restore_lan_dhcp_server() {
     local cur_target_mode d_sec d_mod=0
     cur_target_mode=$(uci -q get "${CFG}.local.mode" 2>/dev/null || echo "")
     if [ "$cur_target_mode" = "repeater" ]; then
+        # Dropbear clears Interface in repeater mode so phy*-sta* SSH works (e.g. 10.0.0.141 -> 10.0.0.229);
+        # access is restricted by fw4/nftables table maxnet_repeater_guard to RFC1918/ULA/link-local.
+        type sync_repeater_fw_guards >/dev/null 2>&1 && sync_repeater_fw_guards "repeater" >/dev/null 2>&1 || true
         for d_sec in $(uci -q show dropbear 2>/dev/null | sed -n 's/^dropbear\.\([^.=]*\)=dropbear$/\1/p'); do
             [ -n "$(uci -q get "dropbear.${d_sec}.Interface")" ] && { uci -q delete "dropbear.${d_sec}.Interface"; d_mod=1; }
             [ -n "$(uci -q get "dropbear.${d_sec}.DirectInterface")" ] && { uci -q delete "dropbear.${d_sec}.DirectInterface"; d_mod=1; }
         done
     else
+        type sync_repeater_fw_guards >/dev/null 2>&1 && sync_repeater_fw_guards "$cur_target_mode" >/dev/null 2>&1 || true
         for d_sec in $(uci -q show dropbear 2>/dev/null | sed -n 's/^dropbear\.\([^.=]*\)=dropbear$/\1/p'); do
-            [ "$(uci -q get "dropbear.${d_sec}.Interface")" != "lan" ] && {
-                uci -q set "dropbear.${d_sec}.Interface=lan"
+            [ -n "$(uci -q get "dropbear.${d_sec}.Interface")" ] && {
+                uci -q delete "dropbear.${d_sec}.Interface"
+                d_mod=1
+            }
+            [ "$(uci -q get "dropbear.${d_sec}.DirectInterface")" != "lan" ] && {
+                uci -q set "dropbear.${d_sec}.DirectInterface=lan"
                 d_mod=1
             }
         done
@@ -254,8 +393,7 @@ restore_lan_dhcp_server() {
     uci -q set network.lan.netmask="$restore_mask"
     uci -q set network.@globals[0].ula_prefix="$(uci -q get network.@globals[0].ula_prefix || uci -q get network.globals.ula_prefix || echo 'fd00::/48')" 2>/dev/null || true
     uci -q set network.lan.ip6assign='60'
-    uci -q add_list network.lan.dns="1.1.1.1"
-    uci -q add_list network.lan.dns="8.8.8.8"
+    # Preserve upstream WAN/USB/WWAN DHCP resolvers in resolv.conf.auto rather than injecting hardcoded public DNS.
 
     uci -q set dhcp.lan.ignore='0'
     uci -q set dhcp.lan.dhcpv4='server'
@@ -264,8 +402,8 @@ restore_lan_dhcp_server() {
     uci -q set dhcp.lan.ndp='hybrid'
     uci -q set dhcp.lan.ra_slaac='1'
     uci -q set dhcp.lan.ra_default='1'
-    uci -q set dhcp.lan.ra_mininterval='3'
-    uci -q set dhcp.lan.ra_maxinterval='10'
+    uci -q set dhcp.lan.ra_mininterval='30'
+    uci -q set dhcp.lan.ra_maxinterval='120'
     uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
     uci -q add_list dhcp.lan.ra_flags='other-config'
     uci -q set dhcp.wan_usb6=dhcp
@@ -296,12 +434,15 @@ hostapd_supports_opt() {
 set_local_roaming_state() {
     local enable="$1"
     local mob_dom="$2"
-    local bss_ok=0
+    local bss_ok=0 sec rdev band enc
     hostapd_supports_opt "bss_transition" && bss_ok=1
     [ -z "$mob_dom" ] && mob_dom=$(compute_mobility_domain "$(uci -q get ${CFG}.local.paired_controller_id || uci -q get ${CFG}.local.device_id)")
-    for sec in default_radio0 default_radio1; do
-        uci -q get "wireless.${sec}" >/dev/null 2>&1 || continue
-        local enc
+    for sec in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+        [ "$(uci -q get "wireless.${sec}.mode" 2>/dev/null || echo ap)" = "sta" ] && continue
+        rdev=$(uci -q get "wireless.${sec}.device" 2>/dev/null || true)
+        [ -n "$rdev" ] || continue
+        band=$(uci -q get "wireless.${rdev}.band" 2>/dev/null || echo "")
+        case "$band" in 2g|2G|2.4g|24g|5g|5G|5ghz) ;; *) continue ;; esac
         enc=$(uci -q get "wireless.${sec}.encryption" || echo "none")
         if [ "$enable" = "1" ]; then
             if [ "$enc" != "none" ] && [ -n "$enc" ]; then
@@ -335,7 +476,7 @@ clear_repeater_relay() {
     fi
     for _rap in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
         [ "$(uci -q get "wireless.${_rap}.mode" 2>/dev/null || echo ap)" = "sta" ] && continue
-        [ "$(uci -q get "wireless.${_rap}.disassoc_low_ack")" = "0" ] && uci -q set "wireless.${_rap}.disassoc_low_ack=1"
+        [ "$(uci -q get "wireless.${_rap}.disassoc_low_ack")" != "0" ] && uci -q set "wireless.${_rap}.disassoc_low_ack=0"
     done
     for _rd in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
         [ "$(uci -q get "wireless.${_rd}.band" 2>/dev/null || true)" = "5g" ] || continue
@@ -361,8 +502,13 @@ ensure_wan_firewall_nat() {
 }
 
 ensure_cfg
+acquire_opmode_lock || exit 1
 CUR_MODE=$(uci -q get "${CFG}.local.mode" || echo "router")
 DEV_SEC=$(find_br_lan_device_sec)
+case "$TARGET_MODE" in
+    set_ap_ip|set_node_ip|set_roaming|set_bridge_vlan) ;;
+    *) begin_opmode_txn ;;
+esac
 
 case "$TARGET_MODE" in
     set_ap_ip|set_node_ip)
@@ -408,6 +554,8 @@ case "$TARGET_MODE" in
         uci -q set "${CFG}.local.roaming_enabled=$ROAM_FLAG"
         uci -q commit "$CFG"
         chmod 600 "$CFG_FILE"
+        sysctl -w net.ipv4.conf.all.send_redirects=0 >/dev/null 2>&1 || true
+        sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
         set_local_roaming_state "$ROAM_FLAG" ""
         /sbin/wifi reload >/dev/null 2>&1 || true
         exit 0
@@ -483,6 +631,9 @@ case "$TARGET_MODE" in
         chmod 600 "$CFG_FILE"
 
         set_local_roaming_state "$(uci -q get ${CFG}.local.roaming_enabled || echo 1)" ""
+        apply_mode_default_ssids "mesh_node" "$CUR_MODE"
+        sysctl -w net.ipv4.conf.all.send_redirects=0 >/dev/null 2>&1 || true
+        sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
         brctl addif br-lan wan 2>/dev/null || true
         ip link set dev wan up 2>/dev/null || true
         /sbin/ifdown wan >/dev/null 2>&1 || true
@@ -524,6 +675,9 @@ case "$TARGET_MODE" in
         uci -q commit network
         uci -q commit dhcp
         chmod 600 "$CFG_FILE"
+        apply_mode_default_ssids "ap" "$CUR_MODE"
+        sysctl -w net.ipv4.conf.all.send_redirects=0 >/dev/null 2>&1 || true
+        sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
 
         brctl addif br-lan wan 2>/dev/null || true
         ip link set dev wan up 2>/dev/null || true
@@ -565,6 +719,9 @@ case "$TARGET_MODE" in
         uci -q commit network
         uci -q commit dhcp
         chmod 600 "$CFG_FILE"
+        apply_mode_default_ssids "bridge" "$CUR_MODE"
+        sysctl -w net.ipv4.conf.all.send_redirects=0 >/dev/null 2>&1 || true
+        sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
 
         # Re-apply saved VLAN config if previously enabled
         if [ "$(uci -q get ${CFG}.bridge.vlan_enabled)" = "1" ]; then
@@ -605,6 +762,9 @@ case "$TARGET_MODE" in
         uci -q set "${CFG}.local.mode=repeater"
         uci -q commit "$CFG"
         chmod 600 "$CFG_FILE"
+        apply_mode_default_ssids "repeater" "$CUR_MODE"
+        sysctl -w net.ipv4.conf.all.send_redirects=0 >/dev/null 2>&1 || true
+        sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
 
         brctl delif br-lan wan 2>/dev/null || true
         /sbin/ifdown wan >/dev/null 2>&1 || true
@@ -613,10 +773,10 @@ case "$TARGET_MODE" in
         WWAN_IP=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
         WWAN_DIS=$(uci -q get wireless.wwan.disabled || echo "0")
 
-        if { [ "$CUR_MODE" = "wisp" ] || [ "$CUR_MODE" = "repeater" ]; } && \
+        if { [ "$CUR_MODE" = "wisp" ] || [ "$CUR_MODE" = "repeater" ] || [ "$CUR_MODE" = "router" ]; } && \
            [ "$WWAN_DIS" != "1" ] && [ "$WWAN_UP" = "true" ] && [ -n "$WWAN_IP" ] && [ "$WWAN_IP" != "null" ] && \
            command -v relayd >/dev/null 2>&1 && type apply_repeater_bridge_live >/dev/null 2>&1; then
-            # Stage 2: Uplink already up (e.g. WISP -> Repeater); activate L2 relayd cleanly
+            # Stage 2: Uplink already up (e.g. WISP/Router -> Repeater); activate L2 relayd cleanly
             apply_repeater_bridge_live 0 >/dev/null 2>&1 || true
         else
             # Stage 1 Safe State: NEVER wipe LAN IP or DHCP before user scans & connects Wi-Fi!
@@ -660,6 +820,9 @@ case "$TARGET_MODE" in
         uci -q set network.wwan6.proto='dhcpv6'
         uci -q set network.wwan6.reqaddress='try'
         uci -q set network.wwan6.reqprefix='auto'
+        if [ "$(uci -q get network.wwan.proto 2>/dev/null || echo dhcp)" = "dhcp" ] && type get_node_dhcp_hostname >/dev/null 2>&1; then
+            uci -q set "network.wwan.hostname=$(get_node_dhcp_hostname wisp)"
+        fi
         uci -q set dhcp.wwan6=dhcp
         uci -q set dhcp.wwan6.interface='wwan6'
         uci -q set dhcp.wwan6.master='1'
@@ -670,7 +833,7 @@ case "$TARGET_MODE" in
         type set_wwan_firewall_zone >/dev/null 2>&1 && set_wwan_firewall_zone 'wan' '1' || ensure_wan_firewall_nat '1'
         type sync_flow_offload_for_mode >/dev/null 2>&1 && sync_flow_offload_for_mode 'wisp'
 
-        if [ "$CUR_MODE" != "wisp" ] && [ "$CUR_MODE" != "repeater" ] && uci -q get wireless.wwan >/dev/null 2>&1; then
+        if [ "$CUR_MODE" != "wisp" ] && [ "$CUR_MODE" != "repeater" ] && [ "$CUR_MODE" != "router" ] && uci -q get wireless.wwan >/dev/null 2>&1; then
             uci -q set wireless.wwan.disabled='1'
             uci -q commit wireless
         fi
@@ -683,6 +846,7 @@ case "$TARGET_MODE" in
         uci -q commit network
         uci -q commit dhcp
         chmod 600 "$CFG_FILE"
+        apply_mode_default_ssids "wisp" "$CUR_MODE"
 
         brctl delif br-lan wan 2>/dev/null || true
         /sbin/ifdown wan >/dev/null 2>&1 || true
@@ -738,6 +902,7 @@ case "$TARGET_MODE" in
         uci -q commit network
         uci -q commit dhcp
         chmod 600 "$CFG_FILE"
+        apply_mode_default_ssids "router" "$CUR_MODE"
 
         brctl delif br-lan wan 2>/dev/null || true
         /etc/init.d/network reload >/dev/null 2>&1 || true
@@ -753,6 +918,7 @@ case "$TARGET_MODE" in
         ;;
 esac
 
+commit_opmode_txn
 type sync_router_identity_hosts >/dev/null 2>&1 && ( sleep 2; sync_router_identity_hosts ) </dev/null >/dev/null 2>&1 &
 
 exit 0

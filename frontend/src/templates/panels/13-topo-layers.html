@@ -1,0 +1,342 @@
+<!-- MAXNET Router OS — Panel: acc-topo-layers | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 2. HOME SCREEN (DEFAULT WIDGETS + TOPOLOGY SETTINGS) -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-topo-layers">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-topo-layers')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#38bdf8;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="3" y1="15" x2="21" y2="15"/></svg>
+              </div>
+              <span class="acc-main-title">Home Screen</span>
+            </div>
+            <div class="acc-right-action">
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body" data-mn-polished="1">
+              <!-- STICKY 2-TAB MODE SWITCHER WITH GREEN ROUND CHECKMARK TICK -->
+              <div class="tr-sticky-tabs-wrap">
+                <div class="tr-view-tabs tr-view-tabs-2 hv-mode-tabs" id="homeViewModeTabs" role="radiogroup" aria-label="Home Screen Mode">
+                  <button type="button" role="radio" aria-checked="true" class="tr-view-tab hv-mode-tab is-active" id="hvBtnCustom" onclick="selectDashboardMode('custom')">
+                    <span class="hv-mode-tick" aria-hidden="true"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>Default</span>
+                  </button>
+                  <button type="button" role="radio" aria-checked="false" class="tr-view-tab hv-mode-tab" id="hvBtnTopology" onclick="selectDashboardMode('topology')">
+                    <span class="hv-mode-tick" aria-hidden="true"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>Topology</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- MODE 1: UNIFIED TOPOLOGY SETTINGS (DISPLAY + DEVICES GROUPED TOGETHER) -->
+              <div id="hvTabTopology" style="display:flex; flex-direction:column;">
+                <div class="mn-grp-block" id="topoMapElementsGroup">
+                  <div class="setting-section-header">Layers &amp; Visibility</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Internet / WAN</span>
+                        <span class="setting-label-sub">Show upstream modem and internet node</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowWan" checked onchange="updateTopologyPref('showWan', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Show Map</span>
+                        <span class="setting-label-sub">2D world traffic arc map (hidden by default for clean view)</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowMap" onchange="updateTopologyPref('showMap', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Wi-Fi Client Cards</span>
+                        <span class="setting-label-sub">Show wireless devices under routers &amp; mesh nodes</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowWifiClients" checked onchange="updateTopologyPref('showWifiClients', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Node Telemetry</span>
+                        <span class="setting-label-sub">Show compact CPU, RAM &amp; temp badge on mesh nodes</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowNodeStats" checked onchange="updateTopologyPref('showNodeStats', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Show Services Rail</span>
+                        <span class="setting-label-sub">Show Tailscale, IPv6, Storage &amp; tunnels (hidden by default)</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowServices" onchange="updateTopologyPref('showServices', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Show Firewall</span>
+                        <span class="setting-label-sub">Inline firewall status gate on WAN trunk</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowFirewall" onchange="updateTopologyPref('showFirewall', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Show AdBlock</span>
+                        <span class="setting-label-sub">Inline adblock shield gate on WAN trunk</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowAdblock" onchange="updateTopologyPref('showAdblock', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Connected Devices</span>
+                        <span class="setting-label-sub">Show active wired &amp; wireless clients</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowDevices" checked onchange="updateTopologyPref('showDevices', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Offline Devices</span>
+                        <span class="setting-label-sub">Show disconnected cached devices on map</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowOffline" onchange="updateTopologyPref('showOffline', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mn-grp-block" id="topoStylePerfGroup">
+                  <div class="setting-section-header">Quality, Flow &amp; Performance</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item" style="display:flex; flex-direction:column; align-items:stretch; gap:8px;">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Topology Quality</span>
+                        <span class="setting-label-sub">Balance visual richness, packet density &amp; stable 60fps</span>
+                      </div>
+                      <div class="hv-bg-seg topo-seg-group" id="topoQualitySeg" role="radiogroup" aria-label="Topology Quality">
+                        <button type="button" class="hv-bg-btn" data-topo-quality="eco" onclick="updateTopologyPref('quality', 'eco')">Eco</button>
+                        <button type="button" class="hv-bg-btn active" data-topo-quality="balanced" onclick="updateTopologyPref('quality', 'balanced')">Balanced</button>
+                        <button type="button" class="hv-bg-btn" data-topo-quality="high" onclick="updateTopologyPref('quality', 'high')">High</button>
+                        <button type="button" class="hv-bg-btn" data-topo-quality="ultra" onclick="updateTopologyPref('quality', 'ultra')">Ultra</button>
+                      </div>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; flex-direction:column; align-items:stretch; gap:8px;">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Flow Speed</span>
+                        <span class="setting-label-sub">Controls packet pulse speed along active links</span>
+                      </div>
+                      <div class="hv-bg-seg topo-seg-group" id="topoAnimSpeedSeg" role="radiogroup" aria-label="Flow Speed">
+                        <button type="button" class="hv-bg-btn" data-topo-speed="slow" onclick="updateTopologyPref('animSpeed', 'slow')">Slow</button>
+                        <button type="button" class="hv-bg-btn active" data-topo-speed="normal" onclick="updateTopologyPref('animSpeed', 'normal')">Normal</button>
+                        <button type="button" class="hv-bg-btn" data-topo-speed="fast" onclick="updateTopologyPref('animSpeed', 'fast')">Fast</button>
+                      </div>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Flow Animation</span>
+                        <span class="setting-label-sub">Smooth GPU-friendly live packet pulses along links</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetAnimFlow" checked onchange="updateTopologyPref('animMode', this.checked ? 'flowing' : 'off')">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Conduit Glow</span>
+                        <span class="setting-label-sub">Soft luminous halo behind active cables</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowGlow" checked onchange="updateTopologyPref('showGlow', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Auto-Fit Layout</span>
+                        <span class="setting-label-sub">Keep full topology centered when switching screens</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetAutoFit" checked onchange="updateTopologyPref('autoFit', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Minimal Info</span>
+                        <span class="setting-label-sub">Clean name-only nodes for ultra-smooth scrolling</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetCompact" checked onchange="updateTopologyPref('infoDensity', this.checked ? 'compact' : 'full')">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Link Speed Badges</span>
+                        <span class="setting-label-sub">Show Mbps / Gbps labels on cables</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowSpeeds" onchange="updateTopologyPref('showSpeeds', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Latency Badges</span>
+                        <span class="setting-label-sub">Show ping RTT badge on WAN uplink when available</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowLatency" onchange="updateTopologyPref('showLatency', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Port Dots</span>
+                        <span class="setting-label-sub">Show tiny connector dots on link ends</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowAnchors" onchange="updateTopologyPref('showAnchors', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <div id="topoValidationNotice" class="topo-validation-box invalid" style="display:none; margin:0 0 8px;"></div>
+                <div id="topoLayerPortsContainer" class="adb-grouped-list"></div>
+
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Quick Reset</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item setting-clickable-row" onclick="resetSmoothTopologyDefaults()" style="cursor:pointer; display:flex; align-items:center; justify-content:space-between;">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Reset to Smooth Defaults</span>
+                        <span class="setting-label-sub">Minimal boxes, animation off, clean zero-lag layout</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- MODE 2: CUSTOM HOME VIEW SETTINGS -->
+              <div id="hvTabCustom" style="display:none; flex-direction:column;">
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Canvas &amp; Style</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item" id="cwPrefGreetRow" style="display:none; flex-direction:column; align-items:stretch; gap:8px;">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Greeting Name</span>
+                        <span class="setting-label-sub">Leave blank to auto-use your Tailscale user name</span>
+                      </div>
+                      <div style="display:flex; gap:8px; align-items:center;">
+                        <input type="text" id="cwPrefGreetNameInput" class="mh-input" placeholder="Auto from Tailscale" style="flex:1; min-width:0; font-size:12.5px; padding:7px 10px; border-radius:9px;">
+                        <button type="button" class="mn-btn" style="height:34px; padding:0 12px; font-size:11.5px; flex-shrink:0;" onclick="saveCwGreetNameFromSettings()">Save</button>
+                      </div>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Dotted Background</span>
+                        <span class="setting-label-sub">Show subtle dot grid on custom home canvas</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="cwPrefShowDots" checked onchange="setCwPref('showDots', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; flex-direction:column; align-items:stretch; gap:8px;">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Default Widget Background</span>
+                        <span class="setting-label-sub">Applied to new widgets (each widget can override via &bull; settings)</span>
+                      </div>
+                      <div class="hv-bg-seg" id="cwDefaultBgSeg" role="radiogroup">
+                        <button type="button" class="hv-bg-btn active" data-cw-bg="card" onclick="setCwPref('defaultBg', 'card')">Card</button>
+                        <button type="button" class="hv-bg-btn" data-cw-bg="glass" onclick="setCwPref('defaultBg', 'glass')">Glass</button>
+                        <button type="button" class="hv-bg-btn" data-cw-bg="transparent" onclick="setCwPref('defaultBg', 'transparent')">None</button>
+                      </div>
+                    </div>
+                    <div class="setting-row-item setting-clickable-row" onclick="applyCwBgToAll()" style="cursor:pointer; display:flex; align-items:center; justify-content:space-between;">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Apply Style to All Widgets</span>
+                        <span class="setting-label-sub">Update every placed widget to the selected background</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Layout &amp; Widgets</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item setting-clickable-row" onclick="goHomeAndEditWidgets()" style="cursor:pointer; display:flex; align-items:center; justify-content:space-between;">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Edit Home Layout</span>
+                        <span class="setting-label-sub">Jump to Home unlocked so you can drag, resize &amp; add widgets</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                    <div class="setting-row-item setting-clickable-row" onclick="openWidgetLibrary()" style="cursor:pointer; display:flex; align-items:center; justify-content:space-between;">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Add Widget</span>
+                        <span class="setting-label-sub">Browse widgets with 2-column sample previews</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                    <div class="setting-row-item setting-clickable-row" onclick="resetAllCustomWidgets()" style="cursor:pointer; display:flex; align-items:center; justify-content:space-between;">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Restore Default Widgets</span>
+                        <span class="setting-label-sub">Reset canvas back to MaxNet's balanced default layout</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mn-grp-block">
+                  <div class="setting-section-header">Share &amp; Backup</div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item setting-clickable-row" onclick="exportCustomLayoutJson()" style="cursor:pointer; display:flex; align-items:center; justify-content:space-between;">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Export Layout JSON</span>
+                        <span class="setting-label-sub">Download maxnet-hv-timestamp.json to back up or share</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                    <div class="setting-row-item setting-clickable-row" onclick="triggerImportCustomLayout()" style="cursor:pointer; display:flex; align-items:center; justify-content:space-between;">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Import Layout JSON</span>
+                        <span class="setting-label-sub">Apply a shared MaxNet Home Screen layout file</span>
+                      </div>
+                      <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                    </div>
+                    <input type="file" id="cwImportFileInput" accept=".json,application/json" style="display:none;" onchange="handleImportCustomLayoutFile(this)">
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+

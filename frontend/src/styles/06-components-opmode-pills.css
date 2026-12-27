@@ -1,0 +1,2625 @@
+/*! MAXNET Router OS — Reusable Components, OpMode & Pills | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. */
+/* ==============================================================================
+   FEATURE STYLES: NETWORK TOPOLOGY
+   Interactive SVG network canvas, DAGRE layout tree, tooltip HUD, telemetry
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: SETTINGS HUB
+   21 prioritized setting categories, instant search, Android edit modals
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: USB MULTI-WAN
+   4G/5G multi-modem fleet balancing, route metrics, modem restart modal
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: PPPOE SUITE
+   PPPoE Client broadband dialer and multi-client PPPoE Server concentrator
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: WEBHOOKS & ALERTS
+   Telegram, Discord, ntfy.sh instant alert forwarding and trigger toggles
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: NOTIFICATIONS
+   Notification drawer, glowing status dots, real-time toast popups
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: ROOT TERMINAL
+   Integrated xterm.js root shell emulator with WebSocket ttyd session
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: NETWORK & CLIENTS
+   DHCP leases, static IP reservations, interface bridges, ARP tables
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: SYSTEM HEALTH
+   CPU/RAM/Temp gauges, ADB device telemetry, logs viewer, firmware updates
+   ============================================================================== */
+
+
+
+/* ==============================================================================
+   MAXNET SEAMLESS SCROLL & THEME UNIFICATION FIX
+   Prevents background cutoff / dark box at bottom in Light and Dark mode
+   ============================================================================== */
+html {
+  background-color: var(--body-bg-solid, #080808) !important;
+  background: var(--body-bg-solid, #080808) !important;
+  min-height: 100% !important;
+}
+body {
+  background-color: var(--body-bg-solid, #080808) !important;
+  background-image: var(--body-bg-gradient) !important;
+  background-repeat: repeat-y !important;
+  background-size: 100% auto !important;
+  min-height: 100vh !important;
+}
+[data-theme="light"],
+html[data-theme="light"],
+body[data-theme="light"] {
+  background-color: #f4f4f5 !important;
+  background: #f4f4f5 !important;
+  background-image: none !important;
+  color: #09090b !important;
+}
+[data-theme="light"] #dashboardContainer,
+[data-theme="light"] #tabSettings,
+[data-theme="light"] .settings-shell,
+[data-theme="light"] #settingsDetailPageView {
+  background-color: transparent !important;
+}
+[data-theme="dark"],
+html[data-theme="dark"],
+body[data-theme="dark"] {
+  background-color: #080808 !important;
+  background: #080808 !important;
+}
+
+
+/* ==============================================================================
+   FEATURE STYLES: AUTHENTICATION & LOGIN
+   Monochrome login screen, brute-force defense, session token lifecycle
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: LAYOUT & NAVIGATION
+   Floating topbar, responsive side-dock, mobile capsule navigation
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: NETWORK TOPOLOGY
+   Interactive SVG network canvas, DAGRE layout tree, tooltip HUD, telemetry
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: SETTINGS HUB
+   21 prioritized setting categories, instant search, Android edit modals
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: USB MULTI-WAN
+   4G/5G multi-modem fleet balancing, route metrics, modem restart modal
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: PPPOE SUITE
+   PPPoE Client broadband dialer and multi-client PPPoE Server concentrator
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: WEBHOOKS & ALERTS
+   Telegram, Discord, ntfy.sh instant alert forwarding and trigger toggles
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: NOTIFICATIONS
+   Notification drawer, glowing status dots, real-time toast popups
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: ROOT TERMINAL
+   Integrated xterm.js root shell emulator with WebSocket ttyd session
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: NETWORK & CLIENTS
+   DHCP leases, static IP reservations, interface bridges, ARP tables
+   ============================================================================== */
+
+
+/* ==============================================================================
+   FEATURE STYLES: SYSTEM HEALTH
+   CPU/RAM/Temp gauges, ADB device telemetry, logs viewer, firmware updates
+   ============================================================================== */
+
+
+
+/* ==============================================================================
+   MAXNET SEAMLESS SCROLL & THEME UNIFICATION FIX
+   Prevents background cutoff / dark box at bottom in Light and Dark mode
+   ============================================================================== */
+html {
+  background-color: var(--body-bg-solid, #080808) !important;
+  background: var(--body-bg-solid, #080808) !important;
+  min-height: 100% !important;
+}
+body {
+  background-color: var(--body-bg-solid, #080808) !important;
+  background-image: var(--body-bg-gradient) !important;
+  background-repeat: repeat-y !important;
+  background-size: 100% auto !important;
+  min-height: 100vh !important;
+}
+[data-theme="light"],
+html[data-theme="light"],
+body[data-theme="light"] {
+  background-color: #f4f4f5 !important;
+  background: #f4f4f5 !important;
+  background-image: none !important;
+  color: #09090b !important;
+}
+[data-theme="light"] #dashboardContainer,
+[data-theme="light"] #tabSettings,
+[data-theme="light"] .settings-shell,
+[data-theme="light"] #settingsDetailPageView {
+  background-color: transparent !important;
+}
+[data-theme="dark"],
+html[data-theme="dark"],
+body[data-theme="dark"] {
+  background-color: #080808 !important;
+  background: #080808 !important;
+}
+
+.system-time-field-row {
+  align-items: center;
+  border-bottom: 1px solid var(--border-sub, rgba(148, 163, 184, 0.12)) !important;
+}
+.system-time-control {
+  width: min(100%, 360px);
+  min-width: 0;
+}
+.system-time-control > .mh-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.system-timezone-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+.system-ntp-section {
+  padding: 14px;
+  border-top: 1px solid var(--border-sub, rgba(148, 163, 184, 0.12));
+}
+.system-ntp-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.system-ntp-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+.system-ntp-actions .round-action-btn {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0;
+}
+.system-ntp-actions .system-ntp-reset { color: var(--text-dim); }
+.system-ntp-actions .system-ntp-reset:hover { color: var(--text-main); }
+.system-ntp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.system-ntp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 36px;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.system-ntp-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.system-ntp-remove {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  padding: 0;
+}
+#systemNtpServersList .system-ntp-remove svg {
+  width: 12px;
+  height: 12px;
+}
+.system-ntp-remove svg,
+.system-ntp-heading .round-action-btn svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.system-time-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 14px 14px;
+}
+@media (max-width: 640px) {
+  .system-time-field-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px 8px !important;
+  }
+  .system-time-control,
+  .system-time-control.setting-control-col {
+    width: 100%;
+    min-width: 0;
+    justify-content: stretch;
+  }
+  .system-timezone-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .system-ntp-section {
+    padding: 12px 8px;
+  }
+  .system-time-actions {
+    padding: 10px 8px 14px;
+  }
+  .system-time-actions .mh-btn {
+    width: 100%;
+  }
+}
+
+/* Responsive viewport-centered mobile modals with smooth spring transitions; lift only when soft keyboard is open. */
+@media (max-width: 640px) {
+  .android-modal-overlay:not(#topoNodeDetailOverlay),
+  #notificationCenterOverlay.android-modal-overlay {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100dvh !important;
+    align-items: center !important;
+    justify-content: center !important;
+    padding: max(14px, env(safe-area-inset-top, 14px)) 12px max(14px, env(safe-area-inset-bottom, 14px)) !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  body.kbd-open .android-modal-overlay:not(#topoNodeDetailOverlay) {
+    top: var(--maxnet-modal-top, 0px) !important;
+    bottom: auto !important;
+    height: var(--maxnet-modal-vh, 100dvh) !important;
+    align-items: flex-start !important;
+    padding: max(12px, env(safe-area-inset-top, 12px)) 12px 12px !important;
+  }
+  .android-modal-card,
+  #notificationCenterOverlay .android-modal-card {
+    width: min(460px, 100%) !important;
+    max-width: 100% !important;
+    max-height: calc(var(--maxnet-modal-vh, 100dvh) - max(28px, env(safe-area-inset-top, 14px) + 14px)) !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    padding-bottom: env(safe-area-inset-bottom, 0px) !important;
+    border-radius: 20px !important;
+    overflow: hidden !important;
+    overscroll-behavior: contain;
+    box-sizing: border-box !important;
+    background: var(--card-bg, #121622) !important;
+    border: 1px solid var(--border-main, rgba(255,255,255,0.12)) !important;
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.36) !important;
+  }
+  .android-modal-header,
+  .android-modal-footer {
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+  .android-modal-header {
+    padding: 14px 16px 10px !important;
+  }
+  .android-modal-title,
+  .android-modal-desc {
+    overflow-wrap: anywhere;
+  }
+  .android-modal-body {
+    min-height: 0;
+    max-width: 100%;
+    padding: 12px 16px 14px !important;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    box-sizing: border-box;
+  }
+  .android-modal-footer {
+    flex-wrap: wrap;
+    padding: 10px 16px !important;
+    padding-bottom: max(10px, env(safe-area-inset-bottom, 0px)) !important;
+  }
+  .android-modal-card :is(input, select, textarea, button, .mh-btn) {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .android-modal-card :is(input, select, textarea) {
+    min-width: 0;
+    scroll-margin-block: 12px;
+  }
+  [data-theme="light"] .android-modal-card {
+    background: #fff !important;
+    border-color: #e2e8f0 !important;
+    box-shadow: 0 18px 40px rgba(15, 23, 42, 0.14) !important;
+  }
+}
+
+#topoNodeDetailOverlay.android-modal-overlay {
+  animation: none !important;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+#topoNodeDetailOverlay.android-modal-overlay.active { opacity: 1; }
+#topoNodeDetailOverlay.android-modal-overlay .android-modal-card {
+  animation: none !important;
+  transform: translateY(-7px) scale(0.99);
+  opacity: 0.98;
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 180ms ease;
+}
+#topoNodeDetailOverlay.android-modal-overlay.active .android-modal-card {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+}
+.topo-selected-box > rect:first-of-type {
+  stroke: #38bdf8 !important;
+  stroke-width: 2 !important;
+}
+[data-theme="light"] .topo-selected-box > rect:first-of-type {
+  stroke: #0284c7 !important;
+  stroke-width: 2 !important;
+}
+.android-modal-close-round {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border-main, rgba(255,255,255,0.14));
+  border-radius: 50%;
+  color: var(--text-main);
+  background: var(--card-inner, rgba(255,255,255,0.04));
+  cursor: pointer;
+  transition: background 140ms ease, transform 140ms ease, border-color 140ms ease;
+}
+.android-modal-close-round:hover {
+  background: var(--card-hover, rgba(255,255,255,0.08));
+  transform: rotate(90deg);
+}
+.android-modal-close-round svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.topo-quick-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.topo-quick-info-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border-sub, rgba(148,163,184,0.14));
+  border-radius: 10px;
+  background: var(--card-inner, rgba(255,255,255,0.025));
+}
+.topo-quick-info-item svg {
+  flex: 0 0 17px;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: var(--text-dim);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.topo-quick-info-copy { min-width: 0; }
+.topo-quick-info-label {
+  display: block;
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.topo-quick-info-value {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  color: #38bdf8;
+  font: 600 11.5px/1.35 var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-theme="light"] .topo-quick-info-item {
+  background: #f8fafc;
+  border-color: #e2e8f0;
+}
+[data-theme="light"] .topo-quick-info-value {
+  color: #0284c7;
+}
+@media (max-width: 380px) {
+  .topo-quick-info-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Focused styling for the settings editor: avoid the inherited footer separator. */
+#settingEditModalCard {
+  position: relative;
+}
+#settingEditModalCard .setting-edit-modal-header {
+  position: relative;
+  padding-right: 48px;
+}
+#settingEditModalCard .setting-edit-modal-close {
+  position: absolute;
+  top: 16px;
+  right: 18px;
+  color: #fda4af;
+  border-color: rgba(251, 113, 133, 0.28);
+  background: rgba(251, 113, 133, 0.09);
+}
+#settingEditModalCard .setting-edit-modal-close:hover {
+  color: #fb7185;
+  border-color: rgba(251, 113, 133, 0.5);
+  background: rgba(251, 113, 133, 0.16);
+}
+#settingEditModalCard .setting-edit-modal-footer,
+[data-theme="light"] #settingEditModalCard .setting-edit-modal-footer {
+  border-top: 0 !important;
+  background: transparent !important;
+  padding-top: 8px;
+}
+[data-theme="light"] #settingEditModalCard .setting-edit-modal-close {
+  color: #e11d48;
+  border-color: rgba(225, 29, 72, 0.22);
+  background: rgba(225, 29, 72, 0.06);
+}
+[data-theme="light"] #settingEditModalCard .setting-edit-modal-close:hover {
+  color: #be123c;
+  border-color: rgba(225, 29, 72, 0.38);
+  background: rgba(225, 29, 72, 0.12);
+}
+@media (max-width: 640px) {
+  #settingEditModalCard .setting-edit-modal-header { padding-right: 92px !important; }
+  #settingEditModalCard .setting-edit-modal-actions { top: 10px; right: 10px; }
+}
+
+/* Compact settings editor inheriting unified modal spring animations. */
+#settingEditModalCard {
+  width: min(420px, calc(100vw - 32px)) !important;
+  border-radius: 24px !important;
+}
+#settingEditModalCard .setting-edit-modal-header {
+  padding: 15px 18px 7px !important;
+}
+#settingEditModalCard .android-modal-body {
+  padding: 7px 18px 13px !important;
+  gap: 8px !important;
+}
+#settingEditModalCard .setting-edit-modal-actions {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  z-index: 2;
+}
+#settingEditModalCard .setting-edit-modal-actions .android-modal-close-round {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  flex-basis: 32px;
+}
+#settingEditModalCard .setting-edit-modal-save {
+  display: inline-flex;
+  width: auto;
+  min-width: 32px;
+  flex-basis: auto;
+  gap: 6px;
+  padding: 0 10px;
+  color: #082f49;
+  border-color: rgba(56, 189, 248, 0.38);
+  background: #38bdf8;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+#settingEditModalCard .setting-edit-modal-actions .setting-edit-modal-save {
+  flex: 0 0 32px;
+  width: 32px;
+  padding: 0;
+}
+#settingEditModalCard .setting-edit-modal-save span { display: none; }
+#settingEditModalCard .setting-edit-modal-save svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#settingEditModalCard .setting-edit-modal-save:hover {
+  background: #7dd3fc;
+  transform: translateY(-1px);
+}
+#settingEditModalCard .setting-edit-modal-save:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+#settingEditModalCard .setting-edit-modal-close {
+  position: static;
+  color: #fda4af;
+  border-color: rgba(251, 113, 133, 0.28);
+  background: rgba(251, 113, 133, 0.09);
+}
+#settingEditModalCard .setting-edit-modal-close:hover {
+  color: #fb7185;
+  border-color: rgba(251, 113, 133, 0.5);
+  background: rgba(251, 113, 133, 0.16);
+}
+#settingEditModalCard .setting-edit-modal-footer,
+#settingEditModalCard .setting-edit-modal-footer::before,
+#settingEditModalCard .setting-edit-modal-footer::after {
+  display: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  content: none !important;
+}
+[data-theme="light"] #settingEditModalCard .setting-edit-modal-close {
+  color: #e11d48;
+  border-color: rgba(225, 29, 72, 0.22);
+  background: rgba(225, 29, 72, 0.06);
+}
+[data-theme="light"] #settingEditModalCard .setting-edit-modal-close:hover {
+  color: #be123c;
+  border-color: rgba(225, 29, 72, 0.38);
+  background: rgba(225, 29, 72, 0.12);
+}
+@media (max-width: 640px) {
+  #settingEditModalCard {
+    width: 100% !important;
+  }
+  #settingEditModalCard .setting-edit-modal-header { padding: 14px 14px 6px !important; }
+  #settingEditModalCard .android-modal-body { padding: 7px 14px 12px !important; }
+  #settingEditModalCard .setting-edit-modal-actions { top: 9px; right: 9px; }
+}
+
+/* MAXNET-native select styling; keep the browser's accessible keyboard behavior. */
+select,
+select.mh-input,
+.settings-card select {
+  appearance: none;
+  -webkit-appearance: none;
+  min-height: 36px;
+  padding-right: 34px !important;
+  border: 1px solid var(--border-main, rgba(148, 163, 184, 0.2)) !important;
+  border-radius: 9px !important;
+  color: var(--text-main) !important;
+  background-color: var(--card-inner, #171923) !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='m5 7 5 5 5-5' fill='none' stroke='%2394a3b8' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 15px;
+  cursor: pointer;
+}
+select option {
+  color: var(--text-main, #f4f4f5);
+  background: var(--panel, #13151f);
+}
+[data-theme="light"] select,
+[data-theme="light"] select.mh-input,
+[data-theme="light"] .settings-card select {
+  background-color: #fff !important;
+  border-color: #cbd5e1 !important;
+}
+
+/* Timezone chooser and compact time-setting rows match the rest of Settings. */
+.system-time-settings .system-time-field-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 14px !important;
+  border-bottom: 1px solid var(--border-sub, rgba(148, 163, 184, 0.12)) !important;
+}
+.system-timezone-control { position: relative; width: min(100%, 360px); min-width: 0; }
+.system-timezone-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  text-align: left;
+  cursor: pointer;
+}
+.system-select-chevron {
+  flex: 0 0 10px;
+  width: 10px;
+  height: 10px;
+  border-right: 1.5px solid var(--text-dim);
+  border-bottom: 1.5px solid var(--text-dim);
+  transform: translateY(-2px) rotate(45deg);
+}
+.system-timezone-menu {
+  position: relative;
+  z-index: 30;
+  top: auto;
+  left: auto;
+  right: auto;
+  margin-top: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px;
+  border: 1px solid var(--border-main, rgba(148,163,184,.2));
+  border-radius: 10px;
+  background: var(--panel, #13151f);
+  box-shadow: 0 12px 28px rgba(0,0,0,.3);
+}
+.system-timezone-menu[hidden] { display: none !important; }
+.system-timezone-options { max-height: 190px; overflow: auto; display: flex; flex-direction: column; gap: 3px; }
+.system-timezone-option {
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-main);
+  font: 11px var(--font-mono);
+  text-align: left;
+  cursor: pointer;
+}
+.system-timezone-option:hover,
+.system-timezone-option:focus-visible { background: var(--card-hover, rgba(148,163,184,.12)); }
+.system-timezone-empty { padding: 8px; color: var(--text-dim); font-size: 11px; }
+.system-timezone-custom-row { display: grid; grid-template-columns: minmax(0,1fr) 34px; gap: 7px; padding-top: 7px; border-top: 1px solid var(--border-sub, rgba(148,163,184,.12)); }
+.system-ntp-row { grid-template-columns: minmax(0,1fr) 34px; }
+.system-ntp-row .system-ntp-input { min-height: 34px; padding: 6px 10px; font: 11px var(--font-mono); }
+.system-ntp-section { padding: 10px 14px; }
+.system-time-actions { padding: 10px 14px 4px; }
+@media (max-width: 640px) {
+  .system-time-settings .system-time-field-row { align-items: stretch; flex-direction: column; gap: 7px; padding: 10px 12px !important; }
+  .system-timezone-control { width: 100%; }
+  .system-ntp-section { padding: 10px 12px; }
+  .system-time-actions { justify-content: flex-end; padding: 10px 12px 2px; }
+  .system-time-actions .mh-btn { width: auto; }
+}
+
+/* Notification descriptions stay readable and left-aligned at tablet breakpoints. */
+#notificationsListPageContainer,
+#notificationsListPageContainer .setting-row-item,
+#notificationsListPageContainer .setting-label-sub {
+  text-align: left !important;
+}
+#notificationsListPageContainer .setting-label-sub { display: block; width: 100%; }
+#notificationsListPageContainer {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+#notificationsListPageContainer .dm-group-list > .mn-notif-item:last-child {
+  border-bottom: none !important;
+}
+
+/* The fixed topology toolbar is a solid surface instead of showing the canvas through it. */
+.topo-top-bar {
+  background: #11131b !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+[data-theme="light"] .topo-top-bar {
+  background: #ffffff !important;
+  background-image: none !important;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.package-search-state {
+  padding: 18px;
+  color: var(--text-dim);
+  font: 11px/1.5 var(--font-mono);
+  text-align: center;
+}
+.package-search-state.is-error { color: #ef4444; }
+
+/* Keep the topology canvas unobstructed; Settings uses its own solid search bar. */
+.topo-top-bar,
+[data-theme="light"] .topo-top-bar {
+  background: transparent !important;
+  background-image: none !important;
+  border-bottom: 0 !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.settings-search-bar,
+[data-theme="dark"] .settings-search-bar {
+  background: #15171d !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+[data-theme="light"] .settings-search-bar {
+  background: #ffffff !important;
+  background-image: none !important;
+}
+
+/* Header actions occupy their own row, so they cannot collide with long titles. */
+#settingEditModalCard {
+  padding: 0 !important;
+}
+#settingEditModalCard .setting-edit-modal-header {
+  padding: 12px 14px 6px !important;
+}
+#settingEditModalCard .setting-edit-modal-header .setting-edit-modal-topline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+#settingEditModalCard .setting-edit-modal-topline > .android-modal-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+#settingEditModalCard .setting-edit-modal-actions {
+  position: static;
+  flex: 0 0 auto;
+  gap: 8px;
+  margin-left: auto !important;
+}
+#settingEditModalCard .setting-edit-modal-actions .android-modal-close-round {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  flex-basis: 40px;
+}
+#settingEditModalCard .setting-edit-modal-actions .setting-edit-modal-save svg,
+#settingEditModalCard .setting-edit-modal-actions .setting-edit-modal-close svg {
+  width: 18px;
+  height: 18px;
+}
+#settingEditModalCard #settingModalDesc { display: none !important; }
+#settingEditModalCard .setting-edit-modal-save {
+  color: #e4e4e7 !important;
+  border-color: rgba(255,255,255,.16) !important;
+  background: #292b31 !important;
+}
+#settingEditModalCard .setting-edit-modal-save:hover {
+  color: #ffffff !important;
+  border-color: rgba(255,255,255,.25) !important;
+  background: #383a40 !important;
+}
+[data-theme="light"] #settingEditModalCard .setting-edit-modal-save {
+  color: #27272a !important;
+  border-color: rgba(24,24,27,.16) !important;
+  background: #f1f1f2 !important;
+}
+[data-theme="light"] #settingEditModalCard .setting-edit-modal-save:hover {
+  color: #18181b !important;
+  border-color: rgba(24,24,27,.24) !important;
+  background: #e4e4e7 !important;
+}
+#settingEditModalCard .setting-edit-modal-header { padding-right: 14px !important; }
+@media (max-width: 640px) {
+  #settingEditModalCard .setting-edit-modal-header {
+    padding: 10px 12px 5px !important;
+  }
+  #settingEditModalCard .android-modal-body {
+    padding: 6px 12px 10px !important;
+  }
+  #settingEditModalCard .setting-edit-modal-topline {
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  #settingEditModalCard .setting-edit-modal-topline > .android-modal-title {
+    font-size: 13px;
+  }
+}
+
+.settings-subnav-bar,
+[data-theme="dark"] .settings-subnav-bar {
+  background: #15171d !important;
+  background-image: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+[data-theme="light"] .settings-subnav-bar {
+  background: #ffffff !important;
+  background-image: none !important;
+}
+
+.topo-details-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  width: 100%;
+}
+.topo-detail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 9px 4px;
+  border-bottom: 1px solid var(--border-sub, rgba(148,163,184,.12));
+}
+.topo-detail-row:last-child { border-bottom: 0; }
+.topo-detail-icon {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: #38bdf8;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.topo-detail-copy {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.topo-detail-label {
+  color: var(--text-main);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: -0.1px;
+  white-space: nowrap;
+}
+.topo-detail-value {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  color: #38bdf8;
+  font: 600 11.5px/1.35 var(--font-mono);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+[data-theme="light"] .topo-detail-value {
+  color: #0284c7;
+}
+.topo-detail-sub {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  font: 10px/1.35 var(--font-mono);
+  text-align: right;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+}
+@media (max-width: 380px) {
+  .topo-detail-copy { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .topo-detail-value, .topo-detail-sub { grid-column: 1; justify-content: flex-start; text-align: left; }
+}
+
+.system-time-settings .system-time-sync-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.system-time-settings .system-time-sync-row .toggle-wrap-cell {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.system-time-settings .system-time-field-row.setting-clickable-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+}
+.system-time-settings .setting-arrow-col {
+  display: flex;
+  flex: 0 0 28px;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  color: var(--text-dim);
+}
+.system-time-settings .setting-arrow-col svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.system-ntp-value {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-main);
+  font: 11px/1.4 var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.system-time-settings .system-ntp-list { gap: 4px; }
+.system-time-settings .system-ntp-row {
+  min-height: 36px;
+  padding: 2px 0 2px 10px;
+  border-bottom: 1px solid var(--border-sub, rgba(148,163,184,.1));
+}
+.system-time-settings .system-ntp-row:last-child { border-bottom: 0; }
+#settingModalBody .system-timezone-options {
+  max-height: min(52vh, 360px);
+  margin-top: 8px;
+  overflow-y: auto;
+}
+.repeater-hidden-network-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 11px 14px;
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+}
+.repeater-hidden-network-action > span:last-child { color: var(--text-dim); font-size: 18px; }
+.repeater-active-box {
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: rgba(56, 189, 248, 0.06);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+.repeater-active-box.is-online {
+  border-color: rgba(16, 185, 129, 0.34);
+  background: rgba(16, 185, 129, 0.07);
+}
+.repeater-active-box.is-error {
+  border-color: rgba(244, 63, 94, 0.42);
+  background: rgba(244, 63, 94, 0.08);
+}
+[data-theme="light"] .repeater-active-box {
+  background: rgba(2, 132, 199, 0.06);
+  border-color: rgba(2, 132, 199, 0.25);
+}
+[data-theme="light"] .repeater-active-box.is-online {
+  background: rgba(5, 150, 105, 0.07);
+  border-color: rgba(5, 150, 105, 0.28);
+}
+[data-theme="light"] .repeater-active-box.is-error {
+  background: rgba(225, 29, 72, 0.06);
+  border-color: rgba(225, 29, 72, 0.32);
+}
+.repeater-active-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.repeater-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+.repeater-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #10b981);
+  transition: width 0.35s ease;
+}
+.repeater-auth-error-banner {
+  margin-top: 9px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fb7185;
+  background: rgba(244, 63, 94, 0.12);
+  border: 1px solid rgba(244, 63, 94, 0.26);
+}
+[data-theme="light"] .repeater-auth-error-banner {
+  color: #be123c;
+  background: rgba(225, 29, 72, 0.08);
+  border-color: rgba(225, 29, 72, 0.28);
+}
+.repeater-net-row {
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border-sub);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: background 0.16s ease;
+}
+.repeater-net-row:hover { background: rgba(148, 163, 184, 0.06); }
+.repeater-net-row.is-connected {
+  background: var(--mn-accent-soft, rgba(249, 115, 22, 0.08));
+  border-left: 3px solid var(--mn-accent, #f97316);
+}
+.repeater-net-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.repeater-mirror-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-sub);
+  background: rgba(148, 163, 184, 0.06);
+  cursor: pointer;
+  font-size: 12px;
+}
+.repeater-mirror-toggle input { margin-top: 3px; accent-color: var(--mn-accent, #f97316); flex-shrink: 0; }
+.repeater-mirror-toggle strong { display: block; color: var(--text-main); font-size: 12px; }
+.repeater-mirror-toggle small { display: block; color: var(--text-dim); font-size: 11px; line-height: 1.35; margin-top: 2px; }
+.repeater-modal-inline-error {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fb7185;
+  background: rgba(244, 63, 94, 0.12);
+  border: 1px solid rgba(244, 63, 94, 0.28);
+}
+[data-theme="light"] .repeater-modal-inline-error {
+  color: #be123c;
+  background: rgba(225, 29, 72, 0.08);
+  border-color: rgba(225, 29, 72, 0.28);
+}
+@media (max-width: 640px) {
+  .system-time-settings .system-time-sync-row {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px !important;
+  }
+  .system-time-settings .system-time-field-row.setting-clickable-row {
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px !important;
+  }
+}
+.topo-round-btn.btn-add-node { color: var(--text-main); }
+.topo-round-btn.btn-add-node:hover { color: var(--text-main); border-color: var(--border-main); }
+.topo-add-node-note { color: var(--text-dim); font-size: 11px; line-height: 1.45; }
+.topo-manual-device-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  width: 100%;
+}
+@media (max-width: 480px) {
+  .topo-manual-device-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Clean topology links - remove cable floating pill boxes */
+.topo-edge-speed-pill {
+  display: none !important;
+}
+
+/* ==========================================================================
+   SLEEK CYBERPUNK TOPOLOGY NODE DETAIL MODAL (MATCHES SETTINGS UI EXACTLY)
+   ========================================================================== */
+#topoNodeDetailOverlay.android-modal-overlay {
+  padding: 16px !important;
+  display: none;
+  align-items: center !important;
+  justify-content: center !important;
+  z-index: 99999 !important;
+}
+
+#topoNodeDetailCard {
+  padding: 0 !important;
+  max-width: 420px !important;
+  width: min(420px, calc(100vw - 24px)) !important;
+  background: var(--card-bg, #111113) !important;
+  border: 1px solid var(--border-main, rgba(255, 255, 255, 0.08)) !important;
+  border-radius: 24px !important;
+  box-shadow: var(--shadow-dock, 0 16px 40px rgba(0, 0, 0, 0.7)) !important;
+  overflow: hidden !important;
+  margin: 0 auto !important;
+  display: flex !important;
+  flex-direction: column !important;
+  box-sizing: border-box !important;
+}
+
+[data-theme="light"] #topoNodeDetailOverlay.android-modal-overlay {
+  background: rgba(15, 23, 42, 0.35) !important;
+}
+[data-theme="light"] #topoNodeDetailCard {
+  background: #ffffff !important;
+  border: 1px solid rgba(0, 0, 0, 0.08) !important;
+  box-shadow: 0 16px 32px rgba(0, 0, 0, 0.12) !important;
+  padding: 0 !important;
+}
+
+#topoNodeDetailCard .card-badge {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  font-size: 9px !important;
+  font-weight: 800 !important;
+  padding: 1.5px 6px !important;
+  border-radius: 4px !important;
+  line-height: 1.2 !important;
+}
+
+#topoNodeDetailCard .android-modal-header {
+  padding: 9px 12px 8px !important;
+  border-bottom: 1px solid var(--border-sub, rgba(255, 255, 255, 0.06)) !important;
+  background: transparent !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+[data-theme="light"] #topoNodeDetailCard .android-modal-header {
+  border-bottom-color: rgba(0, 0, 0, 0.06) !important;
+}
+
+#topoNodeDetailCard .android-modal-body {
+  padding: 2px 12px 10px !important;
+  max-height: 70vh !important;
+  overflow-y: auto !important;
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0 !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+#topoNodeDetailCard .android-modal-close-round {
+  width: 24px !important;
+  height: 24px !important;
+  min-width: 24px !important;
+  min-height: 24px !important;
+  max-width: 24px !important;
+  max-height: 24px !important;
+  border-radius: 50% !important;
+  -webkit-border-radius: 50% !important;
+  background: rgba(255, 255, 255, 0.12) !important;
+  border: 1px solid rgba(255, 255, 255, 0.22) !important;
+  color: #e4e4e7 !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  padding: 0 !important;
+  cursor: pointer !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3) !important;
+  transition: all 0.15s ease !important;
+  flex: 0 0 24px !important;
+  box-sizing: border-box !important;
+}
+#topoNodeDetailCard .android-modal-close-round svg {
+  width: 13px !important;
+  height: 13px !important;
+  stroke: currentColor !important;
+  stroke-width: 2.2 !important;
+  stroke-linecap: round !important;
+  display: block !important;
+}
+#topoNodeDetailCard .android-modal-close-round:hover {
+  background: rgba(255, 255, 255, 0.24) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.38) !important;
+  transform: rotate(90deg) !important;
+}
+[data-theme="light"] #topoNodeDetailCard .android-modal-close-round {
+  background: rgba(0, 0, 0, 0.08) !important;
+  border-color: rgba(0, 0, 0, 0.16) !important;
+  color: #374151 !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08) !important;
+}
+[data-theme="light"] #topoNodeDetailCard .android-modal-close-round:hover {
+  background: rgba(0, 0, 0, 0.16) !important;
+  color: #111827 !important;
+  border-color: rgba(0, 0, 0, 0.28) !important;
+}
+
+/* TOPBAR THEME TOGGLE */
+[data-theme="light"] #topoThemeSun {
+  display: block !important;
+}
+[data-theme="light"] #topoThemeMoon {
+  display: none !important;
+}
+html:not([data-theme="light"]) #topoThemeSun {
+  display: none !important;
+}
+html:not([data-theme="light"]) #topoThemeMoon {
+  display: block !important;
+}
+
+/* PREVENT UNNECESSARY SCROLLBAR IN LOGIN SCREEN */
+#loginScreen,
+.login-screen-shell {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+  overflow: hidden !important;
+  box-sizing: border-box !important;
+}
+html.login-active,
+body.login-active {
+  overflow: hidden !important;
+  height: 100dvh !important;
+  max-height: 100dvh !important;
+}
+
+#topoNodeDetailIconBox {
+  width: 24px !important;
+  height: 24px !important;
+  border-radius: 6px !important;
+  background: rgba(255, 255, 255, 0.05) !important;
+  color: var(--text-main, #ffffff) !important;
+  border: 1px solid var(--border-sub, rgba(255, 255, 255, 0.06)) !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+[data-theme="light"] #topoNodeDetailIconBox {
+  background: rgba(0, 0, 0, 0.04) !important;
+  border-color: rgba(0, 0, 0, 0.06) !important;
+  color: var(--text-main, #09090b) !important;
+}
+
+.topo-info-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.topo-info-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3.5px 0 !important;
+  border-bottom: 1px solid var(--border-sub, rgba(255, 255, 255, 0.05)) !important;
+  gap: 8px;
+  min-width: 0;
+}
+.topo-info-row:last-child {
+  border-bottom: none !important;
+}
+[data-theme="light"] .topo-info-row {
+  border-bottom-color: rgba(0, 0, 0, 0.05) !important;
+}
+
+.topo-info-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim, #71717a) !important;
+  white-space: nowrap;
+}
+.topo-info-label svg {
+  width: 12px;
+  height: 12px;
+  stroke: var(--text-dim, #71717a);
+  fill: none;
+  stroke-width: 2;
+  flex-shrink: 0;
+}
+
+.topo-info-val {
+  font-size: 11px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--text-main, #ffffff) !important;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+[data-theme="light"] .topo-info-val {
+  color: var(--text-main, #09090b) !important;
+}
+
+.topo-copy-btn {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text-dim, #71717a);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 3px;
+  transition: color 0.15s, background 0.15s;
+}
+.topo-copy-btn:hover {
+  color: var(--text-main, #ffffff);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.he160-inline-notice {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.08);
+  color: var(--text-main, #f4f4f5);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.he160-inline-notice.is-info {
+  border-color: rgba(6, 182, 212, 0.35);
+  background: rgba(6, 182, 212, 0.08);
+}
+.he160-inline-notice.is-ok {
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.08);
+}
+[data-theme="light"] .he160-inline-notice {
+  color: #18181b;
+  background: rgba(245, 158, 11, 0.11);
+}
+.he160-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+.he160-quick-btn {
+  border: 1px solid rgba(6, 182, 212, 0.45);
+  background: rgba(6, 182, 212, 0.14);
+  color: #06b6d4;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+}
+.he160-quick-btn:hover {
+  background: rgba(6, 182, 212, 0.24);
+}
+[data-theme="light"] .he160-quick-btn {
+  color: #0e7490;
+}
+
+.wifi5-diag-popup-list {
+  display: flex;
+  flex-direction: column;
+}
+.wifi5-diag-popup-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--border-sub, rgba(255, 255, 255, 0.07));
+}
+.wifi5-diag-popup-row:last-child {
+  border-bottom: none;
+}
+[data-theme="light"] .wifi5-diag-popup-row {
+  border-bottom-color: rgba(15, 23, 42, 0.08);
+}
+.wifi5-diag-popup-k {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim, #94a3b8);
+  flex-shrink: 0;
+}
+.wifi5-diag-popup-v {
+  font-size: 12px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--text-main, #f4f4f5);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+[data-theme="light"] .wifi5-diag-popup-v {
+  color: #0f172a;
+}
+
+
+/* ==============================================================================
+   MAXNET UNIFIED SURFACE & CAPSULE DESIGN SYSTEM (v3 - FULL A-TO-Z UI)
+   Unified AMOLED Dark (#000000) + Crisp Light (#f4f5f7) across Login, Topology,
+   Settings Hub, all 33 Settings Pages, Dynamic Lists, and all 17 Modals.
+   ============================================================================== */
+:root,
+[data-theme="dark"],
+html[data-theme="dark"],
+body[data-theme="dark"] {
+  --bg: #000000;
+  --body-bg-solid: #000000;
+  --body-bg-gradient: none;
+  --panel: #0e1014;
+  --panel-inner: #15181e;
+  --card: #0e1014;
+  --card-bg: #0e1014;
+  --card-inner: #15181e;
+  --card-hover: #1b1f27;
+  --border-main: #1f242d;
+  --border-sub: #171b22;
+  --border-glow: #2d3440;
+  --text-main: #f3f5f8;
+  --text-muted: #9aa3b2;
+  --text-dim: #687282;
+  --logo-cutout: #000000;
+  --mn-accent: #f97316;
+  --mn-accent-soft: rgba(249, 115, 22, 0.15);
+  --mn-accent-border: rgba(249, 115, 22, 0.40);
+  --mn-warn: #f59e0b;
+  --mn-warn-soft: rgba(245, 158, 11, 0.14);
+  --mn-danger: #ef4444;
+  --mn-danger-soft: rgba(239, 68, 68, 0.14);
+  --mn-danger-border: rgba(239, 68, 68, 0.32);
+  --radius-xl: 20px;
+  --radius-lg: 14px;
+  --radius-md: 10px;
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.45);
+  --shadow-dock: 0 14px 36px rgba(0, 0, 0, 0.72);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+[data-theme="light"],
+html[data-theme="light"],
+body[data-theme="light"] {
+  --bg: #f4f5f7;
+  --body-bg-solid: #f4f5f7;
+  --body-bg-gradient: none;
+  --panel: #ffffff;
+  --panel-inner: #f8f9fb;
+  --card: #ffffff;
+  --card-bg: #ffffff;
+  --card-inner: #f8f9fb;
+  --card-hover: #f1f3f6;
+  --border-main: #e6e8ec;
+  --border-sub: #eef0f4;
+  --border-glow: #d4d8df;
+  --text-main: #111418;
+  --text-muted: #5c6573;
+  --text-dim: #848d9b;
+  --logo-cutout: #f4f5f7;
+  --mn-warn: #d97706;
+  --mn-warn-soft: rgba(217, 119, 6, 0.12);
+  --mn-danger: #dc2626;
+  --mn-danger-soft: rgba(220, 38, 38, 0.09);
+  --mn-danger-border: rgba(220, 38, 38, 0.24);
+  --shadow-card: 0 2px 8px rgba(17, 20, 24, 0.04);
+  --shadow-dock: 0 12px 32px rgba(17, 20, 24, 0.12);
+}
+
+/* Global Canvas & Scroll Grounding */
+[data-theme="dark"],
+html[data-theme="dark"],
+body[data-theme="dark"] {
+  background-color: #000000 !important;
+  background: #000000 !important;
+}
+
+[data-theme="light"],
+html[data-theme="light"],
+body[data-theme="light"] {
+  background-color: #f4f5f7 !important;
+  background: #f4f5f7 !important;
+  color: #111418 !important;
+}
+
+/* ==================== LOGIN SCREEN SURFACE CARD ==================== */
+.mn-login-card {
+  width: 100%;
+  max-width: 380px;
+  margin: auto;
+  padding: 28px 24px 24px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-main);
+  border-radius: 24px;
+  box-shadow: var(--shadow-dock);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.login-submit-btn {
+  height: 44px;
+  padding: 0 20px !important;
+  border-radius: 999px !important;
+  background: var(--mn-accent) !important;
+  border: 1px solid var(--mn-accent) !important;
+  color: #ffffff !important;
+  font-family: var(--font-family) !important;
+  font-size: 14px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.02em !important;
+  text-transform: none !important;
+  transition: opacity 0.15s ease, transform 0.12s ease !important;
+}
+
+.login-submit-btn:hover {
+  opacity: 0.92;
+}
+
+.login-submit-btn:active {
+  transform: scale(0.99);
+}
+
+#loginScreen .btn-header-action {
+  width: 38px !important;
+  height: 38px !important;
+  border-radius: 999px !important;
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-main) !important;
+  color: var(--text-main) !important;
+}
+
+/* ==================== SETTINGS SHELL & FLOATING CAPSULE BARS ==================== */
+#tabSettings {
+  padding: calc(12px + var(--safe-top)) 14px calc(92px + var(--safe-bottom)) 14px !important;
+}
+
+.settings-shell {
+  max-width: 680px;
+}
+
+.settings-search-wrap {
+  top: calc(10px + var(--safe-top)) !important;
+  margin-bottom: 14px !important;
+}
+
+.settings-search-bar,
+[data-theme="dark"] .settings-search-bar,
+[data-theme="light"] .settings-search-bar,
+.settings-subnav-bar,
+[data-theme="dark"] .settings-subnav-bar,
+[data-theme="light"] .settings-subnav-bar {
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 20px !important;
+  box-shadow: none !important;
+  min-height: 54px;
+  padding: 6px 12px !important;
+}
+
+.settings-subnav-bar {
+  top: calc(10px + var(--safe-top)) !important;
+  max-width: 680px !important;
+  margin-bottom: 16px !important;
+}
+
+.settings-back-btn {
+  width: 38px !important;
+  height: 38px !important;
+  min-width: 38px !important;
+  border-radius: 999px !important;
+  color: var(--text-main) !important;
+}
+
+.settings-back-btn:hover {
+  background: var(--card-hover) !important;
+  color: var(--text-main) !important;
+  transform: none !important;
+}
+
+.settings-subnav-divider {
+  height: 22px !important;
+  background: var(--border-main) !important;
+}
+
+.settings-subnav-title {
+  font-size: 16px !important;
+  font-weight: 650 !important;
+  letter-spacing: -0.01em !important;
+}
+
+/* ==================== CATEGORIZED SETTINGS HUB ==================== */
+#settingsGrid.mn-hub-grid {
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  display: flex;
+  flex-direction: column;
+  gap: 12px !important;
+  overflow: visible !important;
+}
+
+.mn-hub-section {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.mn-hub-hdr-wrap {
+  position: -webkit-sticky;
+  position: sticky;
+  top: calc(74px + var(--safe-top));
+  padding: 6px 0 0;
+  margin-left: 0;
+  margin-right: 0;
+  width: 100%;
+  box-sizing: border-box;
+  z-index: 11;
+  background: var(--bg);
+  box-shadow: none;
+}
+.mn-hub-hdr-wrap:not(.net-grp-hdr-wrap)::before {
+  content: "";
+  position: absolute;
+  left: -16px;
+  right: -16px;
+  top: 0;
+  bottom: 0;
+  background: var(--bg);
+  z-index: -1;
+  pointer-events: none;
+}
+
+.mn-hub-section > .mn-hub-hdr-wrap > .setting-section-header,
+.mn-hub-section:first-child > .mn-hub-hdr-wrap > .setting-section-header {
+  margin: 0 !important;
+  padding: 9px 15px !important;
+  font-size: 10px !important;
+  font-weight: 800 !important;
+  letter-spacing: 0.08em !important;
+  text-transform: uppercase !important;
+  color: var(--text-muted) !important;
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 19px 19px 0 0 !important;
+}
+
+#settingsGrid .mn-surface-group {
+  position: relative;
+  z-index: 1;
+  background: var(--panel) !important;
+  border: 1px solid var(--border-main) !important;
+  border-top: none !important;
+  border-radius: 0 0 19px 19px !important;
+  overflow: hidden;
+  margin-bottom: 0 !important;
+  box-shadow: none !important;
+}
+
+#settingsGrid .mn-surface-group > .settings-nav-card:last-child,
+#settingsGrid .mn-surface-group > .settings-nav-card.is-search-last,
+#settingsGrid .mn-surface-group > .settings-nav-card:has(+ .mn-notif-bottom-cap) {
+  border-bottom: none !important;
+}
+
+#settingsGrid .mn-surface-group .mn-notif-bottom-cap {
+  height: 20px;
+  background: var(--card-inner);
+  border-top: 1px solid var(--border-main);
+  border-radius: 0 0 18px 18px;
+}
+
+#settingsGrid .settings-nav-card {
+  padding: 13px 16px !important;
+  border-radius: 0 !important;
+  border: none !important;
+  border-bottom: 1px solid var(--border-main) !important;
+  background: transparent !important;
+  animation: none !important;
+  transition: background 0.15s ease !important;
+}
+
+#settingsGrid .mn-surface-group > .settings-nav-card:last-child {
+  border-bottom: none !important;
+}
+
+#settingsGrid .settings-nav-card:hover {
+  background: var(--card-hover) !important;
+  transform: none !important;
+}
+
+#settingsGrid .settings-nav-card:active {
+  transform: none !important;
+}
+
+#settingsGrid .snc-icon-box {
+  width: 39px !important;
+  height: 39px !important;
+  min-width: 39px !important;
+  border-radius: 11px !important;
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-sub) !important;
+  box-shadow: none !important;
+}
+
+#settingsGrid .snc-icon-box svg {
+  width: 21px !important;
+  height: 21px !important;
+  stroke-width: 1.8 !important;
+}
+
+#settingsGrid .snc-title {
+  font-size: 14.5px !important;
+  font-weight: 600 !important;
+  color: var(--text-main) !important;
+  letter-spacing: -0.01em;
+}
+
+#settingsGrid .snc-desc {
+  font-size: 12px !important;
+  color: var(--text-muted) !important;
+}
+
+#settingsGrid .settings-nav-card.snc-logout {
+  background: transparent !important;
+}
+
+#settingsGrid .settings-nav-card.snc-logout:hover {
+  background: var(--card-hover) !important;
+}
+
+#settingsGrid .settings-nav-card.snc-logout .snc-icon-box {
+  background: rgba(239, 68, 68, 0.08) !important;
+  border-color: rgba(239, 68, 68, 0.22) !important;
+}
+
+#settingsGrid .settings-nav-card.snc-logout .snc-title {
+  color: var(--mn-danger) !important;
+}
+
+/* ==================== UNIFORM CHEVRONS & SECTION HEADERS ==================== */
+.snc-arrow,
+.setting-arrow-col svg,
+.opmode-fold-chevron {
+  width: 17px !important;
+  height: 17px !important;
+  stroke: var(--text-dim) !important;
+  stroke-width: 1.85 !important;
+  fill: none !important;
+  opacity: 1 !important;
+  transition: transform 0.2s ease, stroke 0.15s ease !important;
+}
+
+.settings-nav-card:hover .snc-arrow,
+.setting-clickable-row:hover .setting-arrow-col svg {
+  stroke: var(--text-main) !important;
+  transform: translateX(2px) !important;
+}
+
+#opModeRoleToggleRow[aria-expanded="true"] .opmode-fold-chevron,
+#usbProtoToggleRow[aria-expanded="true"] .opmode-fold-chevron {
+  transform: rotate(90deg) !important;
+  stroke: var(--mn-accent) !important;
+}
+
+.setting-section-divider {
+  display: none !important;
+}
+
+.setting-section-header {
+  margin: 20px 6px 8px !important;
+  padding: 0 !important;
+  font-size: 11px !important;
+  font-weight: 650 !important;
+  letter-spacing: 0.08em !important;
+  text-transform: uppercase !important;
+  color: var(--text-dim) !important;
+  font-family: var(--font-family) !important;
+}
+
+.settings-detail-panel.page-active .settings-card-body > .setting-section-header:first-child,
+#opModeRolePanel > .setting-section-header:first-child,
+#apListView > .setting-section-header:first-child,
+#apDetailView > .setting-section-header:first-child {
+  margin-top: 6px !important;
+}
+
+/* ==================== UNIFIED SURFACE GROUPS & ROWS (ALL 33 PAGES) ==================== */
+.mn-surface-group {
+  background: var(--card-bg);
+  border: 1px solid var(--border-main);
+  border-radius: 20px;
+  overflow: hidden;
+  box-shadow: none !important;
+  margin-bottom: 10px;
+}
+
+.mn-surface-group:empty {
+  display: none;
+}
+
+.mn-surface-group .setting-row-item {
+  border-radius: 0 !important;
+  border-left: none !important;
+  border-right: none !important;
+  border-top: none !important;
+  border-bottom: 1px solid var(--border-main) !important;
+  background: transparent !important;
+  margin: 0 !important;
+  box-shadow: none !important;
+  padding: 13px 16px !important;
+  min-height: 54px;
+  gap: 12px;
+}
+
+.mn-surface-group > .setting-row-item:last-child,
+.mn-surface-group > div:last-child > .setting-row-item:last-child {
+  border-bottom: none !important;
+}
+
+.setting-row-item {
+  padding: 13px 16px !important;
+  min-height: 54px;
+  gap: 12px;
+}
+
+.setting-clickable-row:hover {
+  background: var(--card-hover) !important;
+}
+
+.setting-label-bold {
+  font-size: 14.5px !important;
+  font-weight: 600 !important;
+  color: var(--text-main) !important;
+  letter-spacing: -0.01em !important;
+  line-height: 1.35 !important;
+}
+
+.setting-label-sub {
+  font-size: 12.5px !important;
+  color: var(--text-muted) !important;
+  line-height: 1.4 !important;
+  margin-top: 2px !important;
+}
+
+.mn-empty-state {
+  padding: 22px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.mn-alert-danger {
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--mn-danger-soft);
+  border: 1px solid var(--mn-danger-border);
+  color: var(--mn-danger);
+  font-size: 12px;
+  line-height: 1.45;
+  font-weight: 500;
+}
+
+.mn-banner-info {
+  padding: 14px 16px;
+  margin: 10px 0;
+  background: var(--mn-accent-soft);
+  border: 1px solid var(--mn-accent-border);
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ap-mode-lock-banner {
+  background: var(--mn-accent-soft) !important;
+  border: 1px solid var(--mn-accent-border) !important;
+  border-radius: 16px !important;
+  color: var(--text-main) !important;
+  padding: 12px 16px !important;
+}
+
+/* ==================== OPERATION MODE SPECIFIC COMPONENTS ==================== */
+.opmode-role-wrap {
+  margin: 0 !important;
+}
+
+.opmode-role-wrap.is-open {
+  max-height: 760px !important;
+  margin: 0 !important;
+  border-top: 1px solid var(--border-main);
+}
+
+.opmode-radio-group {
+  border: none !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.opmode-radio-row {
+  padding: 13px 16px !important;
+  border-bottom: 1px solid var(--border-main) !important;
+  background: transparent !important;
+}
+
+.opmode-radio-row:last-child {
+  border-bottom: none !important;
+}
+
+.opmode-radio-row:hover {
+  background: var(--card-hover) !important;
+}
+
+.opmode-radio-row.active {
+  background: var(--mn-accent-soft) !important;
+}
+
+.opmode-radio-row .setting-label-bold {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.opmode-radio-indicator {
+  border-color: var(--border-glow) !important;
+}
+
+.opmode-radio-row.active .opmode-radio-indicator {
+  border-color: var(--mn-accent) !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.opmode-radio-dot {
+  background: var(--mn-accent) !important;
+}
+
+.opmode-role-footer {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--card-inner);
+  border-top: 1px solid var(--border-main);
+}
+
+.opmode-role-footer.is-visible {
+  display: flex;
+}
+
+.mn-uplink-card {
+  padding: 16px;
+  background: var(--card-bg);
+}
+
+.mn-uplink-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mn-telemetry-line {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.rep-meta-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rep-meta-cell {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--card-inner, rgba(148, 163, 184, 0.08));
+  border: 1px solid var(--border-sub, rgba(148, 163, 184, 0.16));
+  min-width: 0;
+}
+
+.rep-meta-k {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.rep-meta-v {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mn-warn-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-top: 8px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.10);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.mn-action-strip {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-main);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ==================== UNIFIED PILLS, BUTTONS, INPUTS & SEGMENTS ==================== */
+.mn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.2;
+}
+
+.mn-pill-mono {
+  font-family: var(--font-mono);
+}
+
+.mn-pill-good {
+  background: var(--mn-accent-soft);
+  color: var(--mn-accent);
+}
+
+.mn-pill-fair {
+  background: var(--mn-warn-soft);
+  color: var(--mn-warn);
+}
+
+.mn-pill-poor {
+  background: var(--mn-danger-soft);
+  color: var(--mn-danger);
+}
+
+.mn-pill-neutral {
+  background: var(--card-inner);
+  color: var(--text-muted);
+  border: 1px solid var(--border-main);
+}
+
+.mn-btn {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border-main);
+  background: var(--card-inner);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  white-space: nowrap;
+}
+
+.mn-btn:hover:not(:disabled) {
+  background: var(--card-hover);
+  border-color: var(--border-glow);
+}
+
+.mn-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.mn-btn-primary {
+  background: var(--mn-accent);
+  border-color: var(--mn-accent);
+  color: #ffffff;
+}
+
+.mn-btn-primary:hover:not(:disabled) {
+  background: var(--mn-accent);
+  border-color: var(--mn-accent);
+  opacity: 0.92;
+}
+
+.mn-btn-danger {
+  background: var(--mn-danger-soft);
+  border-color: var(--mn-danger-border);
+  color: var(--mn-danger);
+}
+
+.mn-btn-danger:hover:not(:disabled) {
+  background: var(--mn-danger);
+  border-color: var(--mn-danger);
+  color: #ffffff;
+}
+
+.mn-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+
+.mn-btn-ghost:hover:not(:disabled) {
+  background: var(--card-hover);
+  border-color: transparent;
+  color: var(--text-main);
+}
+
+.mh-btn {
+  border-radius: 999px !important;
+  border: 1px solid var(--border-main) !important;
+  background: var(--card-inner) !important;
+  color: var(--text-main) !important;
+  font-family: var(--font-family) !important;
+  font-weight: 600 !important;
+  text-transform: none !important;
+  letter-spacing: 0 !important;
+  box-shadow: none !important;
+}
+
+.mh-btn:hover {
+  background: var(--card-hover) !important;
+  border-color: var(--border-glow) !important;
+  box-shadow: none !important;
+}
+
+.mh-btn.btn-primary {
+  background: var(--mn-accent) !important;
+  border-color: var(--mn-accent) !important;
+  color: #ffffff !important;
+}
+
+.mh-btn.btn-danger {
+  background: var(--mn-danger-soft) !important;
+  border-color: var(--mn-danger-border) !important;
+  color: var(--mn-danger) !important;
+}
+
+.round-action-btn {
+  width: 36px !important;
+  height: 36px !important;
+  min-width: 36px !important;
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  color: var(--text-main) !important;
+  box-shadow: none !important;
+}
+
+.round-action-btn:hover {
+  background: var(--card-hover) !important;
+  border-color: var(--border-glow) !important;
+  color: var(--mn-accent) !important;
+  transform: none !important;
+  box-shadow: none !important;
+}
+
+.round-action-btn.btn-danger-action {
+  background: var(--mn-danger-soft) !important;
+  border-color: var(--mn-danger-border) !important;
+  color: var(--mn-danger) !important;
+}
+
+.round-action-btn.btn-danger-action:hover {
+  background: var(--mn-danger) !important;
+  border-color: var(--mn-danger) !important;
+  color: #ffffff !important;
+}
+
+/* Segmented Controls (DHCP/Static, Theme, Diagnostics, Logs, Packages) */
+.mn-segmented {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  background: var(--card-inner);
+  border: 1px solid var(--border-main);
+  border-radius: 999px;
+  min-width: 148px;
+  flex-shrink: 0;
+}
+
+.mn-seg-btn {
+  height: 30px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mn-seg-btn.active {
+  background: var(--card-bg);
+  color: var(--text-main);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+}
+
+.theme-tri-toggle,
+.mn-diag-tabs,
+.log-tabs-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 999px !important;
+  padding: 3px !important;
+}
+
+.mn-diag-tabs {
+  margin-bottom: 14px;
+}
+
+.mn-diag-tabs .diag-nav-tab {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 6px;
+  border: none !important;
+  border-radius: 999px !important;
+  background: transparent !important;
+  color: var(--text-muted) !important;
+  font-family: var(--font-family) !important;
+  font-size: 11.5px !important;
+  font-weight: 600 !important;
+  cursor: pointer;
+  box-shadow: none !important;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.mn-diag-tabs .diag-nav-tab svg {
+  width: 13.5px;
+  height: 13.5px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+@media (max-width: 440px) {
+  .mn-diag-tabs .diag-nav-tab {
+    flex-direction: column;
+    height: 46px;
+    gap: 2px;
+    font-size: 10px !important;
+    padding: 4px 2px;
+  }
+  .mn-diag-tabs .diag-nav-tab svg {
+    width: 15px;
+    height: 15px;
+  }
+}
+
+.mn-diag-tabs .diag-nav-tab.active,
+.tri-btn.active,
+.log-tab-btn.active {
+  background: var(--card-bg) !important;
+  border: none !important;
+  color: var(--text-main) !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14) !important;
+}
+
+.tri-btn,
+.log-tab-btn {
+  border-radius: 999px !important;
+  font-family: var(--font-family) !important;
+  font-weight: 600 !important;
+}
+
+.dns-type-pill,
+.dns-preset-pill,
+.wifi-ap-filter-btn {
+  border-radius: 999px !important;
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  color: var(--text-muted) !important;
+  font-weight: 600 !important;
+}
+
+.dns-type-pill.active,
+.dns-preset-pill.active,
+.wifi-ap-filter-btn.active {
+  background: var(--mn-accent-soft) !important;
+  border-color: var(--mn-accent-border) !important;
+  color: var(--mn-accent) !important;
+}
+
+input[type="range"] {
+  accent-color: var(--mn-accent) !important;
+}
+
+/* Inline Static IP Form & Validation */
+.mn-inline-form {
+  padding: 4px 16px 14px;
+  background: var(--card-bg);
+  border-top: 1px solid var(--border-main);
+}
+
+.mn-field {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-sub);
+}
+
+.mn-field:last-child {
+  border-bottom: none;
+  padding-bottom: 2px;
+}
+
+.mn-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.mn-field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.mn-field-hint {
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.mn-input,
+.mh-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px !important;
+  border-radius: 10px !important;
+  border: 1px solid var(--border-main) !important;
+  background: var(--card-inner) !important;
+  color: var(--text-main) !important;
+  font-family: var(--font-mono);
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+textarea.mh-input {
+  height: auto !important;
+  padding: 10px 12px !important;
+}
+
+.mn-input:focus,
+.mh-input:focus {
+  border-color: var(--mn-accent) !important;
+  background: var(--card-bg) !important;
+  box-shadow: none !important;
+}
+
+.mn-input.is-invalid {
+  border-color: var(--mn-danger) !important;
+}
+
+.mn-field-err {
+  display: none;
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--mn-danger);
+}
+
+.mn-field-err.is-visible {
+  display: block;
+}
+
+/* DHCP Lease Summary Grid */
+.mn-dhcp-grid {
+  padding: 14px 16px 16px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  background: var(--card-bg);
+  border-top: 1px solid var(--border-main);
+}
+
+.mn-kv-label {
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.mn-kv-val {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+/* ==================== LOGS, TOPOLOGY TREE & SYSTEM TIME POLISH ==================== */
+.mn-log-console {
+  height: calc(100vh - 210px);
+  min-height: 480px;
+  overflow-y: auto;
+  padding: 14px 16px;
+  margin-top: 10px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-main);
+  border-radius: 20px;
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  box-shadow: var(--shadow-card);
+}
+
+.system-ntp-section {
+  background: var(--card-bg);
+  border: 1px solid var(--border-main);
+  border-radius: 20px;
+  padding: 14px 16px !important;
+  margin-top: 10px;
+  box-shadow: var(--shadow-card);
+}
+
+.topo-tree-card {
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 20px !important;
+  box-shadow: var(--shadow-card);
+}
+
+.topo-port-row,
+.topo-nested-branch {
+  background: var(--card-inner) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 14px !important;
+}
+
+/* ==================== STICKY ATOMIC SAVE BAR ==================== */
+.mn-save-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(14px + var(--safe-bottom));
+  transform: translate(-50%, 150%);
+  width: min(532px, calc(100% - 28px));
+  padding: 10px 12px 10px 16px;
+  background: var(--card-bg);
+  border: 1px solid var(--border-glow);
+  border-radius: 999px;
+  box-shadow: var(--shadow-dock);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  z-index: 960;
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.mn-save-bar.is-visible {
+  transform: translate(-50%, 0);
+}
+
+.mn-save-bar-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+@media (min-width: 900px) {
+  #dashboardContainer.settings-side-open .mn-save-bar {
+    left: auto;
+    right: 18px;
+    width: min(444px, calc(44vw - 36px));
+    transform: translateY(150%);
+  }
+  #dashboardContainer.settings-side-open .mn-save-bar.is-visible {
+    transform: translateY(0);
+  }
+}
+
+/* ==================== TOGGLE SWITCHES ==================== */
+.toggle-slider {
+  background-color: var(--border-glow) !important;
+  border: none !important;
+}
+
+input:checked + .toggle-slider {
+  background-color: var(--mn-accent) !important;
+  box-shadow: none !important;
+}
+
+/* ==================== ALL 17 MODALS, BANNERS & TOASTS ==================== */
+.android-modal-card,
+.logout-modal-card,
+#topoNodeDetailCard {
+  background: var(--card-bg) !important;
+  border: 1px solid var(--border-main) !important;
+  border-radius: 22px !important;
+  box-shadow: var(--shadow-dock) !important;
+}

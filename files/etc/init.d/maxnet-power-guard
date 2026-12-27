@@ -1,0 +1,40 @@
+#!/bin/sh /etc/rc.common
+# ==============================================================================
+# MAXNET Router OS — maxnet-power-guard
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# MAXNET OS Graceful Shutdown Marker for Power Outage Detection
+# Writes clean_shutdown=true ONLY on OS reboot/poweroff (zero periodic flash writes)
+
+START=99
+STOP=05
+
+STATE_FILE="/etc/maxnet_power_state.json"
+
+start() {
+    # Boot classification & outage detection are handled once per boot_id by maxnet_wsd.
+    return 0
+}
+
+stop() {
+    # Keep manual stop/restart as a safe no-op so they never falsely mark clean_shutdown=true.
+    # OpenWrt /etc/rc.common invokes shutdown() specifically during OS reboot/poweroff.
+    return 0
+}
+
+shutdown() {
+    # Record clean shutdown ONLY on OS reboot/poweroff.
+    [ -f "$STATE_FILE" ] || return 0
+    command -v jq >/dev/null 2>&1 || return 0
+    now_ts=$(date +%s 2>/dev/null || echo 0)
+    case "$now_ts" in ''|*[!0-9]*) now_ts=0 ;; esac
+    tmp="${STATE_FILE}.tmp.$$"
+    if jq --argjson ts "$now_ts" '.clean_shutdown = true | .last_shutdown_ts = $ts' "$STATE_FILE" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
+        chmod 600 "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$STATE_FILE" 2>/dev/null || rm -f "$tmp"
+        sync
+    else
+        rm -f "$tmp"
+    fi
+}

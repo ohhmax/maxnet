@@ -1,0 +1,31 @@
+<!-- MAXNET Router OS — Panel: acc-daypart | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- DEDICATED SETTINGS PAGE: TRAFFIC RULES (PROFILES) -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-daypart">
+          <div class="accordion-content">
+            <div class="settings-card-body" id="daypartSettingsBody">
+              <div id="daypartMainView" style="display:flex; flex-direction:column; gap:0;">
+                <div class="tr-sticky-tabs-wrap">
+                  <div class="tr-view-tabs" id="dpViewTabs">
+                    <button type="button" class="tr-view-tab is-active" data-dp-tab="overview" onclick="switchDaypartTab('overview')">Overview</button>
+                    <button type="button" class="tr-view-tab" data-dp-tab="templates" onclick="switchDaypartTab('templates')">Profiles</button>
+                    <button type="button" class="tr-view-tab" data-dp-tab="attempts" onclick="switchDaypartTab('attempts')">Attempts</button>
+                  </div>
+                </div>
+                <div id="daypartTabOverview" style="display:flex; flex-direction:column; gap:10px; margin-top:2px;">
+                  <div class="obs-empty">Loading overview...</div>
+                </div>
+                <div id="daypartTabTemplates" style="display:none; flex-direction:column; gap:10px; margin-top:2px;">
+                  <div class="obs-empty">Loading profiles...</div>
+                </div>
+                <div id="daypartTabAttempts" style="display:none; flex-direction:column; gap:10px; margin-top:2px;">
+                  <div class="obs-empty">Loading attempt logs...</div>
+                </div>
+                <div style="font-size:10.5px; line-height:1.45; color:var(--text-dim); opacity:0.62; padding:4px 4px 2px;">
+                  Create reusable profiles here for speed, data, schedule &amp; websites. Apply them to any device inside Device Manager.
+                </div>
+              </div>
+              <div id="daypartEditorView" style="display:none; flex-direction:column; gap:10px;"></div>
+            </div>
+          </div>
+        </div>
+

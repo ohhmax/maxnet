@@ -1,0 +1,629 @@
+#!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — wifi_hotspots
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# MaxNet Multi-Hotspot Saved Profiles & Auto-Failover CGI (max 10 profiles)
+# POSIX ash + jq (NO Oniguruma regex functions)
+. /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+require_auth
+. /www/cgi-bin/lib/ip_validate.sh 2>/dev/null || . "$(dirname "$0")/lib/ip_validate.sh" 2>/dev/null || exit 1
+
+printf '%s\r\n' 'Content-Type: application/json' 'Cache-Control: no-cache, no-store, must-revalidate' 'Access-Control-Allow-Methods: GET, POST, OPTIONS' 'Access-Control-Allow-Headers: Content-Type' ''
+
+[ "${REQUEST_METHOD:-GET}" = "OPTIONS" ] && exit 0
+
+CONF_FILE="/etc/maxnet_wifi_hotspots.json"
+MAX_PROFILES=10
+FAILOVER_BIN="/usr/bin/maxnet_hotspot_failover.sh"
+
+json_error() {
+    jq -cn --arg message "$1" '{status:"error",message:$message}'
+    exit 0
+}
+
+read_store() {
+    if [ -s "$CONF_FILE" ] && jq -e 'type == "object" and (.profiles | type == "array")' "$CONF_FILE" >/dev/null 2>&1; then
+        cat "$CONF_FILE" 2>/dev/null
+    else
+        printf '{"auto_switch":true,"profiles":[]}'
+    fi
+}
+
+write_store() {
+    local json_data="$1" tmp_file="${CONF_FILE}.tmp.$$" old_umask
+    old_umask=$(umask)
+    umask 077
+    printf '%s\n' "$json_data" > "$tmp_file" 2>/dev/null || {
+        umask "$old_umask"
+        rm -f "$tmp_file" 2>/dev/null
+        return 1
+    }
+    chmod 600 "$tmp_file" 2>/dev/null || true
+    umask "$old_umask"
+    jq -e 'type == "object" and (.profiles | type == "array")' "$tmp_file" >/dev/null 2>&1 || {
+        rm -f "$tmp_file" 2>/dev/null
+        return 1
+    }
+    mv -f "$tmp_file" "$CONF_FILE" 2>/dev/null || {
+        rm -f "$tmp_file" 2>/dev/null
+        return 1
+    }
+    return 0
+}
+
+get_active_sta_info() {
+    ACTIVE_SSID=$(uci -q get wireless.wwan.ssid 2>/dev/null || echo "")
+    ACTIVE_DIS=$(uci -q get wireless.wwan.disabled 2>/dev/null || echo "0")
+    ACTIVE_CONNECTED="false"
+    ACTIVE_BSSID=""
+    ACTIVE_SIGNAL=""
+    ACTIVE_BAND=""
+    ACTIVE_CHANNEL=""
+
+    if [ "$ACTIVE_DIS" != "1" ] && [ -n "$ACTIVE_SSID" ]; then
+        local wstat wup sta_if link_out freq
+        wstat=$(ubus -t 2 call network.interface.wwan status 2>/dev/null || true)
+        wup=$(printf '%s' "$wstat" | jq -r '.up // false' 2>/dev/null || echo "false")
+        [ "$wup" = "true" ] && ACTIVE_CONNECTED="true"
+
+        if command -v iw >/dev/null 2>&1; then
+            sta_if=$(iw dev 2>/dev/null | awk '
+                /^[ \t]*Interface / { iface=$2 }
+                /type managed/ { print iface; exit }
+            ')
+            if [ -n "$sta_if" ]; then
+                link_out=$(iw dev "$sta_if" link 2>/dev/null || true)
+                case "$link_out" in
+                    "Connected to "*)
+                        ACTIVE_CONNECTED="true"
+                        ACTIVE_BSSID=$(printf '%s\n' "$link_out" | awk '/^Connected to /{print tolower($3); exit}')
+                        ACTIVE_SIGNAL=$(printf '%s\n' "$link_out" | awk '/signal:/{print $2; exit}')
+                        freq=$(printf '%s\n' "$link_out" | awk '/freq:/{print int($2); exit}')
+                        if [ "${freq:-0}" -ge 4900 ] 2>/dev/null; then
+                            ACTIVE_BAND="5GHz"
+                        elif [ "${freq:-0}" -gt 0 ] 2>/dev/null; then
+                            ACTIVE_BAND="2.4GHz"
+                        fi
+                        ACTIVE_CHANNEL=$(iw dev "$sta_if" info 2>/dev/null | awk '/channel /{print $2; exit}')
+                        ;;
+                esac
+            fi
+        fi
+    fi
+}
+
+scan_visible_ssids() {
+    # Outputs lines: <ssid>|<freq_mhz>|<signal_dbm>
+    local seen_phys=" " scan_devs="" phy_dir phy chosen dev wdev raw="" out=""
+    command -v iw >/dev/null 2>&1 || return 0
+    for phy_dir in /sys/class/ieee80211/phy*; do
+        [ -d "$phy_dir" ] || continue
+        phy=$(basename "$phy_dir")
+        case "$seen_phys" in *" $phy "*) continue ;; esac
+        chosen=""
+        for dev in $(iw dev 2>/dev/null | awk -v target="$phy" '
+            /^phy#/ { cur="phy" substr($0,5) }
+            /^[ \t]*Interface / { if (cur == target) print $2 }
+        '); do
+            if ip link show "$dev" 2>/dev/null | grep -q "UP"; then
+                if iw dev "$dev" info 2>/dev/null | grep -q "type managed"; then
+                    chosen="$dev"
+                    break
+                fi
+                [ -z "$chosen" ] && chosen="$dev"
+            fi
+        done
+        if [ -n "$chosen" ]; then
+            scan_devs="$scan_devs $chosen"
+            seen_phys="${seen_phys}${phy} "
+        fi
+    done
+
+    for wdev in $scan_devs; do
+        out=$(iw dev "$wdev" scan 2>/dev/null || true)
+        [ -z "$out" ] && out=$(iw dev "$wdev" scan dump 2>/dev/null || true)
+        if [ -n "$out" ]; then
+            raw="${raw}
+${out}"
+        elif command -v iwinfo >/dev/null 2>&1; then
+            out=$(iwinfo "$wdev" scan 2>/dev/null || true)
+            [ -n "$out" ] && printf '%s\n' "$out" | awk '
+                /ESSID: "/ {
+                    s=$0; sub(/^.*ESSID: "/, "", s); sub(/".*$/, "", s)
+                    essid=s; ch=0; sig=-99
+                }
+                /Channel:/ {
+                    c=$0; sub(/^.*Channel:[ \t]*/, "", c); ch=int(c)
+                }
+                /Signal:/ {
+                    g=$0; sub(/^.*Signal:[ \t]*/, "", g); sig=int(g)
+                    if (essid != "") {
+                        f = (ch >= 36) ? 5180 : 2412
+                        printf "%s|%d|%d\n", essid, f, sig
+                        essid=""
+                    }
+                }
+            '
+        fi
+    done
+
+    [ -n "$raw" ] && printf '%s\n' "$raw" | awk '
+        /^BSS / {
+            if (ssid != "" && freq > 0) printf "%s|%d|%d\n", ssid, freq, sig
+            ssid=""; freq=0; sig=-100
+        }
+        /freq:/ { freq = int($2) }
+        /signal:/ { sig = int($2) }
+        /SSID:/ {
+            s = $0; sub(/^.*SSID: /, "", s)
+            if (s != "" && s != "\\x00") ssid = s
+        }
+        END {
+            if (ssid != "" && freq > 0) printf "%s|%d|%d\n", ssid, freq, sig
+        }
+    '
+}
+
+auto_sync_current_sta() {
+    # Automatically saves the currently connected Repeater/WISP Wi-Fi if not already stored
+    [ -n "${ACTIVE_SSID:-}" ] && [ "${ACTIVE_CONNECTED:-false}" = "true" ] || return 0
+    local store exists cur_key cur_enc cur_dev cur_scan cur_band cur_hid now new_id updated cur_cnt
+    store=$(read_store)
+    exists=$(printf '%s' "$store" | jq -r --arg s "$ACTIVE_SSID" '[.profiles[]? | select(.ssid == $s)] | length')
+    [ "${exists:-0}" -gt 0 ] 2>/dev/null && return 0
+
+    cur_key=$(uci -q get wireless.wwan.key 2>/dev/null || echo "")
+    cur_enc=$(uci -q get wireless.wwan.encryption 2>/dev/null || echo "psk2")
+    cur_dev=$(uci -q get wireless.wwan.device 2>/dev/null || echo "")
+    cur_scan=$(uci -q get wireless.wwan.scan_ssid 2>/dev/null || echo "0")
+    cur_band="${ACTIVE_BAND:-auto}"
+    if [ -z "$cur_band" ] && [ -n "$cur_dev" ]; then
+        local rb
+        rb=$(uci -q get "wireless.${cur_dev}.band" 2>/dev/null || echo "")
+        [ "$rb" = "5g" ] && cur_band="5GHz"
+        [ "$rb" = "2g" ] && cur_band="2.4GHz"
+    fi
+    [ -n "$cur_band" ] || cur_band="auto"
+    cur_hid="false"
+    [ "$cur_scan" = "1" ] && cur_hid="true"
+    case "$cur_enc" in
+        none|open|"") cur_enc="none"; cur_key="" ;;
+        *sae*|*wpa3*) cur_enc="sae-mixed" ;;
+        *mixed*) cur_enc="psk-mixed" ;;
+        *) cur_enc="psk2" ;;
+    esac
+
+    now=$(date +%s 2>/dev/null || echo 0)
+    case "$now" in ''|*[!0-9]*) now=0 ;; esac
+    new_id="hs_${now}_$$"
+    cur_cnt=$(printf '%s' "$store" | jq -r '.profiles | length')
+    [ "${cur_cnt:-0}" -ge "$MAX_PROFILES" ] 2>/dev/null && return 0
+    updated=$(printf '%s' "$store" | jq -c \
+        --arg id "$new_id" \
+        --arg ssid "$ACTIVE_SSID" \
+        --arg key "$cur_key" \
+        --arg enc "$cur_enc" \
+        --arg band "$cur_band" \
+        --argjson hidden "$cur_hid" \
+        --argjson now "$now" \
+        '.profiles = (.profiles + [{
+            id: $id,
+            ssid: $ssid,
+            key: $key,
+            encryption: $enc,
+            band: $band,
+            device: "auto",
+            hidden: $hidden,
+            enabled: true,
+            priority: (.profiles | length),
+            last_connected: $now
+        }])')
+    write_store "$updated" >/dev/null 2>&1 || true
+}
+
+emit_list() {
+    local allow_sync="${1:-0}"
+    get_active_sta_info
+    # Avoid flash writes on GET / read requests (MAX-WIFI-005)
+    [ "$allow_sync" = "1" ] && auto_sync_current_sta
+    local store
+    store=$(read_store)
+    printf '%s' "$store" | jq -c \
+        --argjson max "$MAX_PROFILES" \
+        --arg active_ssid "$ACTIVE_SSID" \
+        --argjson active_connected "$ACTIVE_CONNECTED" \
+        --arg active_bssid "$ACTIVE_BSSID" \
+        --arg active_signal "$ACTIVE_SIGNAL" \
+        --arg active_band "$ACTIVE_BAND" \
+        --arg active_channel "$ACTIVE_CHANNEL" \
+        '{
+            status: "ok",
+            auto_switch: (if .auto_switch == false then false else true end),
+            max_profiles: $max,
+            active_ssid: $active_ssid,
+            active_connected: $active_connected,
+            active_bssid: $active_bssid,
+            active_signal: $active_signal,
+            active_band: $active_band,
+            active_channel: $active_channel,
+            profiles: ((.profiles // []) | sort_by(.priority // 999) | map({
+                id: (.id // ""),
+                ssid: (.ssid // ""),
+                has_password: (((.key // "") | tostring | length) > 0),
+                encryption: (.encryption // "psk2"),
+                band: (.band // "auto"),
+                device: (.device // "auto"),
+                hidden: (.hidden == true),
+                enabled: (if .enabled == false then false else true end),
+                priority: (.priority // 0),
+                last_connected: (.last_connected // 0),
+                ip_mode: (if .ip_mode == "static" then "static" else "dhcp" end),
+                static_ip: (.static_ip // ""),
+                static_netmask: (.static_netmask // "255.255.255.0"),
+                static_gateway: (.static_gateway // ""),
+                static_dns: (.static_dns // "")
+            }))
+        }'
+}
+
+if [ "${REQUEST_METHOD:-GET}" != "POST" ]; then
+    emit_list
+    exit 0
+fi
+
+BODY=$(read_post_body 16384 2>/dev/null) || json_error "Missing or oversized JSON request body"
+printf '%s' "$BODY" | jq -e 'type == "object"' >/dev/null 2>&1 || json_error "Invalid JSON request body"
+
+ACTION=$(printf '%s' "$BODY" | jq -r '.action // "list"')
+
+case "$ACTION" in
+    list)
+        emit_list
+        ;;
+
+    set_auto_switch)
+        EN=$(printf '%s' "$BODY" | jq -r 'if .enabled == false or .enabled == 0 or .enabled == "0" then "false" else "true" end')
+        STORE=$(read_store)
+        UPDATED=$(printf '%s' "$STORE" | jq -c --argjson en "$EN" '.auto_switch = $en')
+        write_store "$UPDATED" || json_error "Failed to save auto-switch setting"
+        emit_list
+        ;;
+
+    save)
+        REQ_ID=$(printf '%s' "$BODY" | jq -r '.id // ""' | cut -c1-48)
+        SSID=$(printf '%s' "$BODY" | jq -r '.ssid // ""')
+        KEY_PRESENT=$(printf '%s' "$BODY" | jq -r 'if has("key") then "1" else "0" end')
+        KEY=$(printf '%s' "$BODY" | jq -r '.key // ""')
+        ENC=$(printf '%s' "$BODY" | jq -r '.encryption // "psk2"' | tr 'A-Z' 'a-z')
+        BAND=$(printf '%s' "$BODY" | jq -r '.band // "auto"')
+        DEVICE=$(printf '%s' "$BODY" | jq -r '.device // "auto"')
+        HIDDEN=$(printf '%s' "$BODY" | jq -r 'if .hidden == true or .hidden == 1 or .hidden == "1" then "true" else "false" end')
+        ENABLED=$(printf '%s' "$BODY" | jq -r 'if .enabled == false or .enabled == 0 or .enabled == "0" then "false" else "true" end')
+        IP_MODE=$(printf '%s' "$BODY" | jq -r 'if .ip_mode == "static" then "static" else "dhcp" end')
+        S_IP=$(printf '%s' "$BODY" | jq -r '.static_ip // ""' | tr -d ' \t\r\n')
+        S_MASK=$(printf '%s' "$BODY" | jq -r '.static_netmask // "255.255.255.0"' | tr -d ' \t\r\n')
+        S_GW=$(printf '%s' "$BODY" | jq -r '.static_gateway // ""' | tr -d ' \t\r\n')
+        S_DNS=$(printf '%s' "$BODY" | jq -r '.static_dns // ""')
+
+        _NL=$(printf '\nX'); _NL="${_NL%X}"
+        _CR=$(printf '\r')
+        case "$SSID" in
+            *"$_NL"*|*"$_CR"*) json_error "SSID contains invalid control characters" ;;
+        esac
+        case "$KEY" in
+            *"$_NL"*|*"$_CR"*) json_error "Password contains invalid control characters" ;;
+        esac
+
+        if [ "$IP_MODE" = "static" ]; then
+            is_valid_usable_ipv4 "$S_IP" || json_error "Enter a valid Static IPv4 address"
+            is_valid_usable_ipv4 "$S_GW" || json_error "Enter a valid Gateway IPv4 address"
+            [ -n "$S_MASK" ] || S_MASK="255.255.255.0"
+            is_valid_subnet_mask "$S_MASK" || json_error "Enter a valid Netmask"
+            REL_ERR=$(validate_ipv4_network_relation "$S_IP" "$S_MASK" "$S_GW") || json_error "$REL_ERR"
+            if [ -n "$S_DNS" ]; then
+                S_DNS=$(normalize_dns_list "$S_DNS" 0) || json_error "Enter valid DNS IPv4 address(es)"
+            fi
+        else
+            S_IP=""; S_MASK="255.255.255.0"; S_GW=""; S_DNS=""
+        fi
+
+        SSID_LEN=$(printf '%s' "$SSID" | wc -c)
+        [ "$SSID_LEN" -ge 1 ] && [ "$SSID_LEN" -le 32 ] || json_error "SSID must be between 1 and 32 bytes"
+
+        case "$ENC" in
+            none|open) ENC="none"; KEY="" ;;
+            *sae*|*wpa3*) ENC="sae-mixed" ;;
+            *mixed*) ENC="psk-mixed" ;;
+            *) ENC="psk2" ;;
+        esac
+
+        case "$BAND" in
+            2.4GHz|2g|2.4g) BAND="2.4GHz" ;;
+            5GHz|5g) BAND="5GHz" ;;
+            *) BAND="auto" ;;
+        esac
+
+        case "$DEVICE" in
+            radio[0-9]*) ;;
+            *) DEVICE="auto" ;;
+        esac
+
+        if [ "$ENC" != "none" ] && [ -n "$KEY" ]; then
+            KEY_LEN=$(printf '%s' "$KEY" | wc -c)
+            [ "$KEY_LEN" -ge 8 ] && [ "$KEY_LEN" -le 64 ] || json_error "Password must be 8-63 characters (or 64 hex)"
+            if [ "$KEY_LEN" -eq 64 ]; then
+                case "$KEY" in
+                    *[!0-9a-fA-F]*) json_error "64-character password must be hexadecimal" ;;
+                esac
+            fi
+        fi
+
+        STORE=$(read_store)
+        EXISTING_IDX=$(printf '%s' "$STORE" | jq -r --arg id "$REQ_ID" --arg ssid "$SSID" '
+            .profiles | to_entries | map(
+                select(($id != "" and .value.id == $id) or (.value.ssid == $ssid))
+            ) | if length > 0 then .[0].key else -1 end
+        ')
+
+        if [ "$EXISTING_IDX" = "-1" ]; then
+            CUR_COUNT=$(printf '%s' "$STORE" | jq -r '.profiles | length')
+            [ "${CUR_COUNT:-0}" -lt "$MAX_PROFILES" ] || json_error "Maximum $MAX_PROFILES saved hotspots reached. Delete one first."
+            if [ "$ENC" != "none" ] && [ -z "$KEY" ]; then
+                json_error "Password is required for secured Wi-Fi hotspots"
+            fi
+            NEW_ID="hs_$(date +%s 2>/dev/null || echo 0)_$$"
+            UPDATED=$(printf '%s' "$STORE" | jq -c \
+                --arg id "$NEW_ID" \
+                --arg ssid "$SSID" \
+                --arg key "$KEY" \
+                --arg enc "$ENC" \
+                --arg band "$BAND" \
+                --arg dev "$DEVICE" \
+                --argjson hidden "$HIDDEN" \
+                --argjson enabled "$ENABLED" \
+                --arg ip_mode "$IP_MODE" \
+                --arg s_ip "$S_IP" \
+                --arg s_mask "$S_MASK" \
+                --arg s_gw "$S_GW" \
+                --arg s_dns "$S_DNS" \
+                '.profiles = (.profiles + [{
+                    id: $id,
+                    ssid: $ssid,
+                    key: $key,
+                    encryption: $enc,
+                    band: $band,
+                    device: $dev,
+                    hidden: $hidden,
+                    enabled: $enabled,
+                    priority: (.profiles | length),
+                    last_connected: 0,
+                    ip_mode: $ip_mode,
+                    static_ip: $s_ip,
+                    static_netmask: $s_mask,
+                    static_gateway: $s_gw,
+                    static_dns: $s_dns
+                }])')
+        else
+            UPDATED=$(printf '%s' "$STORE" | jq -c \
+                --argjson idx "$EXISTING_IDX" \
+                --arg ssid "$SSID" \
+                --arg key "$KEY" \
+                --arg kp "$KEY_PRESENT" \
+                --arg enc "$ENC" \
+                --arg band "$BAND" \
+                --arg dev "$DEVICE" \
+                --argjson hidden "$HIDDEN" \
+                --argjson enabled "$ENABLED" \
+                --arg ip_mode "$IP_MODE" \
+                --arg s_ip "$S_IP" \
+                --arg s_mask "$S_MASK" \
+                --arg s_gw "$S_GW" \
+                --arg s_dns "$S_DNS" \
+                '.profiles[$idx] as $old |
+                 .profiles[$idx] = ($old + {
+                    ssid: $ssid,
+                    encryption: $enc,
+                    band: $band,
+                    device: $dev,
+                    hidden: $hidden,
+                    enabled: $enabled,
+                    ip_mode: $ip_mode,
+                    static_ip: $s_ip,
+                    static_netmask: $s_mask,
+                    static_gateway: $s_gw,
+                    static_dns: $s_dns,
+                    key: (if $enc == "none" then "" elif ($kp == "1" and ($key | length) > 0) then $key else ($old.key // "") end)
+                })')
+        fi
+
+        write_store "$UPDATED" || json_error "Failed to save hotspot profile"
+        emit_list
+        ;;
+
+    save_current)
+        CUR_SSID=$(uci -q get wireless.wwan.ssid 2>/dev/null || echo "")
+        [ -n "$CUR_SSID" ] || json_error "No active repeater Wi-Fi network configured"
+        CUR_KEY=$(uci -q get wireless.wwan.key 2>/dev/null || echo "")
+        CUR_ENC=$(uci -q get wireless.wwan.encryption 2>/dev/null || echo "psk2")
+        CUR_DEV=$(uci -q get wireless.wwan.device 2>/dev/null || echo "auto")
+        CUR_SCAN=$(uci -q get wireless.wwan.scan_ssid 2>/dev/null || echo "0")
+        CUR_BAND="auto"
+        case "$CUR_DEV" in
+            radio[0-9]*)
+                _rb=$(uci -q get "wireless.${CUR_DEV}.band" 2>/dev/null || echo "")
+                [ "$_rb" = "5g" ] && CUR_BAND="5GHz"
+                [ "$_rb" = "2g" ] && CUR_BAND="2.4GHz"
+                ;;
+        esac
+        CUR_HIDDEN="false"
+        [ "$CUR_SCAN" = "1" ] && CUR_HIDDEN="true"
+        case "$CUR_ENC" in
+            none|open|"") CUR_ENC="none"; CUR_KEY="" ;;
+            *sae*|*wpa3*) CUR_ENC="sae-mixed" ;;
+            *mixed*) CUR_ENC="psk-mixed" ;;
+            *) CUR_ENC="psk2" ;;
+        esac
+
+        STORE=$(read_store)
+        EXISTING_IDX=$(printf '%s' "$STORE" | jq -r --arg ssid "$CUR_SSID" '
+            .profiles | to_entries | map(select(.value.ssid == $ssid)) | if length > 0 then .[0].key else -1 end
+        ')
+        NOW=$(date +%s 2>/dev/null || echo 0)
+        case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
+
+        if [ "$EXISTING_IDX" = "-1" ]; then
+            CUR_COUNT=$(printf '%s' "$STORE" | jq -r '.profiles | length')
+            [ "${CUR_COUNT:-0}" -lt "$MAX_PROFILES" ] || json_error "Maximum $MAX_PROFILES saved hotspots reached. Delete one first."
+            NEW_ID="hs_${NOW}_$$"
+            UPDATED=$(printf '%s' "$STORE" | jq -c \
+                --arg id "$NEW_ID" \
+                --arg ssid "$CUR_SSID" \
+                --arg key "$CUR_KEY" \
+                --arg enc "$CUR_ENC" \
+                --arg band "$CUR_BAND" \
+                --arg dev "auto" \
+                --argjson hidden "$CUR_HIDDEN" \
+                --argjson now "$NOW" \
+                '.profiles = (.profiles + [{
+                    id: $id,
+                    ssid: $ssid,
+                    key: $key,
+                    encryption: $enc,
+                    band: $band,
+                    device: $dev,
+                    hidden: $hidden,
+                    enabled: true,
+                    priority: (.profiles | length),
+                    last_connected: $now
+                }])')
+        else
+            UPDATED=$(printf '%s' "$STORE" | jq -c \
+                --argjson idx "$EXISTING_IDX" \
+                --arg key "$CUR_KEY" \
+                --arg enc "$CUR_ENC" \
+                --arg band "$CUR_BAND" \
+                --argjson hidden "$CUR_HIDDEN" \
+                --argjson now "$NOW" \
+                '.profiles[$idx] = (.profiles[$idx] + {
+                    key: (if $enc == "none" then "" elif ($key | length) > 0 then $key else (.profiles[$idx].key // "") end),
+                    encryption: $enc,
+                    band: $band,
+                    hidden: $hidden,
+                    enabled: true,
+                    last_connected: $now
+                })')
+        fi
+        write_store "$UPDATED" || json_error "Failed to save current hotspot"
+        emit_list
+        ;;
+
+    toggle)
+        REQ_ID=$(printf '%s' "$BODY" | jq -r '.id // ""')
+        EN=$(printf '%s' "$BODY" | jq -r 'if .enabled == false or .enabled == 0 or .enabled == "0" then "false" else "true" end')
+        [ -n "$REQ_ID" ] || json_error "Missing hotspot id"
+        STORE=$(read_store)
+        UPDATED=$(printf '%s' "$STORE" | jq -c --arg id "$REQ_ID" --argjson en "$EN" '
+            .profiles = (.profiles | map(if .id == $id then .enabled = $en else . end))
+        ')
+        write_store "$UPDATED" || json_error "Failed to update hotspot"
+        emit_list
+        ;;
+
+    move)
+        REQ_ID=$(printf '%s' "$BODY" | jq -r '.id // ""')
+        DIR=$(printf '%s' "$BODY" | jq -r '.dir // ""')
+        [ -n "$REQ_ID" ] || json_error "Missing hotspot id"
+        case "$DIR" in up|down) ;; *) json_error "Invalid move direction" ;; esac
+        STORE=$(read_store)
+        UPDATED=$(printf '%s' "$STORE" | jq -c --arg id "$REQ_ID" --arg dir "$DIR" '
+            (.profiles | sort_by(.priority // 999)) as $list |
+            ($list | to_entries | map(select(.value.id == $id)) | if length > 0 then .[0].key else -1 end) as $i |
+            (if $dir == "up" then ($i - 1) else ($i + 1) end) as $j |
+            if $i < 0 or $j < 0 or $j >= ($list | length) then
+                .profiles = ($list | to_entries | map(.value + {priority: .key}))
+            else
+                .profiles = (
+                    $list | .[ $i ] as $a | .[ $j ] as $b |
+                    .[ $i ] = $b | .[ $j ] = $a |
+                    to_entries | map(.value + {priority: .key})
+                )
+            end
+        ')
+        write_store "$UPDATED" || json_error "Failed to reorder hotspot"
+        emit_list
+        ;;
+
+    delete)
+        REQ_ID=$(printf '%s' "$BODY" | jq -r '.id // ""')
+        [ -n "$REQ_ID" ] || json_error "Missing hotspot id"
+        STORE=$(read_store)
+        UPDATED=$(printf '%s' "$STORE" | jq -c --arg id "$REQ_ID" '
+            .profiles = (
+                .profiles | map(select(.id != $id)) |
+                sort_by(.priority // 999) |
+                to_entries | map(.value + {priority: .key})
+            )
+        ')
+        write_store "$UPDATED" || json_error "Failed to delete hotspot"
+        emit_list
+        ;;
+
+    connect)
+        REQ_ID=$(printf '%s' "$BODY" | jq -r '.id // ""')
+        FORCE=$(printf '%s' "$BODY" | jq -r 'if .force == true or .force == 1 then "1" else "0" end')
+        TARGET_MODE=$(printf '%s' "$BODY" | jq -r '.target_mode // ""')
+        case "$TARGET_MODE" in repeater|wisp) ;; *) TARGET_MODE="" ;; esac
+        [ -n "$REQ_ID" ] || json_error "Missing hotspot id"
+        STORE=$(read_store)
+        P_ROW=$(printf '%s' "$STORE" | jq -c --arg id "$REQ_ID" '.profiles[] | select(.id == $id)' | head -n1)
+        [ -n "$P_ROW" ] || json_error "Hotspot profile not found"
+        TARGET_SSID=$(printf '%s' "$P_ROW" | jq -r '.ssid // ""')
+        TARGET_HIDDEN=$(printf '%s' "$P_ROW" | jq -r 'if .hidden == true then "1" else "0" end')
+        [ -x "$FAILOVER_BIN" ] || json_error "Hotspot switcher script not installed"
+
+        # Pre-check availability before dropping the currently active Wi-Fi uplink
+        SCAN_FREQ=0
+        SCAN_SIG=""
+        if [ "$FORCE" != "1" ] && [ "$TARGET_HIDDEN" != "1" ]; then
+            SCAN_OUT=$(scan_visible_ssids)
+            MATCH_LINE=$(printf '%s\n' "$SCAN_OUT" | awk -F'|' -v t="$TARGET_SSID" '
+                $1 == t {
+                    if (best_sig == "" || int($3) > int(best_sig)) {
+                        best_sig = $3
+                        best_freq = $2
+                    }
+                }
+                END { if (best_sig != "") printf "%s|%s\n", best_freq, best_sig }
+            ')
+            if [ -z "$MATCH_LINE" ]; then
+                jq -cn --arg ssid "$TARGET_SSID" '{status:"error",code:"not_in_range",message:("\"" + $ssid + "\" is not available right now. Turn on its hotspot and try again.")}'
+                exit 0
+            fi
+            SCAN_FREQ=$(printf '%s' "$MATCH_LINE" | cut -d'|' -f1)
+            SCAN_SIG=$(printf '%s' "$MATCH_LINE" | cut -d'|' -f2)
+        fi
+
+        rm -f /tmp/maxnet_manual_disconnect 2>/dev/null || true
+        (
+            for _fd in 3 4 5 6 7 8 9; do eval "exec ${_fd}>&-" 2>/dev/null || true; done
+            "$FAILOVER_BIN" --connect "$REQ_ID" "${SCAN_FREQ:-0}" "$TARGET_MODE" >/dev/null 2>&1
+        ) </dev/null >/dev/null 2>&1 &
+        _HS_MODE="${TARGET_MODE:-$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo repeater)}"
+        _HS_HOST=""
+        [ -r /usr/lib/maxnet/net_helpers.sh ] && . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+        type get_node_dhcp_hostname >/dev/null 2>&1 && _HS_HOST=$(get_node_dhcp_hostname "$_HS_MODE")
+        if [ -n "$SCAN_SIG" ]; then
+            jq -cn --arg ssid "$TARGET_SSID" --arg sig "$SCAN_SIG" --argjson freq "${SCAN_FREQ:-0}" --arg mode "$_HS_MODE" --arg hostname "$_HS_HOST" \
+                '{status:"ok",ssid:$ssid,signal:$sig,freq:$freq,mode:$mode,hostname:$hostname,message:("Found \"" + $ssid + "\" (" + $sig + " dBm). Switching uplink now (~8–15s)...")}'
+        else
+            jq -cn --arg ssid "$TARGET_SSID" --arg mode "$_HS_MODE" --arg hostname "$_HS_HOST" \
+                '{status:"ok",ssid:$ssid,mode:$mode,hostname:$hostname,message:("Switching uplink to \"" + $ssid + "\" (~8–15s)...")}'
+        fi
+        ;;
+
+    *)
+        json_error "Unknown hotspot action"
+        ;;
+esac

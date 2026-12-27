@@ -1,0 +1,32 @@
+From: Mahendra Mali (Max) <max@maxnet.lan>
+Date: Fri, 25 Dec 2026 10:55:00 +0530
+Subject: [PATCH] net: ethernet: qualcomm: ppe: halve EDMA RX/TX ring sizes for 512MB routers
+
+Reduce EDMA_RX_RING_SIZE and EDMA_TX_RING_SIZE from 2048 to 1024 (power of 2)
+to reclaim ~12-15 MiB of resident RX SKB and coherent DMA ring memory on
+512 MiB IPQ9574 routers while preserving full 1-2.5 Gbps line-rate throughput.
+
+Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_rx.h
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_rx.h
+@@ -28,7 +28,7 @@
+ #define EDMA_RXDESC_SEC_DESC(R, i)	EDMA_GET_SDESC(R, i, \
+ 						struct edma_rxdesc_sec)
+ 
+-#define EDMA_RX_RING_SIZE	2048
++#define EDMA_RX_RING_SIZE	1024
+ 
+ #define EDMA_RX_RING_SIZE_MASK	(EDMA_RX_RING_SIZE - 1)
+ #define EDMA_RX_RING_ID_MASK		0x1F
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_tx.h
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_tx.h
+@@ -22,7 +22,7 @@
+ 			((((head) - (tail)) + \
+ 			(max)) & ((max) - 1)); })
+ 
+-#define EDMA_TX_RING_SIZE               2048
++#define EDMA_TX_RING_SIZE               1024
+ #define EDMA_TX_RING_SIZE_MASK		(EDMA_TX_RING_SIZE - 1)
+ 
+ /* Max segment processing capacity of HW for TSO. */

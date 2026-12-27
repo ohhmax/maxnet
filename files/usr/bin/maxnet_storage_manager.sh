@@ -1,14 +1,22 @@
 #!/bin/sh
 # ==============================================================================
+# MAXNET Router OS — maxnet_storage_manager
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# ==============================================================================
 # MAXNET ENTERPRISE MULTI-DRIVE AUTO-MOUNT & DYNAMIC SAMBA EXPORTER
 # Mounts every USB/NVMe storage partition cleanly at /mnt/storage/<dev> (sda, sda1, sdb1)
 # Matches professional router layout and exports per-device Samba & Dufs shares
 # ==============================================================================
+# OpenWrt procd lacks oom_score_adj; drop inherited -500 so storage manager stays killable.
+echo 100 > "/proc/$$/oom_score_adj" 2>/dev/null || true
 
 STORAGE_BASE="/mnt/storage"
 SMB_CONF="/etc/samba/smb.conf"
 STATUS_FILE="/tmp/storage_status.json"
 PREV_DISKS_FILE="/tmp/storage_prev_disks.tmp"
+MOUNT_BACKOFF_FILE="/tmp/storage_mount_backoff.tsv"
 BUSY_LOCK="/tmp/maxnet_disk_busy.lock"
 
 [ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
@@ -16,6 +24,7 @@ BUSY_LOCK="/tmp/maxnet_disk_busy.lock"
 mkdir -p "$STORAGE_BASE"
 
 KVER=$(uname -r 2>/dev/null)
+type apply_persisted_usb_storage_quirks >/dev/null 2>&1 && apply_persisted_usb_storage_quirks || true
 lsmod | grep -q usb_storage || insmod "/lib/modules/${KVER}/usb-storage.ko" 2>/dev/null || modprobe usb-storage 2>/dev/null || true
 lsmod | grep -q fuse || insmod "/lib/modules/${KVER}/fuse.ko" 2>/dev/null || modprobe fuse 2>/dev/null || true
 
@@ -95,9 +104,16 @@ update_samba_shares() {
 	force user = root"
     fi
 
-    local st_lock="/tmp/.maxnet_storage.lock" _li=0 _now_lk _ts_lk
+    local st_lock="/tmp/.maxnet_storage.lock" _li=0 _now_lk _ts_lk _pid_lk
     while ! mkdir "$st_lock" 2>/dev/null; do
-        if [ -f "$st_lock/ts" ]; then
+        _pid_lk=""
+        [ -f "$st_lock/pid" ] && _pid_lk=$(cat "$st_lock/pid" 2>/dev/null | tr -dc '0-9')
+        if [ -n "$_pid_lk" ] && kill -0 "$_pid_lk" 2>/dev/null; then
+            :
+        elif [ -n "$_pid_lk" ]; then
+            rm -rf "$st_lock" 2>/dev/null || true
+            continue
+        elif [ -f "$st_lock/ts" ]; then
             _now_lk=$(date +%s 2>/dev/null || echo 0)
             _ts_lk=$(cat "$st_lock/ts" 2>/dev/null || echo 0)
             if [ "$_now_lk" -gt 0 ] && [ $((_now_lk - _ts_lk)) -ge 45 ] 2>/dev/null; then
@@ -106,9 +122,17 @@ update_samba_shares() {
             fi
         fi
         _li=$((_li + 1))
-        [ "$_li" -ge 15 ] && { rm -rf "$st_lock" 2>/dev/null || true; break; }
+        if [ "$_li" -ge 15 ]; then
+            if [ -n "$_pid_lk" ] && kill -0 "$_pid_lk" 2>/dev/null; then
+                return 1
+            fi
+            rm -rf "$st_lock" 2>/dev/null || true
+            mkdir "$st_lock" 2>/dev/null || return 1
+            break
+        fi
         sleep 1
     done
+    printf '%s\n' "$$" > "$st_lock/pid" 2>/dev/null || true
     date +%s > "$st_lock/ts" 2>/dev/null || true
 
     cat << EOF > "${SMB_CONF}.tmp.$$"
@@ -137,7 +161,7 @@ EOF
         grep -qs " ${m} " /proc/mounts || continue
         sname=$(basename "$m")
         vol_lbl=$(awk -v mp="$m" '$2==mp{print $1; exit}' /proc/mounts 2>/dev/null)
-        [ -n "$vol_lbl" ] && vol_lbl=$(get_block_vol_meta "$vol_lbl" | cut -d'|' -f1)
+        [ -n "$vol_lbl" ] && vol_lbl=$(get_block_vol_meta "$vol_lbl" | cut -d'|' -f1 | tr -cd 'A-Za-z0-9 ._-')
         has_shares=1
         cat << EOF >> "${SMB_CONF}.tmp.$$"
 
@@ -153,8 +177,16 @@ $valid_line
 EOF
     done
 
-    mv -f "${SMB_CONF}.tmp.$$" "$SMB_CONF"
-    rm -rf "$st_lock" 2>/dev/null || true
+    local smb_changed=0
+    if ! cmp -s "${SMB_CONF}.tmp.$$" "$SMB_CONF" 2>/dev/null; then
+        mv -f "${SMB_CONF}.tmp.$$" "$SMB_CONF"
+        smb_changed=1
+    else
+        rm -f "${SMB_CONF}.tmp.$$" 2>/dev/null || true
+    fi
+    if [ -f "$st_lock/pid" ] && [ "$(cat "$st_lock/pid" 2>/dev/null | tr -dc '0-9')" = "$$" ]; then
+        rm -rf "$st_lock" 2>/dev/null || true
+    fi
 
     local samba_user_enabled=0
     [ "$(uci -q get samba4.@samba[0].enabled 2>/dev/null)" = "1" ] && samba_user_enabled=1
@@ -164,7 +196,7 @@ EOF
 
     if [ "$has_shares" -eq 1 ] && [ "$samba_user_enabled" -eq 1 ]; then
         if pgrep smbd >/dev/null; then
-            killall -HUP smbd 2>/dev/null || true
+            [ "$smb_changed" -eq 1 ] && killall -HUP smbd 2>/dev/null || true
         else
             /etc/init.d/samba4 start 2>/dev/null || smbd -D 2>/dev/null || true
             # Re-apply custom per-drive shares if init.d/samba4 regenerated smb.conf from UCI
@@ -212,9 +244,48 @@ get_existing_external_mount() {
     return 1
 }
 
-rm -f "$PREV_DISKS_FILE" 2>/dev/null || true
+mount_backoff_allows() {
+    local key="$1" now="$2" next_ts=0
+    [ -n "$key" ] && [ -s "$MOUNT_BACKOFF_FILE" ] || return 0
+    next_ts=$(awk -F'\t' -v k="$key" '$1 == k { print $3+0; exit }' "$MOUNT_BACKOFF_FILE" 2>/dev/null)
+    case "$next_ts" in ''|*[!0-9]*) next_ts=0 ;; esac
+    [ "$now" -ge "$next_ts" ] 2>/dev/null
+}
+
+mount_backoff_clear() {
+    local key="$1"
+    [ -n "$key" ] && [ -s "$MOUNT_BACKOFF_FILE" ] || return 0
+    awk -F'\t' -v k="$key" '$1 != k { print }' "$MOUNT_BACKOFF_FILE" > "${MOUNT_BACKOFF_FILE}.tmp.$$" 2>/dev/null \
+        && mv -f "${MOUNT_BACKOFF_FILE}.tmp.$$" "$MOUNT_BACKOFF_FILE" 2>/dev/null \
+        || rm -f "${MOUNT_BACKOFF_FILE}.tmp.$$" 2>/dev/null || true
+}
+
+mount_backoff_fail() {
+    local key="$1" now="$2" cnt=0 delay=30 next_ts
+    [ -n "$key" ] || return 0
+    [ -s "$MOUNT_BACKOFF_FILE" ] && cnt=$(awk -F'\t' -v k="$key" '$1 == k { print $2+0; exit }' "$MOUNT_BACKOFF_FILE" 2>/dev/null)
+    case "$cnt" in ''|*[!0-9]*) cnt=0 ;; esac
+    cnt=$((cnt + 1))
+    case "$cnt" in
+        1) delay=30 ;;
+        2) delay=60 ;;
+        3) delay=120 ;;
+        4) delay=300 ;;
+        *) delay=600 ;;
+    esac
+    next_ts=$((now + delay))
+    {
+        [ -s "$MOUNT_BACKOFF_FILE" ] && awk -F'\t' -v k="$key" '$1 != k { print }' "$MOUNT_BACKOFF_FILE" 2>/dev/null || true
+        printf '%s\t%d\t%d\n' "$key" "$cnt" "$next_ts"
+    } > "${MOUNT_BACKOFF_FILE}.tmp.$$" 2>/dev/null \
+        && mv -f "${MOUNT_BACKOFF_FILE}.tmp.$$" "$MOUNT_BACKOFF_FILE" 2>/dev/null \
+        || rm -f "${MOUNT_BACKOFF_FILE}.tmp.$$" 2>/dev/null || true
+}
+
+rm -f "$PREV_DISKS_FILE" "$MOUNT_BACKOFF_FILE" 2>/dev/null || true
 CACHED_LAN_IP=""
 IDLE_TICK=0
+PREV_CHMOD_DISKS=""
 
 while true; do
     if is_disk_busy_locked; then
@@ -222,6 +293,7 @@ while true; do
         continue
     fi
 
+    type recover_unstable_uas_drives >/dev/null 2>&1 && recover_unstable_uas_drives || true
     DEV_LIST=$(discover_block_targets)
     if [ -z "$DEV_LIST" ] && [ -f "$STATUS_FILE" ] && [ "$IDLE_TICK" -lt 4 ]; then
         IDLE_TICK=$((IDLE_TICK + 1))
@@ -270,6 +342,8 @@ while true; do
 
     AUTO_MOUNT="1"
     [ -f /etc/maxnet_automount ] && AUTO_MOUNT=$(tr -d '[:space:]' < /etc/maxnet_automount 2>/dev/null)
+    NOW_TS=$(date +%s 2>/dev/null || echo 0)
+    NEW_CHMOD_DISKS=""
 
     for part in $DEV_LIST; do
         [ -b "$part" ] || continue
@@ -282,16 +356,20 @@ while true; do
         vol_label=$(printf '%s' "$meta" | cut -d'|' -f1)
         vol_uuid=$(printf '%s' "$meta" | cut -d'|' -f2)
         probe_fs=$(printf '%s' "$meta" | cut -d'|' -f3)
+        mount_key="${vol_uuid:-$pname}"
 
         ext_mp=$(get_existing_external_mount "$part" "$vol_uuid" || true)
         active_mp="$mount_target"
+        just_mounted=0
 
         if [ -f "$eject_flag" ]; then
+            mount_backoff_clear "$mount_key"
             if grep -qs " ${mount_target} " /proc/mounts; then
                 umount "$mount_target" 2>/dev/null || true
             fi
             rmdir "$mount_target" 2>/dev/null || true
         elif [ -n "$ext_mp" ]; then
+            mount_backoff_clear "$mount_key"
             # Partition is already mounted by user fstab outside /mnt/storage; never double-mount it
             if grep -qs " ${mount_target} " /proc/mounts; then
                 umount "$mount_target" 2>/dev/null || true
@@ -301,33 +379,41 @@ while true; do
         else
             mkdir -p "$mount_target"
             if ! grep -qs " ${mount_target} " /proc/mounts && [ "$AUTO_MOUNT" != "0" ]; then
-                # Avoid holding legacy /mnt/pendrive lock on single-mount filesystems
-                if grep -qs "^${part} /mnt/pendrive " /proc/mounts; then
-                    umount /mnt/pendrive 2>/dev/null || true
+                if mount_backoff_allows "$mount_key" "$NOW_TS"; then
+                    # Avoid holding legacy /mnt/pendrive lock on single-mount filesystems
+                    if grep -qs "^${part} /mnt/pendrive " /proc/mounts; then
+                        umount /mnt/pendrive 2>/dev/null || true
+                    fi
+                    case "$probe_fs" in
+                        ntfs|ntfs3)
+                            mount -t ntfs3 -o rw,noatime "$part" "$mount_target" 2>/dev/null || \
+                            ntfs-3g -o rw,big_writes,noatime,async "$part" "$mount_target" 2>/dev/null || true
+                            ;;
+                        vfat|fat|msdos)
+                            mount -t vfat -o rw,noatime,umask=000,iocharset=utf8 "$part" "$mount_target" 2>/dev/null || \
+                            mount -t vfat -o rw,noatime,umask=000 "$part" "$mount_target" 2>/dev/null || true
+                            ;;
+                        exfat)
+                            mount -t exfat -o rw,noatime,umask=000 "$part" "$mount_target" 2>/dev/null || true
+                            ;;
+                        ext2|ext3|ext4)
+                            mount -t "$probe_fs" -o rw,noatime "$part" "$mount_target" 2>/dev/null || \
+                            mount -t ext4 -o rw,noatime "$part" "$mount_target" 2>/dev/null || true
+                            ;;
+                        f2fs)
+                            mount -t f2fs -o rw,noatime "$part" "$mount_target" 2>/dev/null || true
+                            ;;
+                        *)
+                            mount -o rw,noatime "$part" "$mount_target" 2>/dev/null || true
+                            ;;
+                    esac
+                    if grep -qs " ${mount_target} " /proc/mounts; then
+                        just_mounted=1
+                        mount_backoff_clear "$mount_key"
+                    else
+                        mount_backoff_fail "$mount_key" "$NOW_TS"
+                    fi
                 fi
-                case "$probe_fs" in
-                    ntfs|ntfs3)
-                        mount -t ntfs3 -o rw,noatime "$part" "$mount_target" 2>/dev/null || \
-                        ntfs-3g -o rw,big_writes,noatime,async "$part" "$mount_target" 2>/dev/null || true
-                        ;;
-                    vfat|fat|msdos)
-                        mount -t vfat -o rw,noatime,umask=000,iocharset=utf8 "$part" "$mount_target" 2>/dev/null || \
-                        mount -t vfat -o rw,noatime,umask=000 "$part" "$mount_target" 2>/dev/null || true
-                        ;;
-                    exfat)
-                        mount -t exfat -o rw,noatime,umask=000 "$part" "$mount_target" 2>/dev/null || true
-                        ;;
-                    ext2|ext3|ext4)
-                        mount -t "$probe_fs" -o rw,noatime "$part" "$mount_target" 2>/dev/null || \
-                        mount -t ext4 -o rw,noatime "$part" "$mount_target" 2>/dev/null || true
-                        ;;
-                    f2fs)
-                        mount -t f2fs -o rw,noatime "$part" "$mount_target" 2>/dev/null || true
-                        ;;
-                    *)
-                        mount -o rw,noatime "$part" "$mount_target" 2>/dev/null || true
-                        ;;
-                esac
             fi
         fi
 
@@ -338,15 +424,15 @@ while true; do
         fi
 
         disk_base=$(printf '%s' "$pname" | sed -E 's/^(sd[a-z]+)[0-9]+$/\1/; s/^(nvme[0-9]+n[0-9]+)p[0-9]+$/\1/')
-        if [ -r "/sys/block/${disk_base}/queue/read_ahead_kb" ]; then
-            cur_ra=$(cat "/sys/block/${disk_base}/queue/read_ahead_kb" 2>/dev/null || echo 0)
-            [ "${cur_ra:-0}" -lt 2048 ] 2>/dev/null && echo 2048 > "/sys/block/${disk_base}/queue/read_ahead_kb" 2>/dev/null || true
+        if type tune_usb_block_device >/dev/null 2>&1; then
+            tune_usb_block_device "$disk_base"
+        elif [ -r "/sys/block/${disk_base}/queue/read_ahead_kb" ]; then
+            echo 512 > "/sys/block/${disk_base}/queue/read_ahead_kb" 2>/dev/null || true
         fi
-        if [ -r "/sys/block/${disk_base}/queue/max_hw_sectors_kb" ] && [ -w "/sys/block/${disk_base}/queue/max_sectors_kb" ]; then
-            hw_max=$(cat "/sys/block/${disk_base}/queue/max_hw_sectors_kb" 2>/dev/null || echo 120)
-            [ "$hw_max" -gt 1024 ] 2>/dev/null && hw_max=1024
-            cur_ms=$(cat "/sys/block/${disk_base}/queue/max_sectors_kb" 2>/dev/null || echo 0)
-            [ "$hw_max" -gt "${cur_ms:-0}" ] 2>/dev/null && echo "$hw_max" > "/sys/block/${disk_base}/queue/max_sectors_kb" 2>/dev/null || true
+        # Heal read-only ext2/3/4 mount caused by transient USB I/O reset if partition was healthy otherwise
+        if [ "$is_mounted" = "true" ] && [ "$active_mp" = "$mount_target" ] && \
+           awk -v mp="$active_mp" '$2==mp && $3 ~ /^ext[234]$/ && $4 ~ /(^|,)ro(,|$)/ {found=1} END{exit !found}' /proc/mounts 2>/dev/null; then
+            mount -o remount,rw "$active_mp" 2>/dev/null || true
         fi
 
         fstype=$(awk -v mp="$active_mp" '$2==mp{print $3; exit}' /proc/mounts 2>/dev/null)
@@ -354,7 +440,17 @@ while true; do
 
         tot_sp="--"; free_sp="--"; used_pct="0"
         if [ "$is_mounted" = "true" ]; then
-            [ "$active_mp" = "$mount_target" ] && chmod 0775 "$mount_target" 2>/dev/null || true
+            if [ "$active_mp" = "$mount_target" ]; then
+                NEW_CHMOD_DISKS="$NEW_CHMOD_DISKS $pname"
+                if [ "$just_mounted" -eq 1 ]; then
+                    chmod 0775 "$mount_target" 2>/dev/null || true
+                else
+                    case " $PREV_CHMOD_DISKS " in
+                        *" $pname "*) ;;
+                        *) chmod 0775 "$mount_target" 2>/dev/null || true ;;
+                    esac
+                fi
+            fi
             df_out=$(df -h "$active_mp" 2>/dev/null | tail -n 1)
             tot_sp=$(echo "$df_out" | awk '{print $2}')
             free_sp=$(echo "$df_out" | awk '{print $4}')
@@ -398,8 +494,10 @@ while true; do
 
     CURR_DISKS=$(echo "$CURR_DISKS" | xargs)
     MOUNTED_DISKS=$(echo "$MOUNTED_DISKS" | xargs)
+    PREV_CHMOD_DISKS="$NEW_CHMOD_DISKS"
     if [ -z "$CURR_DISKS" ]; then
         DISKS_JSON="[]"
+        rm -f "$MOUNT_BACKOFF_FILE" 2>/dev/null || true
     else
         DISKS_JSON="$DISKS_JSON]"
     fi
@@ -426,8 +524,10 @@ while true; do
                     uci commit samba4 2>/dev/null || true
                 fi
                 if ! jq -e '.manual_disabled == true or .enabled == false' /etc/dufs.json >/dev/null 2>&1; then
-                    if [ -f /etc/dufs.json ]; then
-                        jq '. + {enabled:true, manual_disabled:false}' /etc/dufs.json > /etc/dufs.json.tmp 2>/dev/null && mv -f /etc/dufs.json.tmp /etc/dufs.json
+                    if [ -f /etc/dufs.json ] && ! jq -e '.enabled == true and .manual_disabled == false' /etc/dufs.json >/dev/null 2>&1; then
+                        _du=$(umask); umask 077
+                        jq '. + {enabled:true, manual_disabled:false}' /etc/dufs.json > "/etc/dufs.json.tmp.$$" 2>/dev/null && chmod 600 "/etc/dufs.json.tmp.$$" 2>/dev/null && mv -f "/etc/dufs.json.tmp.$$" /etc/dufs.json || rm -f "/etc/dufs.json.tmp.$$" 2>/dev/null
+                        umask "$_du"
                     fi
                     /etc/init.d/dufs enable >/dev/null 2>&1 || true
                 fi

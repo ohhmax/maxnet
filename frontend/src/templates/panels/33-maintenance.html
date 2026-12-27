@@ -1,0 +1,128 @@
+<!-- MAXNET Router OS — Panel: acc-maintenance | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 6. MAINTENANCE & OPERATIONS -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-maintenance">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-maintenance')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+              </div>
+              <span class="acc-main-title">Maintenance</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge">SYSTEM</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <div style="display:flex; flex-direction:column;">
+
+                <div class="setting-section-header">Scheduled Reboot</div>
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Scheduled Auto Reboot</span>
+                    <span class="setting-label-sub">Restart the router daily at the selected time</span>
+                  </div>
+                  <div class="toggle-wrap-cell"><label class="toggle-switch"><input type="checkbox" id="autoRebootToggle" onchange="toggleScheduledAutoReboot(this.checked)"><span class="toggle-slider"></span></label></div>
+                </div>
+                <input type="hidden" id="autoRebootTime" value="04:00">
+                <div class="setting-row-item setting-clickable-row" id="autoRebootTimeRow" style="display:none;" onclick="openSettingModal('auto_reboot_time')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Reboot Time</span>
+                    <span class="setting-label-sub">Router local time (24-hour clock) &bull; Tap to choose schedule</span>
+                  </div>
+                  <div class="setting-arrow-col" style="display:flex; align-items:center; gap:8px;">
+                    <span class="mn-pill mn-pill-neutral mn-pill-mono" id="disp_auto_reboot_time">04:00 &middot; 4:00 AM</span>
+                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </div>
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">System Maintenance</div>
+                <!-- MAINTENANCE OPERATIONS (CLEAN ROWS WITH COLOR-CODED ACTION ICONS) -->
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Reboot</span>
+                    <span class="setting-label-sub">Gracefully restart the router</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button class="round-action-btn btn-warning-action" title="Reboot Router" onclick="confirmRebootRouter()">
+                      <svg viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Restart Network</span>
+                    <span class="setting-label-sub">Restart interfaces and multi-link</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button class="round-action-btn" title="Restart Network &amp; Multi-Link Daemon" onclick="restartNetworkAndMultilink()">
+                      <svg viewBox="0 0 24 24"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Flush DNS &amp; Conntrack</span>
+                    <span class="setting-label-sub">Flush DNS cache and conntrack</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button class="round-action-btn" title="Clear DNS &amp; Conntrack Cache" onclick="clearDnsAndConntrack()">
+                      <svg viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Backup Configuration</span>
+                    <span class="setting-label-sub">Export system backup (.tar.gz)</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button class="round-action-btn" title="Download Configuration Backup Archive" onclick="downloadBackupArchive()">
+                      <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Restore Configuration</span>
+                    <span class="setting-label-sub">Upload backup archive to restore</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button class="round-action-btn" title="Restore Configuration Archive" onclick="document.getElementById('backupFileInput').click()">
+                      <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                    </button>
+                    <input type="file" id="backupFileInput" accept=".tar.gz,.tgz" style="display:none;" onchange="handleRestoreFileChosen(this)">
+                  </div>
+                </div>
+
+                <div class="setting-row-item" id="restoreConfirmBox" style="display:none; background:rgba(239,68,68,0.08) !important;">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold" style="color:#ef4444;">Confirm Restoration</span>
+                    <span class="setting-label-sub" id="restoreFileLabel">archive.tar.gz</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button class="mh-btn btn-danger btn-sm" onclick="uploadRestoreArchive()">FLASH &amp; REBOOT</button>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Factory Reset</span>
+                    <span class="setting-label-sub">Reset system to factory defaults</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <button class="round-action-btn btn-danger-action" title="Factory Reset Defaults" onclick="showFactoryResetModal()" style="background:rgba(239,68,68,0.12); border-color:rgba(239,68,68,0.4); color:#ef4444;">
+                      <svg viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+

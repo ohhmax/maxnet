@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — system_settings
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
@@ -22,15 +27,17 @@ if [ "$REQUEST_METHOD" != POST ]; then
     AUTO_REBOOT=$(uci -q get system.maxnet_settings.auto_reboot_enabled)
     AUTO_TIME=$(uci -q get system.maxnet_settings.auto_reboot_time)
     REPEATER_ENABLED=$(uci -q get system.maxnet_settings.repeater_enabled)
+    MAIN_PAGE_MODE=$(uci -q get system.maxnet_settings.main_page_mode)
     [ -n "$TIMEZONE" ] || TIMEZONE=UTC0
     [ -n "$ZONENAME" ] || ZONENAME=Etc/UTC
     [ "$NTP" = 1 ] || NTP=0
     [ "$AUTO_REBOOT" = 1 ] || AUTO_REBOOT=0
     [ "$REPEATER_ENABLED" = 1 ] || REPEATER_ENABLED=0
+    case "$MAIN_PAGE_MODE" in topology|custom|observatory) ;; *) MAIN_PAGE_MODE=custom ;; esac
     [ -n "$AUTO_TIME" ] || AUTO_TIME=
     jq -cn --argjson epoch "$EPOCH" --arg timezone "$TIMEZONE" --arg zonename "$ZONENAME" \
-        --argjson ntp_enabled "$NTP" --argjson ntp_servers "$NTP_SERVERS" --argjson auto_reboot_enabled "$AUTO_REBOOT" --argjson repeater_enabled "$REPEATER_ENABLED" --arg auto_reboot_time "$AUTO_TIME" \
-        '{status:"ok",epoch:$epoch,timezone:$timezone,zonename:$zonename,ntp_enabled:($ntp_enabled == 1),ntp_servers:$ntp_servers,auto_reboot_enabled:($auto_reboot_enabled == 1),auto_reboot_time:$auto_reboot_time,repeater_enabled:($repeater_enabled == 1)}'
+        --argjson ntp_enabled "$NTP" --argjson ntp_servers "$NTP_SERVERS" --argjson auto_reboot_enabled "$AUTO_REBOOT" --argjson repeater_enabled "$REPEATER_ENABLED" --arg auto_reboot_time "$AUTO_TIME" --arg main_page_mode "$MAIN_PAGE_MODE" \
+        '{status:"ok",epoch:$epoch,timezone:$timezone,zonename:$zonename,ntp_enabled:($ntp_enabled == 1),ntp_servers:$ntp_servers,auto_reboot_enabled:($auto_reboot_enabled == 1),auto_reboot_time:$auto_reboot_time,repeater_enabled:($repeater_enabled == 1),main_page_mode:$main_page_mode}'
     exit 0
 fi
 
@@ -57,6 +64,10 @@ case "$ACTION" in
                 exit 0
             }
             for ntp_server in $(printf '%s' "$BODY" | jq -r '.ntp_servers[]'); do
+                case "$ntp_server" in
+                    ''|*'
+'*|*[!A-Za-z0-9.-]*) json_error 'Invalid NTP server hostname'; exit 0 ;;
+                esac
                 printf '%s' "$ntp_server" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$' || {
                     json_error 'Invalid NTP server hostname'
                     exit 0
@@ -71,7 +82,13 @@ case "$ACTION" in
         }
         case "$TIMEZONE" in
             :*) [ "${TIMEZONE#:}" = "$ZONENAME" ] || { json_error 'Timezone path must match the selected zone name'; exit 0; } ;;
-            *) printf '%s' "$TIMEZONE" | grep -Eq '^[A-Za-z0-9_+:/,<>.-]{1,128}$' || { json_error 'Invalid POSIX timezone string'; exit 0; } ;;
+            *)
+                case "$TIMEZONE" in
+                    ''|*'
+'*|*[!A-Za-z0-9_+:/,\<\>.-]*) json_error 'Invalid POSIX timezone string'; exit 0 ;;
+                esac
+                [ "${#TIMEZONE}" -le 128 ] || { json_error 'Invalid POSIX timezone string'; exit 0; }
+                ;;
         esac
         case "$ZONENAME" in /*|*..*|*[!A-Za-z0-9_+./-]*|'') json_error 'Invalid timezone zone name'; exit 0 ;; esac
         case "$TIMEZONE" in
@@ -97,8 +114,15 @@ case "$ACTION" in
             json_error 'Unable to save time and NTP settings'
             exit 0
         }
-        SET_DATE=$(date -d "@$EPOCH" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)
-        [ -n "$SET_DATE" ] && date -s "$SET_DATE" >/dev/null 2>&1 || {
+        SET_OK=0
+        if SET_DATE=$(date -d "@$EPOCH" '+%Y-%m-%d %H:%M:%S' 2>/dev/null); then
+            date -s "$SET_DATE" >/dev/null 2>&1 && SET_OK=1
+        elif SET_DATE=$(date -u -D '%s' -d "$EPOCH" '+%Y-%m-%d %H:%M:%S' 2>/dev/null); then
+            date -u -s "$SET_DATE" >/dev/null 2>&1 && SET_OK=1
+        elif SET_DATE=$(awk -v e="$EPOCH" 'BEGIN{print strftime("%Y-%m-%d %H:%M:%S", e)}' 2>/dev/null); then
+            [ -n "$SET_DATE" ] && date -s "$SET_DATE" >/dev/null 2>&1 && SET_OK=1
+        fi
+        [ "$SET_OK" -eq 1 ] || {
             json_error 'Settings saved, but the system clock could not be set'
             exit 0
         }
@@ -125,6 +149,28 @@ case "$ACTION" in
         }
         jq -cn --argjson enabled "$ENABLED" '{status:"ok",message:"Wireless repeater setting saved",enabled:($enabled == 1)}'
         ;;
+    set_main_page_mode)
+        MODE=$(printf '%s' "$BODY" | jq -r '.mode // empty')
+        case "$MODE" in
+            topology|custom|observatory) ;;
+            *) json_error 'mode must be topology, custom, or observatory'; exit 0 ;;
+        esac
+        uci -q set system.maxnet_settings=settings &&
+        uci -q set "system.maxnet_settings.main_page_mode=$MODE" &&
+        uci -q commit system || {
+            json_error 'Unable to save main page display mode'
+            exit 0
+        }
+        printf '%s\n' "$MODE" > /tmp/maxnet_obs.mode 2>/dev/null || true
+        HV_REV=0
+        if [ -r /tmp/maxnet_hv_rev ]; then
+            read -r HV_REV _ < /tmp/maxnet_hv_rev 2>/dev/null || true
+        fi
+        case "$HV_REV" in ''|*[!0-9]*) HV_REV=0 ;; esac
+        HV_REV=$((HV_REV + 1))
+        printf '%s %s\n' "$HV_REV" "$MODE" > "/tmp/maxnet_hv_rev.tmp.$$" 2>/dev/null && mv -f "/tmp/maxnet_hv_rev.tmp.$$" /tmp/maxnet_hv_rev 2>/dev/null || rm -f "/tmp/maxnet_hv_rev.tmp.$$" 2>/dev/null
+        jq -cn --arg mode "$MODE" '{status:"ok",message:"Main page display mode saved",main_page_mode:$mode}'
+        ;;
     set_auto_reboot)
         ENABLED=$(printf '%s' "$BODY" | jq -r 'if .enabled == true then "1" elif .enabled == false then "0" elif .enabled == 1 then "1" elif .enabled == 0 then "0" else "invalid" end')
         REBOOT_TIME=$(printf '%s' "$BODY" | jq -r '.time // empty')
@@ -132,13 +178,17 @@ case "$ACTION" in
             json_error 'enabled must be a boolean'
             exit 0
         }
+        _rt_ok=0
+        case "$REBOOT_TIME" in
+            [01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) _rt_ok=1 ;;
+        esac
         if [ "$ENABLED" = 1 ]; then
-            printf '%s' "$REBOOT_TIME" | grep -Eq '^([01][0-9]|2[0-3]):[0-5][0-9]$' || {
+            [ "$_rt_ok" -eq 1 ] || {
                 json_error 'time must use 24-hour HH:MM format when automatic reboot is enabled'
                 exit 0
             }
         else
-            printf '%s' "$REBOOT_TIME" | grep -Eq '^([01][0-9]|2[0-3]):[0-5][0-9]$' || REBOOT_TIME=
+            [ "$_rt_ok" -eq 1 ] || REBOOT_TIME=
         fi
         uci -q set system.maxnet_settings=settings &&
         uci -q set "system.maxnet_settings.auto_reboot_enabled=$ENABLED" &&

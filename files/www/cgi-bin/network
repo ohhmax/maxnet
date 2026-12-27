@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — network
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
@@ -19,7 +24,13 @@ ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 
 is_valid_mac() {
-    echo "$1" | grep -Eq '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'
+    local _nl _cr
+    _nl=$(printf '\nX'); _nl="${_nl%X}"
+    _cr=$(printf '\r')
+    case "$1" in
+        ''|*"$_nl"*|*"$_cr"*) return 1 ;;
+    esac
+    printf '%s' "$1" | grep -Eq '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$'
 }
 
 require_post_json() {
@@ -34,6 +45,7 @@ if [ "$ACTION" = "add_lease" ]; then
     require_post_json
     L_NAME=$(echo "$POST_DATA" | jq -r '.name // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
     L_MAC=$(echo "$POST_DATA" | jq -r '.mac // empty' 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd '0-9a-f:')
+    L_OLD_MAC=$(echo "$POST_DATA" | jq -r '.old_mac // empty' 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd '0-9a-f:')
     L_IP=$(echo "$POST_DATA" | jq -r '.ip // empty' 2>/dev/null | tr -cd '0-9.')
 
     [ -z "$L_NAME" ] && L_NAME="host-$(echo "$L_MAC" | tr -cd '0-9a-f' | tail -c 4)"
@@ -42,14 +54,18 @@ if [ "$ACTION" = "add_lease" ]; then
         echo '{"status": "error", "message": "Invalid MAC address (format AA:BB:CC:DD:EE:FF)."}'
         exit 0
     fi
+    if [ -n "$L_OLD_MAC" ] && ! is_valid_mac "$L_OLD_MAC"; then
+        echo '{"status": "error", "message": "Invalid old MAC address (format AA:BB:CC:DD:EE:FF)."}'
+        exit 0
+    fi
     if ! is_valid_usable_ipv4 "$L_IP"; then
         echo '{"status": "error", "message": "Invalid static IPv4 address (must be a valid unicast host IP)."}'
         exit 0
     fi
 
     for idx in $(uci -q show dhcp | grep '=host$' | cut -d'=' -f1 | cut -d'.' -f2 | awk 'NR>0{a[NR]=$0} END{for(i=NR;i>=1;i--) print a[i]}'); do
-        cur_mac=$(uci -q get "dhcp.$idx.mac")
-        if [ "$cur_mac" = "$L_MAC" ]; then
+        cur_mac=$(uci -q get "dhcp.$idx.mac" | tr 'A-Z' 'a-z')
+        if [ "$cur_mac" = "$L_MAC" ] || { [ -n "$L_OLD_MAC" ] && [ "$cur_mac" = "$L_OLD_MAC" ]; }; then
             uci -q delete "dhcp.$idx"
         fi
     done
@@ -59,7 +75,7 @@ if [ "$ACTION" = "add_lease" ]; then
     uci set "dhcp.$SEC.mac=$L_MAC"
     uci set "dhcp.$SEC.ip=$L_IP"
     uci commit dhcp
-    (/etc/init.d/dnsmasq restart >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
+    (/etc/init.d/dnsmasq reload >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
     echo '{"status": "ok", "message": "Static lease added successfully."}'
     exit 0
 fi
@@ -76,7 +92,7 @@ if [ "$ACTION" = "del_lease" ]; then
             fi
         done
         uci commit dhcp
-        (/etc/init.d/dnsmasq restart >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
+        (/etc/init.d/dnsmasq reload >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
         echo '{"status": "ok", "message": "Static lease removed."}'
         exit 0
     fi
@@ -88,9 +104,9 @@ fi
 if [ "$ACTION" = "set_wan" ]; then
     require_post_json
     WAN_P=$(echo "$POST_DATA" | jq -r '.proto // "dhcp"' 2>/dev/null)
-    WAN_U=$(echo "$POST_DATA" | jq -r '.username // empty' 2>/dev/null)
-    WAN_PW=$(echo "$POST_DATA" | jq -r '.password // empty' 2>/dev/null)
-    WAN_SRV=$(echo "$POST_DATA" | jq -r '.service // empty' 2>/dev/null)
+    WAN_U=$(echo "$POST_DATA" | jq -r '.username // empty' 2>/dev/null | tr -d '\000-\037\177')
+    WAN_PW=$(echo "$POST_DATA" | jq -r '.password // empty' 2>/dev/null | tr -d '\000-\037\177')
+    WAN_SRV=$(echo "$POST_DATA" | jq -r '.service // empty' 2>/dev/null | tr -d '\000-\037\177')
     WAN_MTU=$(echo "$POST_DATA" | jq -r '.mtu // empty' 2>/dev/null)
     WAN_MAC=$(echo "$POST_DATA" | jq -r '.custom_mac // empty' 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd '0-9a-f:')
     WAN_IP_VAL=$(echo "$POST_DATA" | jq -r '.ip // .ipaddr // empty' 2>/dev/null)
@@ -116,6 +132,11 @@ if [ "$ACTION" = "set_wan" ]; then
             WAN_PW=$(uci -q get network.wan.password || true)
         fi
         uci set network.wan.proto="pppoe"
+        uci set network.wan.ipv6="1"
+        if uci -q get network.wan6 >/dev/null 2>&1; then
+            uci set network.wan6.device="@wan"
+            [ "$(uci -q get network.globals.ipv6_enabled || echo 1)" != "0" ] && uci -q delete network.wan6.disabled
+        fi
         uci set network.wan.username="$WAN_U"
         [ -n "$WAN_PW" ] && uci set network.wan.password="$WAN_PW" || uci -q delete network.wan.password
         [ -n "$WAN_SRV" ] && uci set network.wan.service="$WAN_SRV" || uci -q delete network.wan.service
@@ -135,19 +156,23 @@ if [ "$ACTION" = "set_wan" ]; then
             exit 0
         }
         uci set network.wan.proto="static"
+        uci -q delete network.wan.ipv6
+        [ "$(uci -q get network.wan6.device 2>/dev/null)" = "@wan" ] && uci set network.wan6.device="$(uci -q get network.wan.device || echo 'wan')"
         uci set network.wan.ipaddr="$WAN_IP_VAL"
         uci set network.wan.netmask="$WAN_NM"
         [ -n "$WAN_GW" ] && uci set network.wan.gateway="$WAN_GW" || uci -q delete network.wan.gateway
-        uci -q delete network.wan.username
-        uci -q delete network.wan.password
+        [ -n "$WAN_U" ] && uci set network.wan.username="$WAN_U"
+        [ -n "$WAN_PW" ] && uci set network.wan.password="$WAN_PW"
     else
         uci set network.wan.proto="dhcp"
+        uci -q delete network.wan.ipv6
+        [ "$(uci -q get network.wan6.device 2>/dev/null)" = "@wan" ] && uci set network.wan6.device="$(uci -q get network.wan.device || echo 'wan')"
         case "$WAN_MTU" in
             ''|*[!0-9]*) uci set network.wan.mtu="1500" ;;
             *) if [ "$WAN_MTU" -ge 576 ] && [ "$WAN_MTU" -le 1500 ]; then uci set network.wan.mtu="$WAN_MTU"; else uci set network.wan.mtu="1500"; fi ;;
         esac
-        uci -q delete network.wan.username
-        uci -q delete network.wan.password
+        [ -n "$WAN_U" ] && uci set network.wan.username="$WAN_U"
+        [ -n "$WAN_PW" ] && uci set network.wan.password="$WAN_PW"
         uci -q delete network.wan.ipaddr
         uci -q delete network.wan.netmask
         uci -q delete network.wan.gateway
@@ -386,7 +411,7 @@ if [ "$ACTION" = "set" ]; then
 
     if [ -n "$GATEWAY_TRIM" ]; then
         uci set network.lan.gateway="$GATEWAY_TRIM"
-    elif [ "$GATEWAY" = "" ] || [ "$GATEWAY" = "null" ]; then
+    elif echo "$POST_DATA" | jq -e 'has("gateway")' >/dev/null 2>&1 && { [ "$GATEWAY" = "" ] || [ "$GATEWAY" = "null" ]; }; then
         uci -q delete network.lan.gateway
     fi
 
@@ -432,7 +457,14 @@ if [ "$ACTION" = "set" ]; then
 
     case "$DHCP_START" in ''|*[!0-9]*) DHCP_START="" ;; *) uci set dhcp.lan.start="$DHCP_START" ;; esac
     case "$DHCP_LIMIT" in ''|*[!0-9]*) DHCP_LIMIT="" ;; *) uci set dhcp.lan.limit="$DHCP_LIMIT" ;; esac
-    [ -n "$DHCP_LEASE" ] && uci set dhcp.lan.leasetime="$DHCP_LEASE"
+    if [ -n "$DHCP_LEASE" ]; then
+        if printf '%s' "$DHCP_LEASE" | grep -Eq '^[0-9]+[smhd]?$|^infinite$'; then
+            uci set dhcp.lan.leasetime="$DHCP_LEASE"
+        else
+            echo '{"status":"error","message":"Invalid DHCP lease time format."}'
+            exit 0
+        fi
+    fi
     case "$DHCP_IGN" in 0|1) uci set dhcp.lan.ignore="$DHCP_IGN" ;; esac
 
     if [ -n "$MTU_VAL" ] && [ "$MTU_VAL" -ge 576 ] 2>/dev/null && [ "$MTU_VAL" -le 9000 ] 2>/dev/null; then
@@ -442,54 +474,80 @@ if [ "$ACTION" = "set" ]; then
     # Apply IPv6 Configuration
     reload_v6=0
     if [ "$IPV6_EN" = "1" ]; then
-        uci -q delete network.wan6.disabled
-        uci set network.lan.ip6assign='60'
-        uci set dhcp.lan.ra='server'
-        uci set dhcp.lan.dhcpv6='server'
+        uci set network.globals.ipv6_enabled='1'
+        sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1 || true
+        sysctl -w net.ipv6.conf.default.disable_ipv6=0 >/dev/null 2>&1 || true
+        if [ "$CUR_OP_MODE" = "repeater" ]; then
+            uci set network.wan6.disabled='1'
+            uci set dhcp.lan.ra='relay'
+            uci set dhcp.lan.dhcpv6='relay'
+            uci set dhcp.lan.ndp='relay'
+        else
+            uci -q delete network.wan6.disabled
+            uci set network.lan.ip6assign='60'
+            uci set dhcp.lan.ra='hybrid'
+            uci set dhcp.lan.dhcpv6='hybrid'
+            uci set dhcp.lan.ndp='hybrid'
+        fi
         uci set dhcp.lan.ra_slaac='1'
         uci set dhcp.lan.ra_default='1'
-        uci set dhcp.lan.ra_mininterval='3'
-        uci set dhcp.lan.ra_maxinterval='10'
+        uci set dhcp.lan.ra_mininterval='30'
+        uci set dhcp.lan.ra_maxinterval='120'
         uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
         uci -q add_list dhcp.lan.ra_flags='other-config'
-        sysctl -w net.ipv6.conf.all.disable_ipv6=0 >/dev/null 2>&1
         reload_v6=1
     elif [ "$IPV6_EN" = "0" ]; then
+        uci set network.globals.ipv6_enabled='0'
+        uci set network.wan6.disabled='1'
         uci set dhcp.lan.ra='disabled'
         uci set dhcp.lan.dhcpv6='disabled'
-        sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1
+        uci set dhcp.lan.ndp='disabled'
+        sysctl -w net.ipv6.conf.all.disable_ipv6=1 >/dev/null 2>&1 || true
         reload_v6=1
     fi
 
-    if [ -n "$IPV6_WAN" ] && [ "$IPV6_WAN" != "null" ]; then
+    if [ "$IPV6_EN" != "0" ] && [ -n "$IPV6_WAN" ] && [ "$IPV6_WAN" != "null" ]; then
         case "$IPV6_WAN" in
             disabled|off)
                 uci set network.wan6.disabled='1'
                 ;;
             dhcpv6|auto|slaac|static|6in4|6rd)
-                uci -q delete network.wan6.disabled
-                [ "$IPV6_WAN" = "auto" ] || [ "$IPV6_WAN" = "slaac" ] && IPV6_WAN="dhcpv6"
-                uci set network.wan6.proto="$IPV6_WAN"
-                uci set network.wan6.reqaddress='try'
-                uci set network.wan6.reqprefix='auto'
+                if [ "$CUR_OP_MODE" != "repeater" ]; then
+                    uci -q delete network.wan6.disabled
+                    [ "$IPV6_WAN" = "auto" ] || [ "$IPV6_WAN" = "slaac" ] && IPV6_WAN="dhcpv6"
+                    uci set network.wan6.proto="$IPV6_WAN"
+                    uci set network.wan6.reqaddress='try'
+                    uci set network.wan6.reqprefix='auto'
+                fi
                 ;;
         esac
         reload_v6=1
     fi
 
-    if [ -n "$IPV6_RA" ]; then
-        [ "$IPV6_RA" = "1" ] && uci set dhcp.lan.ra='server' || uci set dhcp.lan.ra='disabled'
-        reload_v6=1
-    fi
+    if [ "$IPV6_EN" != "0" ] && [ "$CUR_OP_MODE" != "repeater" ]; then
+        if [ -n "$IPV6_RA" ]; then
+            if [ "$IPV6_RA" = "1" ]; then
+                uci set dhcp.lan.ra='hybrid'
+            elif [ "$IPV6_EN" != "1" ] || [ "$IPV6_DHCP6" = "1" ]; then
+                uci set dhcp.lan.ra='disabled'
+            fi
+            reload_v6=1
+        fi
 
-    if [ -n "$IPV6_DHCP6" ]; then
-        [ "$IPV6_DHCP6" = "1" ] && uci set dhcp.lan.dhcpv6='server' || uci set dhcp.lan.dhcpv6='disabled'
-        reload_v6=1
+        if [ -n "$IPV6_DHCP6" ]; then
+            [ "$IPV6_DHCP6" = "1" ] && uci set dhcp.lan.dhcpv6='hybrid' || uci set dhcp.lan.dhcpv6='disabled'
+            reload_v6=1
+        fi
     fi
 
     if [ -n "$IPV6_ULA" ] && [ "$IPV6_ULA" != "null" ]; then
-        uci set network.@globals[0].ula_prefix="$IPV6_ULA" 2>/dev/null || uci set network.globals.ula_prefix="$IPV6_ULA" 2>/dev/null || true
-        reload_v6=1
+        if [ "$IPV6_ULA" = "auto" ] || printf '%s' "$IPV6_ULA" | grep -Eq '^f[cd][0-9a-fA-F:]{1,37}/[0-9]{1,3}$'; then
+            uci set network.@globals[0].ula_prefix="$IPV6_ULA" 2>/dev/null || uci set network.globals.ula_prefix="$IPV6_ULA" 2>/dev/null || true
+            reload_v6=1
+        else
+            echo '{"status":"error","message":"Invalid IPv6 ULA prefix."}'
+            exit 0
+        fi
     fi
 
     if [ -n "$IPV6_PRIV" ]; then
@@ -502,23 +560,33 @@ if [ "$ACTION" = "set" ]; then
         fi
     fi
 
-    # Apply Firewall & Rocket Speed Flow Offload Settings
+    # Apply Firewall & Rocket Speed Flow Offload Settings (blocked in repeater mode: MAX-FW-010)
     reload_fw=0
-    case "$FLOW_OFF" in 0|1) uci set firewall.@defaults[0].flow_offloading="$FLOW_OFF"; reload_fw=1 ;; esac
-    case "$FLOW_OFF_HW" in 0|1) uci set firewall.@defaults[0].flow_offloading_hw="$FLOW_OFF_HW"; reload_fw=1 ;; esac
+    OP_ROLE_FW=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo 'router')
+    if [ "$OP_ROLE_FW" = "repeater" ]; then
+        case "$FLOW_OFF" in 0|1) uci set firewall.@defaults[0].flow_offloading="0"; reload_fw=1 ;; esac
+        case "$FLOW_OFF_HW" in 0|1) uci set firewall.@defaults[0].flow_offloading_hw="0"; reload_fw=1 ;; esac
+    else
+        case "$FLOW_OFF" in 0|1) uci set firewall.@defaults[0].flow_offloading="$FLOW_OFF"; reload_fw=1 ;; esac
+        case "$FLOW_OFF_HW" in 0|1) uci set firewall.@defaults[0].flow_offloading_hw="$FLOW_OFF_HW"; reload_fw=1 ;; esac
+    fi
     case "$MSS_CLAMP" in 0|1) uci set firewall.@zone[1].mtu_fix="$MSS_CLAMP"; reload_fw=1 ;; esac
     case "$DNS_REBIND" in 0|1) uci set dhcp.@dnsmasq[0].rebind_protection="$DNS_REBIND" ;; esac
 
     uci commit network
     uci commit dhcp
-    [ $reload_fw -eq 1 ] && uci commit firewall && (/sbin/fw4 reload >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
+    if [ $reload_fw -eq 1 ]; then
+        uci commit firewall 2>/dev/null || true
+        ( /sbin/fw4 reload >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+    fi
 
     reload_lan=0
     REDIRECT_IP=""
     [ -n "$LAN_IP" ] && [ "$LAN_IP" != "$OLD_LAN_IP" ] && { reload_lan=1; REDIRECT_IP="$LAN_IP"; }
     [ -n "$NETMASK" ] && [ "$NETMASK" != "$OLD_NETMASK" ] && reload_lan=1
 
-    if [ -n "$CUST_MAC" ] && [ "$CUST_MAC" != "$OLD_CUST_MAC" ]; then
+    NEW_CUST_MAC=$(uci -q get network.lan.macaddr || echo '')
+    if [ "$NEW_CUST_MAC" != "$OLD_CUST_MAC" ]; then
         REBOOT_REQ="true"
         REBOOT_REASONS="LAN MAC address changed"
     fi
@@ -591,8 +659,18 @@ MTU_VAL=$(uci -q get network.lan.mtu || echo '1500')
 # IPv6 status & settings
 DHCP_RA=$(uci -q get dhcp.lan.ra || echo 'disabled')
 DHCP_V6=$(uci -q get dhcp.lan.dhcpv6 || echo 'disabled')
+SYS_V6_DIS=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null || echo '0')
+IPV6_CFG_EN=$(uci -q get network.globals.ipv6_enabled || echo '')
+IPV6_RA_ON=0
+case "$DHCP_RA" in server|hybrid|relay) IPV6_RA_ON=1 ;; esac
+IPV6_DHCP6_ON=0
+case "$DHCP_V6" in server|hybrid|relay) IPV6_DHCP6_ON=1 ;; esac
 IPV6_EN=0
-[ "$DHCP_RA" = "server" ] && IPV6_EN=1
+if [ "$SYS_V6_DIS" != "1" ] && [ "$IPV6_CFG_EN" != "0" ]; then
+    if [ "$IPV6_RA_ON" = "1" ] || [ "$IPV6_DHCP6_ON" = "1" ] || [ "$IPV6_CFG_EN" = "1" ]; then
+        IPV6_EN=1
+    fi
+fi
 UPSTREAM_MANAGED=false
 if [ "$OP_ROLE" = "repeater" ] || [ "$OP_ROLE" = "mesh_node" ] || [ "$OP_ROLE" = "ap" ] || [ "$OP_ROLE" = "bridge" ]; then
     UPSTREAM_MANAGED=true
@@ -607,13 +685,6 @@ if [ "$OP_ROLE" = "repeater" ] || [ "$OP_ROLE" = "mesh_node" ] || [ "$OP_ROLE" =
     fi
     if [ "$OP_ROLE" = "repeater" ]; then
         DHCP_IGN="1"
-        if [ "$DHCP_RA" != "server" ] && [ "$DHCP_V6" != "server" ]; then
-            IPV6_EN=0
-        elif ! grep -qE "dhcp-range=|enable-ra" /var/etc/dnsmasq.conf* /etc/config/dhcp 2>/dev/null; then
-            IPV6_EN=0
-        fi
-        # Repeater relays upstream IPv6 rather than hosting a separate downstream RA/DHCPv6 server
-        [ "$(uci -q get dhcp.lan.ignore || echo 0)" = "1" ] && IPV6_EN=0
     fi
 fi
 IPV6_ULA=$(uci -q get network.globals.ula_prefix || echo 'fd00::/48')
@@ -643,7 +714,7 @@ LEASES_JSON=$(uci -q show dhcp | grep '=host$' | cut -d'=' -f1 | while read -r s
     h_name=$(uci -q get "$sec.name" || echo "Device")
     h_mac=$(uci -q get "$sec.mac" || echo "")
     h_ip=$(uci -q get "$sec.ip" || echo "")
-    [ -n "$h_mac" ] && printf "{\"name\":\"%s\",\"mac\":\"%s\",\"ip\":\"%s\"}\n" "$h_name" "$h_mac" "$h_ip"
+    [ -n "$h_mac" ] && jq -cn --arg name "$h_name" --arg mac "$h_mac" --arg ip "$h_ip" '{name:$name,mac:$mac,ip:$ip}'
 done | jq -s .)
 [ -z "$LEASES_JSON" ] || [ "$LEASES_JSON" = "null" ] && LEASES_JSON="[]"
 
@@ -687,6 +758,36 @@ USB_WAN_IP=$(ip -4 -o addr show dev usb0 2>/dev/null | awk '{print $4}' | cut -d
 USB_WAN_MAC=$(cat /sys/class/net/usb0/address 2>/dev/null || echo "")
 USB_WAN_UP=$([ "$USB_WAN_IP" != "--" ] && echo true || echo false)
 
+WWAN_STATUS_J=$(ubus -t 1 call network.interface.wwan status 2>/dev/null || echo "{}")
+WWAN_UP=$(printf '%s' "$WWAN_STATUS_J" | jq -r '.up // false' 2>/dev/null || echo "false")
+WWAN_DEV=$(printf '%s' "$WWAN_STATUS_J" | jq -r '.l3_device // .device // empty' 2>/dev/null || true)
+[ -z "$WWAN_DEV" ] && WWAN_DEV=$(iw dev 2>/dev/null | awk '/Interface/{i=$2} /type managed/{print i; exit}')
+WWAN_IP=$(printf '%s' "$WWAN_STATUS_J" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null || true)
+[ -z "$WWAN_IP" ] && [ -n "$WWAN_DEV" ] && WWAN_IP=$(ip -4 -o addr show dev "$WWAN_DEV" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+[ -z "$WWAN_IP" ] && WWAN_IP="--"
+[ "$WWAN_IP" != "--" ] && WWAN_UP=true
+WWAN_MAC=""
+[ -n "$WWAN_DEV" ] && WWAN_MAC=$(cat "/sys/class/net/${WWAN_DEV}/address" 2>/dev/null || echo "")
+WWAN_PROTO=$(uci -q get network.wwan.proto || echo "dhcp")
+WWAN_MTU_VAL=$(uci -q get network.wwan.mtu || echo "1500")
+WWAN_SSID_CUR=$(uci -q get wireless.wwan.ssid || echo "")
+WWAN_DIS_CUR=$(uci -q get wireless.wwan.disabled || echo "0")
+WWAN_IFACE_JSON=""
+if [ "$WWAN_DIS_CUR" != "1" ] && { [ -n "$WWAN_SSID_CUR" ] || [ "$WWAN_UP" = "true" ]; }; then
+    WWAN_LABEL="Wi-Fi Uplink"
+    [ -n "$WWAN_SSID_CUR" ] && WWAN_LABEL="Wi-Fi Uplink ($WWAN_SSID_CUR)"
+    WWAN_IFACE_JSON=$(jq -cn \
+        --arg name "$WWAN_LABEL" \
+        --arg dev "${WWAN_DEV:-wwan}" \
+        --arg proto "${WWAN_PROTO:-dhcp}" \
+        --arg ip "${WWAN_IP:---}" \
+        --arg mac "${WWAN_MAC:-}" \
+        --arg mtu "${WWAN_MTU_VAL:-1500}" \
+        --argjson up "${WWAN_UP:-false}" \
+        '{id:"wwan",name:$name,device:$dev,proto:$proto,ip:$ip,mac:$mac,mtu:$mtu,up:$up}')
+    WWAN_IFACE_JSON=",${WWAN_IFACE_JSON}"
+fi
+
 DEV_HOST=$(uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname 2>/dev/null || echo 'MAXNET')
 [ -z "$DEV_HOST" ] && DEV_HOST="MAXNET"
 HW_MAC=$(cat /sys/class/net/br-lan/address 2>/dev/null || cat /sys/class/net/eth0/address 2>/dev/null || echo '')
@@ -709,16 +810,16 @@ cat << JSON
   "strict_dns": $([ "$STRICT_DNS_VAL" = "1" ] && echo true || echo false),
   "dhcp_start": ${DHCP_START:-100},
   "dhcp_limit": ${DHCP_LIMIT:-150},
-  "dhcp_leasetime": "$DHCP_LEASE",
+  "dhcp_leasetime": $(printf '%s' "$DHCP_LEASE" | jq -Rs 'sub("\n$";"")'),
   "dhcp_ignore": ${DHCP_IGN:-0},
   "dhcp_enabled": $([ "$DHCP_IGN" = "1" ] && echo false || echo true),
   "upstream_managed": $UPSTREAM_MANAGED,
   "mtu": "$MTU_VAL",
   "ipv6_enabled": ${IPV6_EN:-0},
   "ipv6_wan_mode": "$IPV6_WAN_MODE",
-  "ipv6_ra": $([ "$DHCP_RA" = "server" ] && echo 1 || echo 0),
-  "ipv6_dhcp6": $([ "$DHCP_V6" = "server" ] && echo 1 || echo 0),
-  "ipv6_ula": "$IPV6_ULA",
+  "ipv6_ra": ${IPV6_RA_ON:-0},
+  "ipv6_dhcp6": ${IPV6_DHCP6_ON:-0},
+  "ipv6_ula": $(printf '%s' "$IPV6_ULA" | jq -Rs 'sub("\n$";"")'),
   "ipv6_privacy": ${IPV6_PRIV:-0},
   "ipv6_lan_addr": "$IPV6_LAN_ADDR",
   "ipv6_wan_addr": "$IPV6_WAN_ADDR",
@@ -763,7 +864,7 @@ cat << JSON
     },
     {
       "id": "wan_usb",
-      "name": "USB WAN Uplink",
+      "name": "USB Tethering Uplink",
       "device": "usb0",
       "proto": "dhcp",
       "ip": "$USB_WAN_IP",
@@ -791,7 +892,7 @@ cat << JSON
       "proto": "$IPV6_WAN_MODE",
       "ip6": "$IPV6_WAN_ADDR",
       "up": ${WAN6_UP:-false}
-    }
+    }${WWAN_IFACE_JSON}
   ]
 }
 JSON

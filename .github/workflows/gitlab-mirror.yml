@@ -18,6 +18,7 @@ on:
       - 'updates/**'
       - 'updates/*.json'
       - 'updates.json'
+      - 'seen.json'
       - 'models/**'
   workflow_run:
     workflows:
@@ -29,6 +30,9 @@ on:
     - cron: '0 */6 * * *' # Auto-backup every 6 hours
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: gitlab-mirror-sync
   cancel-in-progress: false
@@ -39,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout GitHub Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -61,18 +65,29 @@ jobs:
           # Remove local origin/HEAD pointer so it does not attempt to push a branch named HEAD
           git remote set-head origin -d 2>/dev/null || true
 
-          # Configure GitLab remote with OAuth2 authentication token
-          GITLAB_URL="https://oauth2:${GITLAB_TOKEN}@gitlab.com/ohhmax/maxnet.git"
+          # Pass auth via ephemeral GIT_CONFIG_* env vars (never write token to .git/config or remote URL)
+          AUTH_B64="$(printf 'oauth2:%s' "$GITLAB_TOKEN" | base64 | tr -d '\n')"
+          echo "::add-mask::$AUTH_B64"
+          GITLAB_URL="https://gitlab.com/ohhmax/maxnet.git"
           git remote add gitlab "$GITLAB_URL" 2>/dev/null || git remote set-url gitlab "$GITLAB_URL"
 
           echo "Syncing all branches to https://gitlab.com/ohhmax/maxnet..."
-          git push gitlab "refs/remotes/origin/*:refs/heads/*" --force --prune
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://gitlab.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic ${AUTH_B64}" \
+            git push gitlab "refs/remotes/origin/*:refs/heads/*" --force --prune
 
           echo "Syncing all tags to GitLab..."
-          git push gitlab --tags --force
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://gitlab.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic ${AUTH_B64}" \
+            git push gitlab --tags --force
 
           echo "Syncing git notes (if any)..."
-          git push gitlab "refs/notes/*:refs/notes/*" --force 2>/dev/null || true
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://gitlab.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic ${AUTH_B64}" \
+            git push gitlab "refs/notes/*:refs/notes/*" --force 2>/dev/null || true
 
           echo "=========================================================="
           echo "Full repository mirror to GitLab completed successfully!"

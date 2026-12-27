@@ -1,10 +1,16 @@
+// MAXNET Router OS — mesh
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -14,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -24,6 +31,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -44,6 +52,7 @@ var (
 	cachedLocalID       string
 	autoBondMu          sync.Mutex
 	autoBondCool        = make(map[string]time.Time)
+	autoBondPeerMu      sync.Map
 	peerCacheMu         sync.RWMutex
 	peerCache           = make(map[string]CachedPeerState)
 	discoveredPeers     = make(map[string]MeshDiscoveryMsg)
@@ -59,10 +68,14 @@ var (
 	lastBgRefreshAt     time.Time
 	bgRefreshBusy       bool
 	challengeStore      = newMeshChallengeCache()
-	ssidRe              = regexp.MustCompile(`^.{1,32}$`)
 	hostRe              = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?$`)
 	chanRe              = regexp.MustCompile(`^(auto|[0-9]{1,3})$`)
 	macRe               = regexp.MustCompile(`^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$`)
+	peerWanMu           sync.Mutex
+	peerWanReports      = make(map[string]PeerWanEntry)
+	splitBrainMu        sync.Mutex
+	splitBrainLossCnt   int
+	splitBrainLastWinAt time.Time
 	probeHelloFn        = probeHelloHTTP
 	meshTransport       = &http.Transport{
 		DialContext:         (&net.Dialer{Timeout: 1500 * time.Millisecond, KeepAlive: 15 * time.Second}).DialContext,
@@ -72,14 +85,14 @@ var (
 		TLSHandshakeTimeout: 3 * time.Second,
 	}
 	meshProbeTransport = &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: 350 * time.Millisecond, KeepAlive: -1}).DialContext,
+		DialContext:         (&net.Dialer{Timeout: 800 * time.Millisecond, KeepAlive: -1}).DialContext,
 		DisableKeepAlives:   true,
 		MaxIdleConns:        32,
 		MaxIdleConnsPerHost: 2,
-		TLSHandshakeTimeout: 400 * time.Millisecond,
+		TLSHandshakeTimeout: 800 * time.Millisecond,
 	}
 	meshHTTPClient      = &http.Client{Timeout: 5 * time.Second, Transport: meshTransport}
-	meshProbeClient     = &http.Client{Timeout: 750 * time.Millisecond, Transport: meshProbeTransport}
+	meshProbeClient     = &http.Client{Timeout: 1500 * time.Millisecond, Transport: meshProbeTransport}
 	meshChClient        = &http.Client{Timeout: 3 * time.Second, Transport: meshTransport}
 	lastFallbackProbeAt    time.Time
 	fallbackProbeMu        sync.Mutex
@@ -91,6 +104,56 @@ func openMeshAutoJoinWindow(d time.Duration) {
 	meshAutoJoinWindowMu.Lock()
 	meshAutoJoinWindowUntil = time.Now().Add(d)
 	meshAutoJoinWindowMu.Unlock()
+}
+
+func closeMeshAutoJoinWindow() {
+	meshAutoJoinWindowMu.Lock()
+	meshAutoJoinWindowUntil = time.Time{}
+	meshAutoJoinWindowMu.Unlock()
+}
+
+func lockAutoBondPeer(apID string) func() {
+	v, _ := autoBondPeerMu.LoadOrStore(strings.ToLower(strings.TrimSpace(apID)), &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+func updateMeshPeerFields(apID string, fn func(*MeshPeer)) error {
+	id := strings.ToLower(strings.TrimSpace(apID))
+	if id == "" || fn == nil {
+		return errors.New("invalid peer update")
+	}
+	peerStoreMu.Lock()
+	ensurePeerStoreLoadedLocked()
+	cur, ok := peerStoreMap[id]
+	if !ok {
+		peerStoreMu.Unlock()
+		return errors.New("mesh peer not found")
+	}
+	prev := cur
+	fn(&cur)
+	if cur.KeyFP == "" && cur.SharedKey != "" {
+		cur.KeyFP = keyFingerprint(cur.SharedKey)
+	}
+	peerStoreMap[id] = cur
+	unchanged := prev.Name == cur.Name &&
+		prev.Model == cur.Model &&
+		prev.Mode == cur.Mode &&
+		prev.IP == cur.IP &&
+		prev.SharedKey == cur.SharedKey &&
+		prev.KeyFP == cur.KeyFP &&
+		prev.PairedAt == cur.PairedAt &&
+		prev.CustomWifi == cur.CustomWifi &&
+		prev.LastSyncAt == cur.LastSyncAt
+	if unchanged {
+		peerStoreMu.Unlock()
+		return nil
+	}
+	peerDirtyMap[id] = cur
+	peerStoreMu.Unlock()
+	scheduleDirtyPeerFlush()
+	return nil
 }
 
 func isMeshAutoJoinWindowOpen() bool {
@@ -141,6 +204,246 @@ type MeshDiscoveryMsg struct {
 	KeyFP        string        `json:"key_fp,omitempty"`
 	StaMACs      []string      `json:"sta_macs,omitempty"`
 	Backhaul     *BackhaulInfo `json:"backhaul,omitempty"`
+	SocCode      string        `json:"soc_code,omitempty"`
+	Mac4         string        `json:"mac4,omitempty"`
+	WanOnline    bool          `json:"wan_online,omitempty"`
+	WanDirect    bool          `json:"wan_direct,omitempty"`
+	WanScore     int           `json:"wan_score,omitempty"`
+	LanSubnet    string        `json:"lan_subnet,omitempty"`
+}
+
+type PeerWanEntry struct {
+	DeviceID  string `json:"device_id"`
+	Mac4      string `json:"mac4"`
+	Hostname  string `json:"hostname"`
+	IP        string `json:"ip"`
+	WanOnline bool   `json:"wan_online"`
+	WanDirect bool   `json:"wan_direct"`
+	WanScore  int    `json:"wan_score"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+func isValidWifiSSID(s string) bool {
+	if len(s) < 1 || len(s) > 32 || !utf8.ValidString(s) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidPermanentMAC(raw string) bool {
+	m := strings.ToLower(strings.TrimSpace(raw))
+	if !macRe.MatchString(m) {
+		return false
+	}
+	if m == "00:00:00:00:00:00" || m == "ff:ff:ff:ff:ff:ff" {
+		return false
+	}
+	b, err := hex.DecodeString(m[:2])
+	if err != nil || len(b) != 1 {
+		return false
+	}
+	// Reject multicast (bit 0) and locally administered (bit 1); allow legitimate factory :00:00 / :ff:ff suffixes.
+	return (b[0] & 0x03) == 0
+}
+
+func getLocalSocCode() string {
+	bBytes, _ := os.ReadFile("/tmp/sysinfo/board_name")
+	cBytes, _ := os.ReadFile("/proc/device-tree/compatible")
+	s := strings.ToLower(string(bBytes) + " " + string(cBytes))
+	for _, k := range []string{"mt7986", "mt7981", "mt7988", "mt76", "filogic", "mediatek", "jidu6101", "jidu6201", "jidu6401", "jidu6601", "jidu6701", "jidu6801", "jidu6j01"} {
+		if strings.Contains(s, k) {
+			return "M"
+		}
+	}
+	for _, k := range []string{"ipq95", "ipq53", "ipq60", "ipq50", "qcom", "qualcomm", "jidu6111", "jidu6411", "jidu6611", "jidu6711", "jidu6811", "jidu6911", "jidu6j11", "al02"} {
+		if strings.Contains(s, k) {
+			return "Q"
+		}
+	}
+	return "X"
+}
+
+func getLocalMac4() string {
+	id := strings.ReplaceAll(strings.ToLower(getLocalDeviceID()), ":", "")
+	if len(id) != 12 || !isValidPermanentMAC(getLocalDeviceID()) {
+		return ""
+	}
+	return id[8:]
+}
+
+func readLocalWanStatus() (online bool, direct bool, score int) {
+	if data, err := os.ReadFile("/tmp/maxnet_local_wan_status.json"); err == nil {
+		var st struct {
+			UpdatedAt int64 `json:"updated_at"`
+			WanOnline bool  `json:"wan_online"`
+			WanDirect bool  `json:"wan_direct"`
+			WanScore  int   `json:"wan_score"`
+		}
+		if json.Unmarshal(data, &st) == nil && time.Now().Unix()-st.UpdatedAt <= 35 {
+			return st.WanOnline, st.WanDirect, st.WanScore
+		}
+	}
+	return false, false, 0
+}
+
+func getLocalLanSubnet() string {
+	ipStr := getLocalLanIP()
+	if ip := net.ParseIP(ipStr).To4(); ip != nil {
+		return fmt.Sprintf("%d.%d.%d.0/24", ip[0], ip[1], ip[2])
+	}
+	return ""
+}
+
+func writePeerWanSnapshotLocked() {
+	now := time.Now().Unix()
+	list := make([]PeerWanEntry, 0, len(peerWanReports))
+	for k, v := range peerWanReports {
+		if now-v.UpdatedAt > 25 || !v.WanDirect || !v.WanOnline {
+			delete(peerWanReports, k)
+			continue
+		}
+		list = append(list, v)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Mac4 < list[j].Mac4 })
+	raw, err := json.Marshal(list)
+	if err != nil {
+		return
+	}
+	tmp := "/tmp/maxnet_peer_wans.json.tmp"
+	if os.WriteFile(tmp, raw, 0644) == nil {
+		_ = os.Rename(tmp, "/tmp/maxnet_peer_wans.json")
+	}
+}
+
+func handleSplitBrainElection(mode string, nodes []MeshDiscoveryMsg) {
+	if mode != "router" {
+		return
+	}
+	selfID := strings.ToLower(getLocalDeviceID())
+	_, selfDirect, selfScore := readLocalWanStatus()
+	selfPeers := loadMeshPeers()
+	selfPairedCnt := len(selfPeers)
+	pairedIDs := make(map[string]bool, len(selfPeers))
+	for _, p := range selfPeers {
+		pairedIDs[strings.ToLower(strings.TrimSpace(p.ApID))] = true
+	}
+	selfRank := func(pairedCnt int, onlineDirect bool, score int, id string) (int, int, int, string) {
+		p := 0
+		if pairedCnt > 0 {
+			p = 1
+		}
+		w := 0
+		if onlineDirect {
+			w = 1
+		}
+		return p, w, score, id
+	}
+	myP, myW, myS, myID := selfRank(selfPairedCnt, selfDirect, selfScore, selfID)
+	sawStrongerRouter := false
+	for _, n := range nodes {
+		if n.Mode != "router" {
+			continue
+		}
+		nID := strings.ToLower(strings.TrimSpace(n.DeviceID))
+		if !isValidPermanentMAC(nID) || nID == selfID {
+			continue
+		}
+		// Never demote DHCP/RA solely on an unauthenticated UDP packet; log conflicts for operators.
+		if !pairedIDs[nID] {
+			continue
+		}
+		if n.WanOnline && n.WanDirect && (!selfDirect || n.WanScore > selfScore || (n.WanScore == selfScore && nID < myID)) {
+			fmt.Fprintf(os.Stderr, "[MAXNET-MESH] Split-brain router announcement observed from paired ID %s (score=%d); automatic DHCP demotion skipped without authenticated peer verification\n", nID, n.WanScore)
+			break
+		}
+	}
+	_ = myP
+	_ = myW
+	_ = myS
+	demoted := uciGet("maxnet_mesh.local.split_brain_demoted") == "1"
+	splitBrainMu.Lock()
+	if sawStrongerRouter {
+		splitBrainLossCnt++
+		splitBrainLastWinAt = time.Now()
+		shouldDemote := !demoted && splitBrainLossCnt >= 2
+		splitBrainMu.Unlock()
+		if shouldDemote {
+			// Auto-demote local DHCP/RA server cleanly while keeping own WAN/USB alive + send_redirects=0
+			_ = uciSet("dhcp", [][2]string{
+				{"dhcp.lan.ignore", "1"},
+				{"dhcp.lan.dhcpv4", "disabled"},
+				{"dhcp.lan.ra", "disabled"},
+				{"dhcp.lan.dhcpv6", "disabled"},
+				{"dhcp.lan.ndp", "disabled"},
+			})
+			_ = uciSet("maxnet_mesh", [][2]string{
+				{"maxnet_mesh.local", "settings"},
+				{"maxnet_mesh.local.split_brain_demoted", "1"},
+			})
+			_ = runCmdTimeout(3*time.Second, "sysctl", "-w", "net.ipv4.conf.all.send_redirects=0")
+			_ = runCmdTimeout(3*time.Second, "sysctl", "-w", "net.ipv4.conf.br-lan.send_redirects=0")
+			_ = runCmdTimeout(8*time.Second, "/etc/init.d/dnsmasq", "restart")
+			_ = runCmdTimeout(8*time.Second, "/etc/init.d/odhcpd", "restart")
+		}
+		return
+	}
+	splitBrainLossCnt = 0
+	shouldRepromote := demoted && (splitBrainLastWinAt.IsZero() || time.Since(splitBrainLastWinAt) > 45*time.Second)
+	splitBrainMu.Unlock()
+	if shouldRepromote {
+		_ = uciSet("dhcp", [][2]string{
+			{"dhcp.lan.ignore", "0"},
+			{"dhcp.lan.dhcpv4", "server"},
+			{"dhcp.lan.ra", "hybrid"},
+			{"dhcp.lan.dhcpv6", "hybrid"},
+			{"dhcp.lan.ndp", "hybrid"},
+		})
+		_ = uciSet("maxnet_mesh", [][2]string{
+			{"maxnet_mesh.local", "settings"},
+			{"maxnet_mesh.local.split_brain_demoted", "0"},
+		})
+		_ = runCmdTimeout(8*time.Second, "/etc/init.d/dnsmasq", "restart")
+		_ = runCmdTimeout(8*time.Second, "/etc/init.d/odhcpd", "restart")
+	}
+}
+
+func pushPeerWanReportToController(ctrlIP, secret, ctrlID string) {
+	if ctrlIP == "" || secret == "" || ctrlID == "" {
+		return
+	}
+	online, direct, score := readLocalWanStatus()
+	if !online || !direct {
+		return
+	}
+	nonce, _, _, err := fetchAPChallenge(ctrlIP)
+	if err != nil {
+		return
+	}
+	payload := PeerWanEntry{
+		DeviceID:  getLocalDeviceID(),
+		Mac4:      getLocalMac4(),
+		Hostname:  getLocalHostname(),
+		IP:        getLocalLanIP(),
+		WanOnline: online,
+		WanDirect: direct,
+		WanScore:  score,
+		UpdatedAt: time.Now().Unix(),
+	}
+	env, err := encryptMeshPayload(secret, ctrlID, getLocalDeviceID(), nonce, time.Now().Unix(), payload)
+	if err != nil {
+		return
+	}
+	body, _ := json.Marshal(env)
+	resp, err := meshHTTPClient.Post(meshBaseURL(ctrlIP)+"/mesh/peer_wan_report", "application/json", bytes.NewReader(body))
+	if err == nil && resp != nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
 }
 
 type MeshPeer struct {
@@ -370,7 +673,7 @@ func ensureMeshConfigExists() {
 }
 
 func uciGet(key string) string {
-	out, err := exec.Command("uci", "-q", "get", key).Output()
+	out, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", key)
 	if err != nil {
 		return ""
 	}
@@ -398,9 +701,12 @@ func uciSet(cfg string, pairs [][2]string) error {
 		batchBuf.WriteString("commit ")
 		batchBuf.WriteString(cfg)
 		batchBuf.WriteByte('\n')
-		cmd := exec.Command("uci", "-q", "batch")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cmd := exec.CommandContext(ctx, "uci", "-q", "batch")
 		cmd.Stdin = strings.NewReader(batchBuf.String())
-		if err := cmd.Run(); err == nil {
+		err := cmd.Run()
+		cancel()
+		if err == nil {
 			if cfg == "maxnet_mesh" {
 				_ = os.Chmod(meshConfigPath, 0600)
 			}
@@ -408,11 +714,11 @@ func uciSet(cfg string, pairs [][2]string) error {
 		}
 	}
 	for _, p := range pairs {
-		if err := exec.Command("uci", "-q", "set", p[0]+"="+p[1]).Run(); err != nil {
+		if err := runCmdTimeout(3*time.Second, "uci", "-q", "set", p[0]+"="+p[1]); err != nil {
 			return err
 		}
 	}
-	if err := exec.Command("uci", "-q", "commit", cfg).Run(); err != nil {
+	if err := runCmdTimeout(5*time.Second, "uci", "-q", "commit", cfg); err != nil {
 		return err
 	}
 	if cfg == "maxnet_mesh" {
@@ -434,10 +740,22 @@ func readHardwareDeviceIDCandidate() string {
 			} `json:"system"`
 		}
 		if json.Unmarshal(data, &parsed) == nil {
-			if m := strings.ToLower(strings.TrimSpace(parsed.Network.Lan.Macaddr)); m != "" && m != "00:00:00:00:00:00" {
+			if m := strings.ToLower(strings.TrimSpace(parsed.System.LabelMac)); isValidPermanentMAC(m) {
 				return m
 			}
-			if m := strings.ToLower(strings.TrimSpace(parsed.System.LabelMac)); m != "" && m != "00:00:00:00:00:00" {
+			if m := strings.ToLower(strings.TrimSpace(parsed.Network.Lan.Macaddr)); isValidPermanentMAC(m) {
+				return m
+			}
+		}
+	}
+	// Prefer physical ports with kernel permanent addr_assign_type == 0, then factory radio MACs; NEVER br-lan.
+	for _, ifn := range []string{"lan1", "eth0"} {
+		atBytes, _ := os.ReadFile("/sys/class/net/" + ifn + "/addr_assign_type")
+		if strings.TrimSpace(string(atBytes)) != "0" {
+			continue
+		}
+		if d, err := os.ReadFile("/sys/class/net/" + ifn + "/address"); err == nil {
+			if m := strings.ToLower(strings.TrimSpace(string(d))); isValidPermanentMAC(m) {
 				return m
 			}
 		}
@@ -445,12 +763,9 @@ func readHardwareDeviceIDCandidate() string {
 	for _, p := range []string{
 		"/sys/class/ieee80211/phy0/macaddress",
 		"/sys/class/ieee80211/phy1/macaddress",
-		"/sys/class/net/lan1/address",
-		"/sys/class/net/eth0/address",
-		"/sys/class/net/br-lan/address",
 	} {
 		if d, err := os.ReadFile(p); err == nil {
-			if m := strings.ToLower(strings.TrimSpace(string(d))); m != "" && m != "00:00:00:00:00:00" {
+			if m := strings.ToLower(strings.TrimSpace(string(d))); isValidPermanentMAC(m) {
 				return m
 			}
 		}
@@ -461,15 +776,15 @@ func readHardwareDeviceIDCandidate() string {
 func getLocalDeviceID() string {
 	localIDMu.Lock()
 	defer localIDMu.Unlock()
-	if cachedLocalID != "" {
+	if cachedLocalID != "" && isValidPermanentMAC(cachedLocalID) {
 		return cachedLocalID
 	}
-	if saved := strings.ToLower(uciGet("maxnet_mesh.local.device_id")); saved != "" && saved != "00:00:00:00:00:00" {
+	if saved := strings.ToLower(uciGet("maxnet_mesh.local.device_id")); isValidPermanentMAC(saved) {
 		cachedLocalID = saved
 		return cachedLocalID
 	}
 	id := readHardwareDeviceIDCandidate()
-	if id != "00:00:00:00:00:00" {
+	if isValidPermanentMAC(id) {
 		cachedLocalID = id
 		meshMu.Lock()
 		ensureMeshConfigExists()
@@ -597,6 +912,15 @@ func isMeshSatelliteNode(mode, ctrlID string) bool {
 	return mode == "ap" && strings.TrimSpace(ctrlID) != ""
 }
 
+// isManageableMeshNode allows secure X25519 management RPCs (kick/block/status)
+// on Mesh Nodes, paired APs, and Repeaters without overwriting repeater Wi-Fi.
+func isManageableMeshNode(mode, ctrlID string) bool {
+	if isMeshSatelliteNode(mode, ctrlID) {
+		return true
+	}
+	return mode == "repeater"
+}
+
 func computeMobilityDomain(controllerID string) string {
 	norm := strings.ToLower(strings.TrimSpace(controllerID))
 	if norm == "" {
@@ -608,7 +932,7 @@ func computeMobilityDomain(controllerID string) string {
 
 func readLocalBackhaulStatus() BackhaulInfo {
 	// Prefer wireless STA link metrics if an active repeater/mesh STA uplink is associated
-	if out, err := exec.Command("iw", "dev").Output(); err == nil {
+	if out, err := outputCmdTimeout(5*time.Second, "iw", "dev"); err == nil {
 		var curIf, curType string
 		for _, rawLine := range strings.Split(string(out), "\n") {
 			line := strings.TrimSpace(rawLine)
@@ -618,7 +942,7 @@ func readLocalBackhaulStatus() BackhaulInfo {
 			} else if strings.HasPrefix(line, "type ") {
 				curType = strings.TrimSpace(strings.TrimPrefix(line, "type "))
 				if curIf != "" && strings.EqualFold(curType, "managed") {
-					if linkOut, lerr := exec.Command("iw", "dev", curIf, "link").Output(); lerr == nil {
+					if linkOut, lerr := outputCmdTimeout(5*time.Second, "iw", "dev", curIf, "link"); lerr == nil {
 						txt := string(linkOut)
 						if strings.Contains(txt, "Connected to ") {
 							info := BackhaulInfo{Type: "wifi", Interface: curIf}
@@ -695,14 +1019,35 @@ func updatePeerCache(apID string, online bool, telemetry map[string]interface{})
 	if id == "" {
 		return
 	}
+	now := time.Now().Unix()
 	peerCacheMu.Lock()
+	if len(peerCache) > 256 {
+		for k, st := range peerCache {
+			if !st.Online && now-st.LastSeen > 600 {
+				delete(peerCache, k)
+			}
+		}
+		if len(peerCache) >= 1024 {
+			var oldestKey string
+			var oldestTS int64
+			for k, st := range peerCache {
+				if oldestKey == "" || st.LastSeen < oldestTS {
+					oldestKey = k
+					oldestTS = st.LastSeen
+				}
+			}
+			if oldestKey != "" {
+				delete(peerCache, oldestKey)
+			}
+		}
+	}
 	prev := peerCache[id]
 	if telemetry == nil {
 		telemetry = prev.Telemetry
 	}
 	peerCache[id] = CachedPeerState{
 		Online:    online,
-		LastSeen:  time.Now().Unix(),
+		LastSeen:  now,
 		Telemetry: telemetry,
 	}
 	peerCacheMu.Unlock()
@@ -737,7 +1082,7 @@ func readDefaultGatewayIP() string {
 }
 
 func readLocalWifiStaMACs() []string {
-	out, err := exec.Command("iw", "dev").Output()
+	out, err := outputCmdTimeout(5*time.Second, "iw", "dev")
 	if err != nil {
 		return nil
 	}
@@ -786,6 +1131,7 @@ func getLocalMeshHello() MeshDiscoveryMsg {
 		fp = keyFingerprint(secret)
 	}
 	bh := readLocalBackhaulStatus()
+	wanOn, wanDir, wanSc := readLocalWanStatus()
 	return MeshDiscoveryMsg{
 		Type:         "MAXNET_ANNOUNCE_V1",
 		DeviceID:     devID,
@@ -802,6 +1148,12 @@ func getLocalMeshHello() MeshDiscoveryMsg {
 		KeyFP:        fp,
 		StaMACs:      readLocalWifiStaMACs(),
 		Backhaul:     &bh,
+		SocCode:      getLocalSocCode(),
+		Mac4:         getLocalMac4(),
+		WanOnline:    wanOn,
+		WanDirect:    wanDir,
+		WanScore:     wanSc,
+		LanSubnet:    getLocalLanSubnet(),
 	}
 }
 
@@ -823,10 +1175,13 @@ func ensurePeerStoreLoadedLocked() {
 		return
 	}
 	peerStoreLoaded = true
+	// Avoid holding peerStoreMu across uci subprocess I/O; populate under lock only if still empty
+	peerStoreMu.Unlock()
 	meshMu.Lock()
 	ensureMeshConfigExists()
-	out, err := exec.Command("uci", "-q", "show", "maxnet_mesh").Output()
+	out, err := outputCmdTimeout(3*time.Second, "uci", "-q", "show", "maxnet_mesh")
 	meshMu.Unlock()
+	peerStoreMu.Lock()
 	if err != nil {
 		return
 	}
@@ -981,8 +1336,17 @@ func flushDirtyPeersToUCI() {
 	}
 	meshMu.Lock()
 	ensureMeshConfigExists()
-	_ = uciSet("maxnet_mesh", pairs)
+	err := uciSet("maxnet_mesh", pairs)
 	meshMu.Unlock()
+	if err != nil {
+		peerStoreMu.Lock()
+		for _, p := range batch {
+			if _, exists := peerDirtyMap[p.ApID]; !exists {
+				peerDirtyMap[p.ApID] = p
+			}
+		}
+		peerStoreMu.Unlock()
+	}
 }
 
 func scheduleDirtyPeerFlush() {
@@ -1076,20 +1440,79 @@ func deleteMeshPeer(apID string) error {
 	meshMu.Lock()
 	defer meshMu.Unlock()
 	ensureMeshConfigExists()
-	_ = exec.Command("uci", "-q", "delete", "maxnet_mesh."+sec).Run()
-	_ = exec.Command("uci", "-q", "commit", "maxnet_mesh").Run()
+	_ = runCmdTimeout(3*time.Second, "uci", "-q", "delete", "maxnet_mesh."+sec)
+	_ = runCmdTimeout(5*time.Second, "uci", "-q", "commit", "maxnet_mesh")
 	_ = os.Chmod(meshConfigPath, 0600)
 	scheduleMeshHostsSync()
 	return nil
 }
 
 func isLoopbackRequest(r *http.Request) bool {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
+	if r == nil {
+		return false
 	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	host = strings.Trim(host, "[]")
 	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	if ip == nil || !ip.IsLoopback() {
+		return false
+	}
+	// Reject proxied/forwarded requests from external clients (SSRF / reverse-proxy bypass protection).
+	for _, hdr := range []string{
+		"X-Real-IP",
+		"X-Forwarded-For",
+		"X-Forwarded-Host",
+		"Forwarded",
+		"CF-Connecting-IP",
+		"Tailscale-Funnel-Request",
+		"Tailscale-User-Login",
+	} {
+		if strings.TrimSpace(r.Header.Get(hdr)) != "" {
+			return false
+		}
+	}
+	// Reject browser cross-origin / DNS-rebinding calls.
+	if strings.TrimSpace(r.Header.Get("Origin")) != "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		return false
+	}
+	if reqHost := strings.TrimSpace(r.Host); reqHost != "" {
+		hn := strings.ToLower(strings.Trim(hostWithoutPort(reqHost), "[]"))
+		if hn != "" && hn != "127.0.0.1" && hn != "::1" && hn != "localhost" {
+			return false
+		}
+	}
+	return true
+}
+
+func computeAutoBondKeyProof(sharedHex, nonce, ctrlID, apID string) string {
+	key, err := hex.DecodeString(strings.TrimSpace(sharedHex))
+	if err != nil || len(key) == 0 {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(strings.TrimSpace(nonce)))
+	mac.Write([]byte("|"))
+	mac.Write([]byte(strings.ToLower(strings.TrimSpace(ctrlID))))
+	mac.Write([]byte("|"))
+	mac.Write([]byte(strings.ToLower(strings.TrimSpace(apID))))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func verifyAutoBondKeyProof(sharedHex, nonce, ctrlID, apID, proof string) bool {
+	if strings.TrimSpace(sharedHex) == "" || strings.TrimSpace(proof) == "" {
+		return false
+	}
+	expect := computeAutoBondKeyProof(sharedHex, nonce, ctrlID, apID)
+	if expect == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(expect), []byte(strings.ToLower(strings.TrimSpace(proof)))) == 1
 }
 
 func extractRemoteIP(remoteAddr string) string {
@@ -1444,7 +1867,7 @@ func callEncryptedAPEndpoint(apIP, path, rawKey, apID string, inner interface{})
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 262144))
 	if err != nil {
 		return nil, err
 	}
@@ -1461,7 +1884,7 @@ func callEncryptedAPEndpoint(apIP, path, rawKey, apID string, inner interface{})
 var allowLoopbackAutoBondForTest bool
 
 func findRadioByBand(band string) string {
-	out, err := exec.Command("uci", "-q", "show", "wireless").Output()
+	out, err := outputCmdTimeout(5*time.Second, "uci", "-q", "show", "wireless")
 	if err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			line = strings.TrimSpace(line)
@@ -1488,7 +1911,7 @@ func findAPSection(radio string) string {
 	if uciGet("wireless."+defSec) != "" {
 		return defSec
 	}
-	out, err := exec.Command("uci", "-q", "show", "wireless").Output()
+	out, err := outputCmdTimeout(5*time.Second, "uci", "-q", "show", "wireless")
 	if err == nil {
 		var ifaces []string
 		for _, line := range strings.Split(string(out), "\n") {
@@ -1590,9 +2013,135 @@ func parseIwStationDumpOutput(ifname, band, ssid, dumpOut string) []map[string]i
 	return stations
 }
 
+var iwinfoPktsRe = regexp.MustCompile(`\s+\d+\s+Pkts\.?$`)
+
+func parseHostapdClientsJSON(ifname, band, ssid, raw string) []map[string]interface{} {
+	var parsed struct {
+		Freq    int `json:"freq"`
+		Clients map[string]struct {
+			Assoc  *bool `json:"assoc"`
+			Signal *int  `json:"signal"`
+			Bytes  struct {
+				Rx int64 `json:"rx"`
+				Tx int64 `json:"tx"`
+			} `json:"bytes"`
+			Rate struct {
+				Rx float64 `json:"rx"`
+				Tx float64 `json:"tx"`
+			} `json:"rate"`
+		} `json:"clients"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil || len(parsed.Clients) == 0 {
+		return nil
+	}
+	if parsed.Freq >= 4900 {
+		band = "5 GHz"
+	}
+	macs := make([]string, 0, len(parsed.Clients))
+	for m := range parsed.Clients {
+		macs = append(macs, m)
+	}
+	sort.Strings(macs)
+	var stations []map[string]interface{}
+	for _, rawMAC := range macs {
+		cl := parsed.Clients[rawMAC]
+		if cl.Assoc != nil && !*cl.Assoc {
+			continue
+		}
+		mac := strings.ToLower(strings.TrimSpace(rawMAC))
+		if !macRe.MatchString(mac) {
+			continue
+		}
+		sig := -70
+		if cl.Signal != nil && *cl.Signal != 0 {
+			sig = *cl.Signal
+		}
+		txRate := "--"
+		if cl.Rate.Tx > 0 {
+			txRate = fmt.Sprintf("%.1f MBit/s", cl.Rate.Tx/1000.0)
+		}
+		rxRate := "--"
+		if cl.Rate.Rx > 0 {
+			rxRate = fmt.Sprintf("%.1f MBit/s", cl.Rate.Rx/1000.0)
+		}
+		stations = append(stations, map[string]interface{}{
+			"mac":           mac,
+			"ifname":        ifname,
+			"band":          band,
+			"ssid":          ssid,
+			"signal_dbm":    sig,
+			"connected_sec": 0,
+			"rx_bytes":      cl.Bytes.Rx,
+			"tx_bytes":      cl.Bytes.Tx,
+			"tx_bitrate":    txRate,
+			"rx_bitrate":    rxRate,
+		})
+	}
+	return stations
+}
+
+func parseIwinfoAssoclistOutput(ifname, band, ssid, raw string) []map[string]interface{} {
+	var stations []map[string]interface{}
+	var cur map[string]interface{}
+	flush := func() {
+		if cur != nil {
+			stations = append(stations, cur)
+			cur = nil
+		}
+	}
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && macRe.MatchString(fields[0]) {
+			flush()
+			sig := -70
+			for i := 1; i < len(fields); i++ {
+				if fields[i] == "dBm" {
+					if v, err := strconv.Atoi(fields[i-1]); err == nil {
+						sig = v
+						break
+					}
+				}
+			}
+			cur = map[string]interface{}{
+				"mac":           strings.ToLower(fields[0]),
+				"ifname":        ifname,
+				"band":          band,
+				"ssid":          ssid,
+				"signal_dbm":    sig,
+				"connected_sec": 0,
+				"rx_bytes":      int64(0),
+				"tx_bytes":      int64(0),
+				"tx_bitrate":    "--",
+				"rx_bitrate":    "--",
+			}
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		if strings.HasPrefix(line, "TX:") {
+			v := strings.TrimSpace(iwinfoPktsRe.ReplaceAllString(strings.TrimSpace(strings.TrimPrefix(line, "TX:")), ""))
+			if v != "" && !strings.EqualFold(v, "unknown") {
+				cur["tx_bitrate"] = v
+			}
+		} else if strings.HasPrefix(line, "RX:") {
+			v := strings.TrimSpace(iwinfoPktsRe.ReplaceAllString(strings.TrimSpace(strings.TrimPrefix(line, "RX:")), ""))
+			if v != "" && !strings.EqualFold(v, "unknown") {
+				cur["rx_bitrate"] = v
+			}
+		}
+	}
+	flush()
+	return stations
+}
+
 func readLocalWifiStations() []map[string]interface{} {
 	allStations := make([]map[string]interface{}, 0)
-	out, err := exec.Command("iw", "dev").Output()
+	out, err := outputCmdTimeout(5*time.Second, "iw", "dev")
 	if err != nil {
 		return allStations
 	}
@@ -1604,7 +2153,7 @@ func readLocalWifiStations() []map[string]interface{} {
 	var ifaces []apIface
 	var curName, curType, curSSID, curBand string
 	flushIface := func() {
-		if curName != "" && strings.EqualFold(curType, "AP") {
+		if curName != "" && (strings.EqualFold(curType, "AP") || strings.EqualFold(curType, "AP/VLAN")) {
 			if curBand == "" {
 				curBand = "2.4 GHz"
 			}
@@ -1635,13 +2184,32 @@ func readLocalWifiStations() []map[string]interface{} {
 	}
 	flushIface()
 
+	seenMAC := make(map[string]bool)
 	for _, ifc := range ifaces {
-		stOut, err := exec.Command("iw", "dev", ifc.name, "station", "dump").Output()
-		if err != nil {
-			continue
+		var parsed []map[string]interface{}
+		if stOut, err := outputCmdTimeout(3*time.Second, "iw", "dev", ifc.name, "station", "dump"); err == nil {
+			parsed = parseIwStationDumpOutput(ifc.name, ifc.band, ifc.ssid, string(stOut))
 		}
-		parsed := parseIwStationDumpOutput(ifc.name, ifc.band, ifc.ssid, string(stOut))
-		allStations = append(allStations, parsed...)
+		if len(parsed) == 0 {
+			if hOut, err := outputCmdTimeout(2*time.Second, "ubus", "-t", "2", "call", "hostapd."+ifc.name, "get_clients"); err == nil {
+				parsed = parseHostapdClientsJSON(ifc.name, ifc.band, ifc.ssid, string(hOut))
+			}
+		}
+		if len(parsed) == 0 {
+			if iOut, err := outputCmdTimeout(2*time.Second, "iwinfo", ifc.name, "assoclist"); err == nil {
+				parsed = parseIwinfoAssoclistOutput(ifc.name, ifc.band, ifc.ssid, string(iOut))
+			}
+		}
+		for _, st := range parsed {
+			mac, _ := st["mac"].(string)
+			if mac != "" {
+				if seenMAC[mac] {
+					continue
+				}
+				seenMAC[mac] = true
+			}
+			allStations = append(allStations, st)
+		}
 	}
 	return allStations
 }
@@ -1673,13 +2241,13 @@ func applyBandRoamingUCI(apSec, enc, mobDomain string, enable bool) bool {
 	changed := false
 	setIf := func(opt, val string) {
 		if uciGet("wireless."+apSec+"."+opt) != val {
-			_ = exec.Command("uci", "-q", "set", "wireless."+apSec+"."+opt+"="+val).Run()
+			_ = runCmdTimeout(5*time.Second, "uci", "-q", "set", "wireless."+apSec+"."+opt+"="+val)
 			changed = true
 		}
 	}
 	delIf := func(opt string) {
 		if uciGet("wireless."+apSec+"."+opt) != "" {
-			_ = exec.Command("uci", "-q", "delete", "wireless."+apSec+"."+opt).Run()
+			_ = runCmdTimeout(5*time.Second, "uci", "-q", "delete", "wireless."+apSec+"."+opt)
 			changed = true
 		}
 	}
@@ -1728,10 +2296,10 @@ func syncControllerLocalRoaming(mobDomain string, enable bool) {
 		}
 	}
 	if changed {
-		_ = exec.Command("uci", "-q", "commit", "wireless").Run()
+		_ = runCmdTimeout(10*time.Second, "uci", "-q", "commit", "wireless")
 		go func() {
 			time.Sleep(150 * time.Millisecond)
-			_ = exec.Command("/sbin/wifi", "reload").Run()
+			_ = runCmdTimeout(20*time.Second, "/sbin/wifi", "reload")
 		}()
 	}
 }
@@ -1863,7 +2431,7 @@ func readControllerRadioContext() (ctrl2g, ctrl5g, ht2g, ht5g, country string) {
 		c := strings.ToUpper(strings.TrimSpace(uciGet("wireless." + radio + ".country")))
 		if ch == "" || strings.EqualFold(ch, "auto") || ch == "0" {
 			if !iwLoaded {
-				if out, err := exec.Command("iw", "dev").Output(); err == nil {
+				if out, err := outputCmdTimeout(5*time.Second, "iw", "dev"); err == nil {
 					iwOut = string(out)
 				}
 				iwLoaded = true
@@ -1940,7 +2508,7 @@ func validateLocal5gCapsScript(cc, ch string) (checked bool, supports160 bool, c
 	if _, err := os.Stat("/usr/lib/maxnet/wifi_reg_caps.sh"); err != nil {
 		return false, false, false
 	}
-	out, err := exec.Command("/bin/sh", "/usr/lib/maxnet/wifi_reg_caps.sh", "probe", cc, ch).Output()
+	out, err := outputCmdTimeout(8*time.Second, "/bin/sh", "/usr/lib/maxnet/wifi_reg_caps.sh", "probe", cc, ch)
 	if err != nil || len(out) == 0 {
 		return false, false, false
 	}
@@ -2286,11 +2854,19 @@ func buildMainWifiSyncParamsForPeer(baseParams map[string]interface{}, plan *Mes
 	return out
 }
 
-func syncMainWifiToPeerWithPlan(peer MeshPeer, baseParams map[string]interface{}, plan *MeshChannelPlan, multiNode bool) error {
-	if peer.CustomWifi || peer.SharedKey == "" || peer.IP == "" {
-		return nil
+var errPeerCustomWifi = errors.New("custom Wi-Fi enabled on peer")
+
+func syncMainWifiToPeerWithPlan(peer MeshPeer, baseParams map[string]interface{}, plan *MeshChannelPlan, multiNode bool, forceSync bool) error {
+	if peer.SharedKey == "" || peer.IP == "" {
+		return errors.New("peer missing pairing key or IP")
+	}
+	if peer.CustomWifi && !forceSync {
+		return errPeerCustomWifi
 	}
 	params := buildMainWifiSyncParamsForPeer(baseParams, plan, multiNode)
+	if forceSync {
+		params["force_sync"] = true
+	}
 	dec, err := callEncryptedAPEndpoint(peer.IP, "/mesh/rpc", peer.SharedKey, peer.ApID, map[string]interface{}{
 		"action": "set_wifi",
 		"params": params,
@@ -2302,17 +2878,29 @@ func syncMainWifiToPeerWithPlan(peer MeshPeer, baseParams map[string]interface{}
 		Status  string `json:"status"`
 		Message string `json:"message"`
 	}
-	if json.Unmarshal(dec, &out) == nil && out.Status == "error" {
+	if err := json.Unmarshal(dec, &out); err != nil {
+		return fmt.Errorf("invalid set_wifi RPC reply: %w", err)
+	}
+	if out.Status == "error" {
 		return errors.New(out.Message)
 	}
-	peer.LastSyncAt = time.Now().Unix()
-	_ = saveMeshPeerMode(peer, true)
+	nowTS := time.Now().Unix()
+	_ = updateMeshPeerFields(peer.ApID, func(cur *MeshPeer) {
+		cur.LastSyncAt = nowTS
+		if forceSync {
+			cur.CustomWifi = false
+		}
+	})
 	return nil
 }
 
-func syncMainWifiToPeer(peer MeshPeer) error {
-	if peer.CustomWifi || peer.SharedKey == "" || peer.IP == "" {
-		return nil
+func syncMainWifiToPeer(peer MeshPeer, forceSync ...bool) error {
+	force := len(forceSync) > 0 && forceSync[0]
+	if peer.SharedKey == "" || peer.IP == "" {
+		return errors.New("peer missing pairing key or IP")
+	}
+	if peer.CustomWifi && !force {
+		return errPeerCustomWifi
 	}
 	peers := loadMeshPeers()
 	plans := buildActiveMeshChannelPlan(peers)
@@ -2320,10 +2908,11 @@ func syncMainWifiToPeer(peer MeshPeer) error {
 	if pl, ok := plans[strings.ToLower(peer.ApID)]; ok {
 		planPtr = &pl
 	}
-	return syncMainWifiToPeerWithPlan(peer, readMainWifiSyncParams(), planPtr, len(peers) >= 2)
+	return syncMainWifiToPeerWithPlan(peer, readMainWifiSyncParams(), planPtr, len(peers) >= 2, force)
 }
 
-func syncMainWifiToAllPeers() (int, error) {
+func syncMainWifiToAllPeers(forceSync ...bool) (int, error) {
+	force := len(forceSync) > 0 && forceSync[0]
 	if normalizeOperationMode(uciGet("maxnet_mesh.local.mode")) != "router" {
 		return 0, nil
 	}
@@ -2343,7 +2932,7 @@ func syncMainWifiToAllPeers() (int, error) {
 	sem := make(chan struct{}, meshWorkerPoolSize)
 
 	for _, peer := range peers {
-		if peer.CustomWifi || peer.SharedKey == "" || peer.IP == "" {
+		if (peer.CustomWifi && !force) || peer.SharedKey == "" || peer.IP == "" {
 			continue
 		}
 		p := peer
@@ -2357,10 +2946,12 @@ func syncMainWifiToAllPeers() (int, error) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if err := syncMainWifiToPeerWithPlan(target, baseParams, pl, multiNode); err != nil {
-				mu.Lock()
-				lastErr = err
-				mu.Unlock()
+			if err := syncMainWifiToPeerWithPlan(target, baseParams, pl, multiNode, force); err != nil {
+				if !errors.Is(err, errPeerCustomWifi) {
+					mu.Lock()
+					lastErr = err
+					mu.Unlock()
+				}
 			} else {
 				mu.Lock()
 				synced++
@@ -2372,24 +2963,31 @@ func syncMainWifiToAllPeers() (int, error) {
 	return synced, lastErr
 }
 
-func autoBondAPNode(ann MeshDiscoveryMsg, bypassCooldown bool) (*MeshPeer, error) {
-	if !isMeshSatelliteNode(ann.Mode, ann.ControllerID) || ann.IP == "" || ann.DeviceID == "" {
-		return nil, errors.New("target is not an online Mesh Node")
+func autoBondAPNode(ann MeshDiscoveryMsg, bypassCooldown bool, skipAutoSyncOpt ...bool) (*MeshPeer, error) {
+	skipAutoSync := len(skipAutoSyncOpt) > 0 && skipAutoSyncOpt[0]
+	if !isManageableMeshNode(ann.Mode, ann.ControllerID) || ann.IP == "" || ann.DeviceID == "" {
+		return nil, errors.New("target is not an online Mesh / Repeater Node")
 	}
 	apID := strings.ToLower(ann.DeviceID)
+	unlockPeer := lockAutoBondPeer(apID)
+	defer unlockPeer()
 
 	if existing, ok := findMeshPeer(apID); ok && ann.Paired && strings.EqualFold(ann.ControllerID, getLocalDeviceID()) {
-		if existing.KeyFP == ann.KeyFP || existing.KeyFP == "" {
+		if existing.KeyFP != "" && ann.KeyFP != "" && existing.KeyFP == ann.KeyFP {
 			if existing.IP != ann.IP || (ann.Hostname != "" && existing.Name != ann.Hostname) || existing.Mode != ann.Mode {
-				existing.IP = ann.IP
-				existing.Mode = ann.Mode
-				if ann.Hostname != "" {
-					existing.Name = ann.Hostname
+				_ = updateMeshPeerFields(apID, func(cur *MeshPeer) {
+					cur.IP = ann.IP
+					cur.Mode = ann.Mode
+					if ann.Hostname != "" {
+						cur.Name = ann.Hostname
+					}
+					if ann.Model != "" {
+						cur.Model = ann.Model
+					}
+				})
+				if updated, uok := findMeshPeer(apID); uok {
+					existing = updated
 				}
-				if ann.Model != "" {
-					existing.Model = ann.Model
-				}
-				_ = saveMeshPeerMode(existing, true)
 			}
 			updatePeerCache(apID, true, nil)
 			return &existing, nil
@@ -2397,13 +2995,24 @@ func autoBondAPNode(ann MeshDiscoveryMsg, bypassCooldown bool) (*MeshPeer, error
 	}
 
 	autoBondMu.Lock()
+	nowBond := time.Now()
+	if len(autoBondCool) > 128 {
+		for k, ts := range autoBondCool {
+			if nowBond.Sub(ts) > 5*time.Minute {
+				delete(autoBondCool, k)
+			}
+		}
+		if len(autoBondCool) >= 256 {
+			autoBondCool = make(map[string]time.Time)
+		}
+	}
 	if !bypassCooldown {
-		if lastAttempt, ok := autoBondCool[apID]; ok && time.Since(lastAttempt) < 8*time.Second {
+		if lastAttempt, ok := autoBondCool[apID]; ok && nowBond.Sub(lastAttempt) < 8*time.Second {
 			autoBondMu.Unlock()
 			return nil, errors.New("auto-bond cooldown active")
 		}
 	}
-	autoBondCool[apID] = time.Now()
+	autoBondCool[apID] = nowBond
 	autoBondMu.Unlock()
 
 	nonce, _, _, err := fetchAPChallenge(ann.IP)
@@ -2415,19 +3024,30 @@ func autoBondAPNode(ann MeshDiscoveryMsg, bypassCooldown bool) (*MeshPeer, error
 		return nil, err
 	}
 	ctrlID := getLocalDeviceID()
-	reqBody, _ := json.Marshal(map[string]interface{}{
+	keyProof := ""
+	if existing, ok := findMeshPeer(apID); ok && existing.SharedKey != "" {
+		keyProof = computeAutoBondKeyProof(existing.SharedKey, nonce, ctrlID, apID)
+	}
+	reqPayload := map[string]interface{}{
 		"nonce":           nonce,
 		"controller_id":   ctrlID,
 		"controller_name": getLocalHostname(),
 		"controller_ip":   getLocalLanIP(),
 		"ctrl_pub":        pubHex,
-	})
+	}
+	if keyProof != "" {
+		reqPayload["key_proof"] = keyProof
+	}
+	if pairTok := strings.TrimSpace(uciGet("maxnet_mesh.local.pairing_token")); pairTok != "" {
+		reqPayload["pairing_token"] = pairTok
+	}
+	reqBody, _ := json.Marshal(reqPayload)
 	resp, err := meshHTTPClient.Post(meshBaseURL(ann.IP)+"/mesh/auto_bond", "application/json", bytes.NewReader(reqBody))
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 262144))
 	if err != nil {
 		return nil, err
 	}
@@ -2465,9 +3085,11 @@ func autoBondAPNode(ann MeshDiscoveryMsg, bypassCooldown bool) (*MeshPeer, error
 		updatePeerCache(apID, true, nil)
 	}
 
-	customWifi := false
-	if old, ok := findMeshPeer(apID); ok {
-		customWifi = old.CustomWifi
+	customWifi := ann.Mode == "repeater"
+	var prevSyncAt int64
+	if old, ok := findMeshPeer(apID); ok && normalizeOperationMode(old.Mode) == normalizeOperationMode(ann.Mode) {
+		customWifi = old.CustomWifi || ann.Mode == "repeater"
+		prevSyncAt = old.LastSyncAt
 	}
 	peer := MeshPeer{
 		ApID:       apID,
@@ -2478,12 +3100,14 @@ func autoBondAPNode(ann MeshDiscoveryMsg, bypassCooldown bool) (*MeshPeer, error
 		SharedKey:  sharedHex,
 		KeyFP:      keyFingerprint(sharedHex),
 		PairedAt:   time.Now().Unix(),
+		LastSyncAt: prevSyncAt,
 		CustomWifi: customWifi,
 	}
 	if err := saveMeshPeer(peer); err != nil {
 		return nil, err
 	}
-	if uciGet("maxnet_mesh.local.auto_sync_wifi") != "0" && !peer.CustomWifi {
+	// Never overwrite a Repeater Node's SSID/channel/uplink on management bond
+	if !skipAutoSync && peer.Mode != "repeater" && uciGet("maxnet_mesh.local.auto_sync_wifi") != "0" && !peer.CustomWifi {
 		roamEn := uciGet("maxnet_mesh.local.roaming_enabled") != "0"
 		syncControllerLocalRoaming(computeMobilityDomain(ctrlID), roamEn)
 		_ = syncMainWifiToPeer(peer)
@@ -2493,17 +3117,26 @@ func autoBondAPNode(ann MeshDiscoveryMsg, bypassCooldown bool) (*MeshPeer, error
 
 func sendJoinRequestToController(ctrlIP string) error {
 	ctrlIP = strings.TrimSpace(ctrlIP)
-	if ctrlIP == "" {
-		return errors.New("empty controller IP")
+	if ctrlIP == "" || net.ParseIP(ctrlIP) == nil {
+		return errors.New("invalid controller IP")
 	}
+	// Only open a short callback window when the controller is actually TCP-reachable.
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(ctrlIP, "7682"), 2*time.Second)
+	if err != nil {
+		return err
+	}
+	_ = conn.Close()
+	openMeshAutoJoinWindow(45 * time.Second)
 	hello := getLocalMeshHello()
 	payload, _ := json.Marshal(hello)
 	resp, err := meshHTTPClient.Post(meshBaseURL(ctrlIP)+"/mesh/join_request", "application/json", bytes.NewReader(payload))
 	if err != nil {
+		closeMeshAutoJoinWindow()
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		closeMeshAutoJoinWindow()
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		return fmt.Errorf("join_request HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
 	}
@@ -2537,7 +3170,7 @@ func sendHeartbeatToController(ctrlIP, secret, ctrlID string) error {
 }
 
 func readDefaultGatewayIPv6() string {
-	out, err := exec.Command("ip", "-6", "route", "show", "default").Output()
+	out, err := outputCmdTimeout(5*time.Second, "ip", "-6", "route", "show", "default")
 	if err != nil {
 		return ""
 	}
@@ -2705,6 +3338,21 @@ func pollDiscoveredPeersConcurrent(nodes []MeshDiscoveryMsg) {
 			delete(discoveredPeerSeen, id)
 		}
 	}
+	for len(discoveredPeers) > 512 {
+		var oldestID string
+		var oldestTS int64
+		for id, ts := range discoveredPeerSeen {
+			if oldestID == "" || ts < oldestTS {
+				oldestID = id
+				oldestTS = ts
+			}
+		}
+		if oldestID == "" {
+			break
+		}
+		delete(discoveredPeers, oldestID)
+		delete(discoveredPeerSeen, oldestID)
+	}
 	peerCacheMu.Unlock()
 
 	peers := loadMeshPeers()
@@ -2721,7 +3369,7 @@ func pollDiscoveredPeersConcurrent(nodes []MeshDiscoveryMsg) {
 			continue
 		}
 		cached, ok := peerCache[id]
-		if !ok || !cached.Online || (nowSec-cached.LastSeen > meshStalePeerAfterSec) {
+		if !ok || !cached.Online || cached.Telemetry == nil || (nowSec-cached.LastSeen > meshStalePeerAfterSec) {
 			toPoll = append(toPoll, n)
 			if len(toPoll) >= meshMaxPollBatchPerRun {
 				break
@@ -2768,10 +3416,15 @@ func startMeshAutoDiscoveryLoop() {
 				}
 			}
 			if mode == "router" {
+				handleSplitBrainElection(mode, nodes)
 				var wgBond sync.WaitGroup
 				bondSem := make(chan struct{}, 16)
 				for _, n := range nodes {
 					if isMeshSatelliteNode(n.Mode, n.ControllerID) {
+						_, alreadyPaired := findMeshPeer(n.DeviceID)
+						if !alreadyPaired && !isMeshAutoJoinWindowOpen() && uciGet("maxnet_mesh.local.auto_join_open") != "1" {
+							continue
+						}
 						nodeCopy := n
 						wgBond.Add(1)
 						go func() {
@@ -2796,6 +3449,8 @@ func startMeshAutoDiscoveryLoop() {
 				triggerMeshNodeJoinOnce()
 			} else if err := sendHeartbeatToController(ctrlIP, secret, ctrlID); err != nil {
 				triggerMeshNodeJoinOnce()
+			} else {
+				pushPeerWanReportToController(ctrlIP, secret, ctrlID)
 			}
 			time.Sleep(9*time.Second + randJitterMs(3500))
 		} else {
@@ -2919,7 +3574,7 @@ func readAPFullStatus() map[string]interface{} {
 
 func isValidWifiEnc(e string) bool {
 	switch e {
-	case "none", "psk2", "psk-mixed", "sae", "sae-mixed":
+	case "none", "psk", "psk2", "psk-mixed", "sae", "sae-mixed", "psk2+ccmp", "psk-mixed+tkip+ccmp", "sae+ccmp", "sae-mixed+ccmp":
 		return true
 	}
 	return false
@@ -3096,25 +3751,37 @@ func applyRemoteWifiSettings(params map[string]interface{}) error {
 				setIfDiff("wireless."+apSec+".disabled", "1")
 			}
 		}
+		forceSync := false
+		if fs, ok := params["force_sync"].(bool); ok && fs {
+			forceSync = true
+		} else if fmt.Sprintf("%v", params["force_sync"]) == "1" {
+			forceSync = true
+		}
+		globalUserCfg := uciGet("system.maxnet_settings.user_configured") == "1"
+		bandUserCfg := !forceSync && (uciGet("wireless."+apSec+".user_configured") == "1" || uciGet("wireless."+apSec+".ssid_source") == "user" || globalUserCfg)
 		if ssidRaw, ok := params["ssid_"+prefix].(string); ok && ssidRaw != "" {
-			if !ssidRe.MatchString(ssidRaw) {
+			if !isValidWifiSSID(ssidRaw) {
 				return fmt.Errorf("invalid %s SSID", prefix)
 			}
-			setIfDiff("wireless."+apSec+".ssid", ssidRaw)
+			if !bandUserCfg {
+				setIfDiff("wireless."+apSec+".ssid", ssidRaw)
+				setIfDiff("wireless."+apSec+".ssid_source", "mesh_sync")
+				setIfDiff("wireless."+apSec+".user_configured", "0")
+			}
 		}
 		encVal, hasEnc := params["enc_"+prefix].(string)
 		keyVal, hasKey := params["key_"+prefix].(string)
-		if hasEnc {
+		if hasEnc && !bandUserCfg {
 			if !isValidWifiEnc(encVal) {
 				return fmt.Errorf("invalid %s encryption", prefix)
 			}
 			setIfDiff("wireless."+apSec+".encryption", encVal)
 			if encVal == "none" && uciGet("wireless."+apSec+".key") != "" {
-				_ = exec.Command("uci", "-q", "delete", "wireless."+apSec+".key").Run()
+				_ = runCmdTimeout(5*time.Second, "uci", "-q", "delete", "wireless."+apSec+".key")
 				anyChanged = true
 			}
 		}
-		if hasKey && keyVal != "" && (!hasEnc || encVal != "none") {
+		if hasKey && keyVal != "" && !bandUserCfg && (!hasEnc || encVal != "none") {
 			if len(keyVal) < 8 || len(keyVal) > 64 {
 				return fmt.Errorf("%s password must be 8-64 characters", prefix)
 			}
@@ -3170,7 +3837,7 @@ func applyRemoteWifiSettings(params map[string]interface{}) error {
 					ccCheck = uciGet("wireless." + radio + ".country")
 				}
 				if ccCheck == "" {
-					ccCheck = "US"
+					ccCheck = "IN"
 				}
 				heOptDisabled := false
 				if heRaw, hasHe := params["he160_enabled"]; hasHe && fmt.Sprintf("%v", heRaw) != "true" && fmt.Sprintf("%v", heRaw) != "1" {
@@ -3233,10 +3900,10 @@ func applyRemoteWifiSettings(params map[string]interface{}) error {
 		}
 	}
 	if anyChanged {
-		_ = exec.Command("uci", "-q", "commit", "wireless").Run()
+		_ = runCmdTimeout(10*time.Second, "uci", "-q", "commit", "wireless")
 		go func() {
 			time.Sleep(150 * time.Millisecond)
-			_ = exec.Command("/sbin/wifi", "reload").Run()
+			_ = runCmdTimeout(20*time.Second, "/sbin/wifi", "reload")
 		}()
 	}
 	return nil
@@ -3291,14 +3958,11 @@ func applyRemoteSystemSettings(params map[string]interface{}) error {
 				return err
 			}
 		} else {
-			sIP, _ = params["lan_ip"].(string)
-			sMask, _ = params["netmask"].(string)
-			sGw, _ = params["gateway"].(string)
-			sDns, _ = params["dns"].(string)
+			ipMode = "dhcp"
 		}
 		go func() {
 			time.Sleep(250 * time.Millisecond)
-			_ = exec.Command(meshModeScript, modeRaw, ipMode, sIP, sMask, sGw, sDns).Run()
+			_ = runCmdTimeout(30*time.Second, meshModeScript, modeRaw, ipMode, sIP, sMask, sGw, sDns)
 		}()
 		return nil
 	}
@@ -3310,18 +3974,63 @@ func applyRemoteSystemSettings(params map[string]interface{}) error {
 			if err != nil {
 				return err
 			}
-		} else {
-			sIP, _ = params["lan_ip"].(string)
-			sMask, _ = params["netmask"].(string)
-			sGw, _ = params["gateway"].(string)
-			sDns, _ = params["dns"].(string)
 		}
 		go func() {
 			time.Sleep(300 * time.Millisecond)
-			_ = exec.Command(meshModeScript, "set_ap_ip", ipMode, sIP, sMask, sGw, sDns).Run()
+			_ = runCmdTimeout(30*time.Second, meshModeScript, "set_ap_ip", ipMode, sIP, sMask, sGw, sDns)
 		}()
 	}
 	return nil
+}
+
+func updateWifiBlockedMacsFile(mac string, blocked bool) error {
+	const blockFile = "/etc/maxnet_wifi_blocked_macs"
+	var keep []string
+	if raw, err := os.ReadFile(blockFile); err == nil {
+		seen := make(map[string]bool)
+		for _, ln := range strings.Split(string(raw), "\n") {
+			m := strings.ToLower(strings.TrimSpace(ln))
+			if m == "" || m == mac || !macRe.MatchString(m) || seen[m] {
+				continue
+			}
+			seen[m] = true
+			keep = append(keep, m)
+		}
+	}
+	if blocked {
+		keep = append(keep, mac)
+	}
+	sort.Strings(keep)
+	content := ""
+	if len(keep) > 0 {
+		content = strings.Join(keep, "\n") + "\n"
+	}
+	tmp := fmt.Sprintf("%s.tmp.%d", blockFile, os.Getpid())
+	if err := os.WriteFile(tmp, []byte(content), 0600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, blockFile)
+}
+
+func setHostapdClientBan(mac string, banTime uint64, deauth bool) bool {
+	out, err := outputCmdTimeout(3*time.Second, "ubus", "-t", "2", "list")
+	if err != nil {
+		return false
+	}
+	payload := fmt.Sprintf(`{"addr":"%s","reason":5,"deauth":false,"ban_only":true,"ban_time":0}`, mac)
+	if deauth {
+		payload = fmt.Sprintf(`{"addr":"%s","reason":5,"deauth":true,"deauth_now":true,"ban_time":%d}`, mac, banTime)
+	}
+	ok := false
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "hostapd.") {
+			if runCmdTimeout(3*time.Second, "ubus", "-t", "2", "call", line, "del_client", payload) == nil {
+				ok = true
+			}
+		}
+	}
+	return ok
 }
 
 func kickLocalWifiClient(mac string) error {
@@ -3329,16 +4038,21 @@ func kickLocalWifiClient(mac string) error {
 	if !macRe.MatchString(mac) {
 		return errors.New("invalid client MAC")
 	}
-	out, err := exec.Command("ubus", "list").Output()
-	if err != nil {
-		return err
-	}
-	payload := fmt.Sprintf(`{"addr":"%s","reason":5,"deauth":true,"ban_time":5000}`, mac)
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "hostapd.") {
-			_ = exec.Command("ubus", "call", line, "del_client", payload).Run()
+	kicked := setHostapdClientBan(mac, 5000, true)
+	if !kicked {
+		if out, err := outputCmdTimeout(4*time.Second, "iw", "dev"); err == nil {
+			for _, ln := range strings.Split(string(out), "\n") {
+				f := strings.Fields(ln)
+				if len(f) >= 2 && f[0] == "Interface" && !strings.Contains(f[1], "sta") {
+					if runCmdTimeout(4*time.Second, "iw", "dev", f[1], "station", "del", mac) == nil {
+						kicked = true
+					}
+				}
+			}
 		}
+	}
+	if !kicked {
+		return errors.New("station is not connected or hostapd rejected disconnect")
 	}
 	return nil
 }
@@ -3348,17 +4062,30 @@ func blockLocalWifiClient(mac, name string, blocked bool) error {
 	if !macRe.MatchString(mac) {
 		return errors.New("invalid client MAC")
 	}
+	_ = updateWifiBlockedMacsFile(mac, blocked)
 	act := "unblock"
 	if blocked {
 		act = "block"
 	}
 	if _, err := os.Stat("/usr/bin/maxnet-client-blocks"); err == nil {
-		if out, err := exec.Command("/usr/bin/maxnet-client-blocks", act, "", mac, name).CombinedOutput(); err != nil {
+		cleanName := strings.TrimSpace(name)
+		for strings.HasPrefix(cleanName, "-") {
+			cleanName = strings.TrimSpace(strings.TrimPrefix(cleanName, "-"))
+		}
+		if cleanName == "" {
+			cleanName = "Device"
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		out, err := exec.CommandContext(ctx, "/usr/bin/maxnet-client-blocks", act, "", mac, cleanName).CombinedOutput()
+		cancel()
+		if err != nil {
 			return fmt.Errorf("%s", strings.TrimSpace(string(out)))
 		}
 	}
 	if blocked {
-		_ = kickLocalWifiClient(mac)
+		setHostapdClientBan(mac, 4294967295, true)
+	} else {
+		setHostapdClientBan(mac, 0, false)
 	}
 	return nil
 }
@@ -3367,18 +4094,84 @@ func isAuthorizedAutoBondReplacement(boundCtrl, newCtrl, oldCtrlIP string) bool 
 	if boundCtrl == "" || strings.EqualFold(boundCtrl, newCtrl) {
 		return true
 	}
-	// If the previously bonded Main Router is offline or no longer claims boundCtrl, allow LAN replacement
-	if oldCtrlIP != "" {
-		if oldHello, err := probeHelloFn(oldCtrlIP); err == nil && oldHello.Mode == "router" && strings.EqualFold(oldHello.DeviceID, boundCtrl) {
-			return false
-		}
+	// Fail closed when a controller is already bound but no previous IP is recorded.
+	if oldCtrlIP == "" {
+		return false
+	}
+	if oldHello, err := probeHelloFn(oldCtrlIP); err == nil && oldHello.Mode == "router" && strings.EqualFold(oldHello.DeviceID, boundCtrl) {
+		return false
 	}
 	return true
 }
 
 func registerMeshHandlers() {
 	http.HandleFunc("/mesh/hello", func(w http.ResponseWriter, r *http.Request) {
+		if !isLANRemoteAddr(r.RemoteAddr) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN access required"})
+			return
+		}
 		writeJSON(w, http.StatusOK, getLocalMeshHello())
+	})
+
+	// Paired-only encrypted peer WAN report endpoint (anti-loop: requires wan_direct == true).
+	http.HandleFunc("/mesh/peer_wan_report", func(w http.ResponseWriter, r *http.Request) {
+		if !isLANRemoteAddr(r.RemoteAddr) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN access required"})
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"status": "error", "message": "POST required"})
+			return
+		}
+		if uciGet("usb_wan.global.peer_multiwan") == "0" {
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ignored"})
+			return
+		}
+		var env MeshEnvelope
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&env); err != nil || env.ApID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "invalid envelope"})
+			return
+		}
+		if !challengeStore.Consume(env.Nonce) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "invalid or expired nonce"})
+			return
+		}
+		peer, ok := findMeshPeer(env.ApID)
+		if !ok || peer.SharedKey == "" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "paired peer required"})
+			return
+		}
+		if absInt64(time.Now().Unix()-env.Ts) > 30 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "timestamp skew"})
+			return
+		}
+		plain, err := decryptMeshPayload(peer.SharedKey, &env)
+		if err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "decryption failed"})
+			return
+		}
+		var entry PeerWanEntry
+		if err := json.Unmarshal(plain, &entry); err != nil || !isValidPermanentMAC(entry.DeviceID) || !entry.WanDirect {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "invalid peer wan payload"})
+			return
+		}
+		entry.IP = extractRemoteIP(r.RemoteAddr)
+		entry.UpdatedAt = time.Now().Unix()
+		if len(entry.Mac4) != 4 {
+			clean := strings.ReplaceAll(strings.ToLower(entry.DeviceID), ":", "")
+			if len(clean) == 12 {
+				entry.Mac4 = clean[8:]
+			}
+		}
+		peerWanMu.Lock()
+		if entry.WanOnline && entry.WanDirect && entry.IP != "" {
+			peerWanReports[strings.ToLower(entry.DeviceID)] = entry
+		} else {
+			delete(peerWanReports, strings.ToLower(entry.DeviceID))
+		}
+		writePeerWanSnapshotLocked()
+		peerWanMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 
 	// Read-only LAN peer topology snapshot (strips Wi-Fi PSKs/secrets) for multi-router topology mapping across all MAXNET modes
@@ -3402,6 +4195,17 @@ func registerMeshHandlers() {
 					return
 				}
 				peerCacheMu.Lock()
+				if len(verifiedPeerCallers) > 128 {
+					nowT := time.Now()
+					for ipK, expT := range verifiedPeerCallers {
+						if nowT.After(expT) {
+							delete(verifiedPeerCallers, ipK)
+						}
+					}
+					if len(verifiedPeerCallers) >= 256 {
+						verifiedPeerCallers = make(map[string]time.Time)
+					}
+				}
 				verifiedPeerCallers[callerIP] = time.Now().Add(90 * time.Second)
 				peerCacheMu.Unlock()
 			}
@@ -3441,10 +4245,50 @@ func registerMeshHandlers() {
 			"wifi":           sanitizedWifi,
 			"wifi_stations":  full["wifi_stations"],
 			"local_topology": full["local_topology"],
+			"ip6_neighbors":  readLocalClientIP6Neighbors(),
 		})
 	})
 
+	type challengeRateBucket struct {
+		win time.Time
+		cnt int
+	}
+	var challengeRateMu sync.Mutex
+	challengeRateWin := time.Now()
+	challengeRateCnt := 0
+	challengeRateByIP := make(map[string]challengeRateBucket)
 	http.HandleFunc("/mesh/challenge", func(w http.ResponseWriter, r *http.Request) {
+		if !isLANRemoteAddr(r.RemoteAddr) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN access required"})
+			return
+		}
+		callerIP := extractRemoteIP(r.RemoteAddr)
+		challengeRateMu.Lock()
+		now := time.Now()
+		if now.Sub(challengeRateWin) > 10*time.Second {
+			challengeRateWin = now
+			challengeRateCnt = 0
+		}
+		if len(challengeRateByIP) > 128 {
+			for k, b := range challengeRateByIP {
+				if now.Sub(b.win) > 10*time.Second {
+					delete(challengeRateByIP, k)
+				}
+			}
+		}
+		b := challengeRateByIP[callerIP]
+		if now.Sub(b.win) > 10*time.Second {
+			b = challengeRateBucket{win: now, cnt: 0}
+		}
+		if b.cnt >= 16 || challengeRateCnt >= 256 {
+			challengeRateMu.Unlock()
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"status": "error", "message": "rate limited"})
+			return
+		}
+		b.cnt++
+		challengeRateByIP[callerIP] = b
+		challengeRateCnt++
+		challengeRateMu.Unlock()
 		nonce, err := challengeStore.Issue()
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"status": "error", "message": "rng error"})
@@ -3460,6 +4304,10 @@ func registerMeshHandlers() {
 
 	// Zero-click X25519 ECDH bonding endpoint on AP Mode router (LAN only)
 	http.HandleFunc("/mesh/auto_bond", func(w http.ResponseWriter, r *http.Request) {
+		if !isLANRemoteAddr(r.RemoteAddr) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN access required"})
+			return
+		}
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"status": "error", "message": "POST required"})
 			return
@@ -3474,6 +4322,8 @@ func registerMeshHandlers() {
 			ControllerName string `json:"controller_name"`
 			ControllerIP   string `json:"controller_ip"`
 			CtrlPub        string `json:"ctrl_pub"`
+			KeyProof       string `json:"key_proof"`
+			PairingToken   string `json:"pairing_token"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "invalid auto_bond payload"})
@@ -3485,8 +4335,8 @@ func registerMeshHandlers() {
 		}
 		curLocalMode := normalizeOperationMode(uciGet("maxnet_mesh.local.mode"))
 		curCtrlID := strings.ToLower(uciGet("maxnet_mesh.local.paired_controller_id"))
-		if !isMeshSatelliteNode(curLocalMode, curCtrlID) && curLocalMode != "ap" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "router is not in Mesh Node / AP Mode"})
+		if !isManageableMeshNode(curLocalMode, curCtrlID) && curLocalMode != "ap" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "router is not in Mesh / AP / Repeater Mode"})
 			return
 		}
 		callerIP := extractRemoteIP(r.RemoteAddr)
@@ -3496,9 +4346,8 @@ func registerMeshHandlers() {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "caller is not a verified Main Router"})
 				return
 			}
-			if req.ControllerIP == "" {
-				req.ControllerIP = callerIP
-			}
+			// Never trust caller-supplied controller IP over actual socket peer address.
+			req.ControllerIP = callerIP
 		}
 
 		selfID := getLocalDeviceID()
@@ -3506,7 +4355,33 @@ func registerMeshHandlers() {
 		ensureMeshConfigExists()
 		boundCtrl := strings.ToLower(uciGet("maxnet_mesh.local.paired_controller_id"))
 		oldCtrlIP := uciGet("maxnet_mesh.local.paired_controller_ip")
+		existingSecret := strings.TrimSpace(uciGet("maxnet_mesh.local.pairing_secret"))
+		localPairTok := strings.TrimSpace(uciGet("maxnet_mesh.local.pairing_token"))
+		autoJoinOpen := isMeshAutoJoinWindowOpen() || uciGet("maxnet_mesh.local.auto_join_open") == "1"
 		meshMu.Unlock()
+
+		// Require either valid proof of the existing shared secret, a configured pairing token, or local approval window.
+		if !allowLoopbackAutoBondForTest {
+			hasKeyProof := existingSecret != "" && strings.EqualFold(boundCtrl, req.ControllerID) && verifyAutoBondKeyProof(existingSecret, req.Nonce, req.ControllerID, selfID, req.KeyProof)
+			hasPairTok := localPairTok != "" && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.PairingToken)), []byte(localPairTok)) == 1
+			if !hasKeyProof && !hasPairTok && !autoJoinOpen {
+				writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "local pairing approval or valid key proof required"})
+				return
+			}
+			// Prevent hijacking an already-bonded live controller during autoJoinOpen by spoofing its ControllerID.
+			if existingSecret != "" && boundCtrl != "" && !hasKeyProof && !hasPairTok {
+				if oldCtrlIP == "" {
+					writeJSON(w, http.StatusConflict, map[string]string{"status": "error", "message": "AP already bonded to active Main Router"})
+					return
+				}
+				if callerIP != oldCtrlIP {
+					if oldHello, err := probeHelloFn(oldCtrlIP); err == nil && oldHello != nil && oldHello.Mode == "router" && strings.EqualFold(oldHello.DeviceID, boundCtrl) {
+						writeJSON(w, http.StatusConflict, map[string]string{"status": "error", "message": "AP already bonded to active Main Router"})
+						return
+					}
+				}
+			}
+		}
 
 		if !isAuthorizedAutoBondReplacement(boundCtrl, req.ControllerID, oldCtrlIP) {
 			writeJSON(w, http.StatusConflict, map[string]string{"status": "error", "message": "AP already bonded to active Main Router"})
@@ -3559,6 +4434,10 @@ func registerMeshHandlers() {
 
 	// Proactive Mesh Node -> Main Router join request ("add me to mesh")
 	http.HandleFunc("/mesh/join_request", func(w http.ResponseWriter, r *http.Request) {
+		if !isLANRemoteAddr(r.RemoteAddr) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN access required"})
+			return
+		}
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"status": "error", "message": "POST required"})
 			return
@@ -3598,14 +4477,19 @@ func registerMeshHandlers() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"status": "error", "message": "caller is not in Mesh Node mode"})
 			return
 		}
-		_, alreadyPaired := findMeshPeer(verified.DeviceID)
-		if !alreadyPaired && !allowLoopbackAutoBondForTest && !isMeshAutoJoinWindowOpen() && uciGet("maxnet_mesh.local.auto_join_open") != "1" {
+		existingPeer, alreadyPaired := findMeshPeer(verified.DeviceID)
+		joinWindowOpen := isMeshAutoJoinWindowOpen() || uciGet("maxnet_mesh.local.auto_join_open") == "1"
+		if !alreadyPaired && !allowLoopbackAutoBondForTest && !joinWindowOpen {
 			updatePeerCache(verified.DeviceID, true, nil)
 			writeJSON(w, http.StatusAccepted, map[string]interface{}{
 				"status":  "pending",
 				"bonded":  false,
 				"message": "Open Mesh Discovery in Main Router WebUI to authorize and pair this node.",
 			})
+			return
+		}
+		if alreadyPaired && !allowLoopbackAutoBondForTest && !joinWindowOpen && existingPeer.KeyFP != "" && verified.KeyFP != existingPeer.KeyFP {
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "peer key fingerprint mismatch; open Mesh Discovery to re-pair"})
 			return
 		}
 		peer, err := autoBondAPNode(*verified, true)
@@ -3625,6 +4509,10 @@ func registerMeshHandlers() {
 
 	// Encrypted telemetry heartbeat pushed by bonded Mesh Node to Main Router cache
 	http.HandleFunc("/mesh/heartbeat", func(w http.ResponseWriter, r *http.Request) {
+		if !isLANRemoteAddr(r.RemoteAddr) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN access required"})
+			return
+		}
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"status": "error", "message": "POST required"})
 			return
@@ -3640,6 +4528,10 @@ func registerMeshHandlers() {
 		}
 		if !challengeStore.Consume(env.Nonce) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "invalid or expired challenge"})
+			return
+		}
+		if absInt64(time.Now().Unix()-env.Ts) > 30 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "stale heartbeat timestamp"})
 			return
 		}
 		matchedVal, ok := findMeshPeer(env.ApID)
@@ -3678,7 +4570,19 @@ func registerMeshHandlers() {
 			metaChanged = true
 		}
 		if metaChanged {
-			_ = saveMeshPeerMode(*matched, true)
+			// Re-read current peer record before updating so concurrent Wi-Fi sync fields are never clobbered.
+			if fresh, okFresh := findMeshPeer(matched.ApID); okFresh {
+				if callerIP != "" && callerIP != "127.0.0.1" && callerIP != "::1" {
+					fresh.IP = callerIP
+				}
+				if h, _ := st["hostname"].(string); h != "" {
+					fresh.Name = h
+				}
+				if m, _ := st["model"].(string); m != "" {
+					fresh.Model = m
+				}
+				_ = saveMeshPeerMode(fresh, true)
+			}
 		}
 		updatePeerCache(matched.ApID, true, st)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -3686,6 +4590,10 @@ func registerMeshHandlers() {
 
 	// External endpoint on AP: Execute authenticated encrypted management RPC
 	http.HandleFunc("/mesh/rpc", func(w http.ResponseWriter, r *http.Request) {
+		if !isLANRemoteAddr(r.RemoteAddr) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "LAN access required"})
+			return
+		}
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"status": "error", "message": "POST required"})
 			return
@@ -3700,6 +4608,14 @@ func registerMeshHandlers() {
 			return
 		}
 		selfID := getLocalDeviceID()
+		if env.ApID == "" || !strings.EqualFold(env.ApID, selfID) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "target ap_id mismatch"})
+			return
+		}
+		if absInt64(time.Now().Unix()-env.Ts) > 30 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"status": "error", "message": "stale rpc timestamp"})
+			return
+		}
 		meshMu.Lock()
 		ensureMeshConfigExists()
 		secret := uciGet("maxnet_mesh.local.pairing_secret")
@@ -3762,15 +4678,17 @@ func registerMeshHandlers() {
 		case "reboot":
 			go func() {
 				time.Sleep(1 * time.Second)
-				_ = exec.Command("reboot").Run()
+				_ = runCmdTimeout(5*time.Second, "reboot")
 			}()
 			result = map[string]string{"status": "ok", "message": "AP reboot initiated"}
 		case "unpair":
 			meshMu.Lock()
-			_ = exec.Command("uci", "-q", "delete", "maxnet_mesh.local.paired_controller_id").Run()
-			_ = exec.Command("uci", "-q", "delete", "maxnet_mesh.local.paired_controller_name").Run()
-			_ = exec.Command("uci", "-q", "delete", "maxnet_mesh.local.paired_controller_ip").Run()
-			_ = exec.Command("uci", "-q", "commit", "maxnet_mesh").Run()
+			_ = runCmdTimeout(3*time.Second, "uci", "-q", "delete", "maxnet_mesh.local.paired_controller_id")
+			_ = runCmdTimeout(3*time.Second, "uci", "-q", "delete", "maxnet_mesh.local.paired_controller_name")
+			_ = runCmdTimeout(3*time.Second, "uci", "-q", "delete", "maxnet_mesh.local.paired_controller_ip")
+			_ = runCmdTimeout(3*time.Second, "uci", "-q", "delete", "maxnet_mesh.local.pairing_secret")
+			_ = runCmdTimeout(3*time.Second, "uci", "-q", "delete", "maxnet_mesh.local.key_fp")
+			_ = runCmdTimeout(5*time.Second, "uci", "-q", "commit", "maxnet_mesh")
 			_ = os.Chmod(meshConfigPath, 0600)
 			meshMu.Unlock()
 			result = map[string]string{"status": "ok", "message": "AP bond cleared"}
@@ -3905,6 +4823,10 @@ func registerMeshHandlers() {
 						bondSem := make(chan struct{}, 16)
 						for _, n := range nodes {
 							if isMeshSatelliteNode(n.Mode, n.ControllerID) {
+								_, alreadyPaired := findMeshPeer(n.DeviceID)
+								if !alreadyPaired && !isMeshAutoJoinWindowOpen() && uciGet("maxnet_mesh.local.auto_join_open") != "1" {
+									continue
+								}
 								nodeCopy := n
 								wgBond.Add(1)
 								go func() {
@@ -3934,9 +4856,12 @@ func registerMeshHandlers() {
 		}
 	}
 
-	buildDiscoveryResponse := func(forceResync bool) map[string]interface{} {
+	buildDiscoveryResponse := func(forceResync bool, skipAutoSyncOpt ...bool) map[string]interface{} {
+		skipAutoSync := len(skipAutoSyncOpt) > 0 && skipAutoSyncOpt[0]
 		localMode := normalizeOperationMode(uciGet("maxnet_mesh.local.mode"))
 		nodes := discoverLANMaxnetNodes()
+		var bondErrs []string
+		var bondErrMu sync.Mutex
 		if localMode == "router" {
 			var bondWg sync.WaitGroup
 			bondSem := make(chan struct{}, 16)
@@ -3948,7 +4873,14 @@ func registerMeshHandlers() {
 						defer bondWg.Done()
 						bondSem <- struct{}{}
 						defer func() { <-bondSem }()
-						_, _ = autoBondAPNode(nodeCopy, forceResync)
+						if _, err := autoBondAPNode(nodeCopy, forceResync, skipAutoSync); err != nil {
+							log.Printf("[MAXNET-MESH] autoBondAPNode %s (%s) failed: %v", nodeCopy.DeviceID, nodeCopy.IP, err)
+							if forceResync {
+								bondErrMu.Lock()
+								bondErrs = append(bondErrs, err.Error())
+								bondErrMu.Unlock()
+							}
+						}
 					}()
 				}
 			}
@@ -3982,6 +4914,27 @@ func registerMeshHandlers() {
 			}
 			discoveredPeers[id] = n
 			discoveredPeerSeen[id] = nowDiscTs
+		}
+		for id, ts := range discoveredPeerSeen {
+			if nowDiscTs-ts > 90 {
+				delete(discoveredPeers, id)
+				delete(discoveredPeerSeen, id)
+			}
+		}
+		for len(discoveredPeers) > 512 {
+			var oldestID string
+			var oldestTS int64
+			for id, ts := range discoveredPeerSeen {
+				if oldestID == "" || ts < oldestTS {
+					oldestID = id
+					oldestTS = ts
+				}
+			}
+			if oldestID == "" {
+				break
+			}
+			delete(discoveredPeers, oldestID)
+			delete(discoveredPeerSeen, oldestID)
 		}
 		peerCacheMu.Unlock()
 		for _, n := range nodes {
@@ -4050,11 +5003,14 @@ func registerMeshHandlers() {
 						dev.Telemetry = st
 						updatePeerCache(dev.DeviceID, true, st)
 						if peer.IP != dev.IP {
-							peer.IP = dev.IP
-							if h, ok := st["hostname"].(string); ok && h != "" {
-								peer.Name = h
-							}
-							_ = saveMeshPeerMode(peer, true)
+							newIP := dev.IP
+							newHost, _ := st["hostname"].(string)
+							_ = updateMeshPeerFields(peer.ApID, func(cur *MeshPeer) {
+								cur.IP = newIP
+								if newHost != "" {
+									cur.Name = newHost
+								}
+							})
 						}
 					}
 				}
@@ -4083,13 +5039,17 @@ func registerMeshHandlers() {
 		for _, d := range outMap {
 			devices = append(devices, *d)
 		}
-		return map[string]interface{}{
+		out := map[string]interface{}{
 			"status":          "ok",
 			"auto_sync_wifi":  uciGet("maxnet_mesh.local.auto_sync_wifi") != "0",
 			"roaming_enabled": uciGet("maxnet_mesh.local.roaming_enabled") != "0",
 			"mobility_domain": computeMobilityDomain(selfID),
 			"devices":         devices,
 		}
+		if len(bondErrs) > 0 {
+			out["bond_warning"] = strings.Join(bondErrs, "; ")
+		}
+		return out
 	}
 
 	http.HandleFunc("/mesh/local/mesh_list", func(w http.ResponseWriter, r *http.Request) {
@@ -4105,7 +5065,10 @@ func registerMeshHandlers() {
 			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "loopback only"})
 			return
 		}
-		go triggerMeshNodeJoinOnce()
+		go func() {
+			openMeshAutoJoinWindow(2 * time.Minute)
+			triggerMeshNodeJoinOnce()
+		}()
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "message": "Mesh join request dispatched"})
 	})
 
@@ -4127,22 +5090,31 @@ func registerMeshHandlers() {
 			writeJSON(w, http.StatusForbidden, map[string]string{"status": "error", "message": "loopback only"})
 			return
 		}
-		openMeshAutoJoinWindow(10 * time.Minute)
+		if r.Method != http.MethodPost {
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"status": "error", "message": "POST required"})
+			return
+		}
 		apID := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("ap_id")))
-		resp := buildDiscoveryResponse(true)
+		forceSync := r.URL.Query().Get("force") == "1" || r.URL.Query().Get("force") == "true"
+		if apID == "" && normalizeOperationMode(uciGet("maxnet_mesh.local.mode")) == "router" {
+			openMeshAutoJoinWindow(10 * time.Minute)
+		}
+		resp := buildDiscoveryResponse(true, true)
 		var synced int
 		var syncErr error
 		if apID != "" {
 			if peer, ok := findMeshPeer(apID); ok {
-				syncErr = syncMainWifiToPeer(peer)
+				syncErr = syncMainWifiToPeer(peer, forceSync)
 				if syncErr == nil {
 					synced = 1
 				}
+			} else if bw, ok := resp["bond_warning"].(string); ok && bw != "" {
+				syncErr = errors.New(bw)
 			} else {
 				syncErr = errors.New("mesh peer not found")
 			}
 		} else {
-			synced, syncErr = syncMainWifiToAllPeers()
+			synced, syncErr = syncMainWifiToAllPeers(forceSync)
 		}
 		resp["synced_count"] = synced
 		if syncErr != nil {
@@ -4333,7 +5305,7 @@ func registerMeshHandlers() {
 		discoverAndBondPeer := func(apID string) *MeshPeer {
 			for _, n := range discoverLANMaxnetNodes() {
 				if strings.EqualFold(n.DeviceID, apID) && n.IP != "" {
-					if isMeshSatelliteNode(n.Mode, n.ControllerID) {
+					if isManageableMeshNode(n.Mode, n.ControllerID) {
 						if bonded, err := autoBondAPNode(n, true); err == nil && bonded != nil {
 							return bonded
 						}

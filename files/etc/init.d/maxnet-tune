@@ -1,28 +1,77 @@
 #!/bin/sh /etc/rc.common
+# ==============================================================================
+# MAXNET Router OS — maxnet-tune
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET Hardware & Silicon Upgrade-Safe Runtime Tuning
 
 START=99
 
 apply_hw_tuning() {
-    # Fast schedutil ramp for burst WAN/Wi-Fi throughput
+    # Respect saved user governor / PCIe ASPM from /etc/maxnet_kernel_tuning.json (default schedutil / performance)
+    _TCONF="/etc/maxnet_kernel_tuning.json"
+    _WANT_GOV="schedutil"
+    _WANT_ASPM="performance"
+    if [ -s "$_TCONF" ] && command -v jq >/dev/null 2>&1; then
+        _sg=$(jq -r '.governor // empty' "$_TCONF" 2>/dev/null || true)
+        case "$_sg" in schedutil|performance|powersave|ondemand|conservative) _WANT_GOV="$_sg" ;; esac
+        _sa=$(jq -r '.pcie_aspm // empty' "$_TCONF" 2>/dev/null || true)
+        case "$_sa" in default|performance|powersave|powersupersave) _WANT_ASPM="$_sa" ;; esac
+    fi
     for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
-        [ -f "$g" ] && echo schedutil > "$g" 2>/dev/null || true
+        [ -f "$g" ] && echo "$_WANT_GOV" > "$g" 2>/dev/null || true
     done
     [ -w /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us ] && \
-        echo 250 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us 2>/dev/null || true
+        echo 1000 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us 2>/dev/null || true
 
-    # On fixed-voltage (1.075V) Qualcomm IPQ95xx platforms, set a 1.2 GHz floor
-    # to eliminate 936 MHz PLL transition latency with zero voltage/power penalty
-    if grep -qiE 'qcom,ipq9574|jio,jidu6911|jio,jidu6811' /proc/device-tree/compatible 2>/dev/null; then
-        if grep -qw "1200000" /sys/devices/system/cpu/cpufreq/policy0/scaling_available_frequencies 2>/dev/null; then
-            [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq ] && \
-                echo 1200000 > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
-        fi
+    # Allow cpufreq to drop to hardware minimum when idle to reduce thermals (-5 to -6C avg)
+    # unless explicitly overridden by pinned performance governor
+    if [ "$_WANT_GOV" != "performance" ]; then
+        for _pol in /sys/devices/system/cpu/cpufreq/policy*; do
+            if [ -r "$_pol/cpuinfo_min_freq" ] && [ -w "$_pol/scaling_min_freq" ]; then
+                cat "$_pol/cpuinfo_min_freq" > "$_pol/scaling_min_freq" 2>/dev/null || true
+            fi
+        done
     fi
 
-    # Enforce PCIe Gen3 L0 performance state (zero L0s/L1 wakeup latency for QCN9074 / PCIe radios)
+    # Apply persisted or default PCIe ASPM state (performance prevents L0s/L1 wakeup latency on QCN9074 / PCIe radios)
     [ -w /sys/module/pcie_aspm/parameters/policy ] && \
-        echo performance > /sys/module/pcie_aspm/parameters/policy 2>/dev/null || true
+        echo "$_WANT_ASPM" > /sys/module/pcie_aspm/parameters/policy 2>/dev/null || true
+
+    # Append Samsung USB 3.0 LPM disable quirks + persisted UAS->BOT fallback quirks without clobbering existing entries
+    [ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
+    if [ -w /sys/module/usbcore/parameters/quirks ]; then
+        for _qk in 04e8:685d:k 04e8:6864:k 04e8:6863:k 04e8:6860:k; do
+            if type append_usb_param_quirk >/dev/null 2>&1; then
+                append_usb_param_quirk /sys/module/usbcore/parameters/quirks "$_qk"
+            else
+                _cur_q=$(cat /sys/module/usbcore/parameters/quirks 2>/dev/null | tr -d ' \t\r\n')
+                case ",${_cur_q}," in
+                    *",${_qk},"*) ;;
+                    *) [ -n "$_cur_q" ] && printf '%s,%s\n' "$_cur_q" "$_qk" > /sys/module/usbcore/parameters/quirks 2>/dev/null || printf '%s\n' "$_qk" > /sys/module/usbcore/parameters/quirks 2>/dev/null || true ;;
+                esac
+            fi
+        done
+    fi
+    type apply_persisted_usb_storage_quirks >/dev/null 2>&1 && apply_persisted_usb_storage_quirks || true
+    for _uf in /sys/bus/usb/devices/*/power/control; do
+        [ -w "$_uf" ] && echo on > "$_uf" 2>/dev/null || true
+    done
+    for _uf in /sys/bus/usb/devices/*/power/autosuspend; do
+        [ -w "$_uf" ] && echo -1 > "$_uf" 2>/dev/null || true
+    done
+    # Apply RAM-safe SuperSpeed RNDIS TX batching parameters (aligned with 10-usb-tether -> order-2 safe)
+    if [ -d /sys/module/rndis_host/parameters ]; then
+        [ -w /sys/module/rndis_host/parameters/tx_agg_pkts ] && echo 16 > /sys/module/rndis_host/parameters/tx_agg_pkts 2>/dev/null || true
+        [ -w /sys/module/rndis_host/parameters/tx_agg_size ] && echo 15360 > /sys/module/rndis_host/parameters/tx_agg_size 2>/dev/null || true
+        [ -w /sys/module/rndis_host/parameters/tx_agg_us ] && echo 15 > /sys/module/rndis_host/parameters/tx_agg_us 2>/dev/null || true
+    fi
+
+    # Do NOT split IPQ9574 AHB ath11k CE/REO/ppdu-end GIC Edge IRQs (ce1/ce2/ce3, ppdu-end-interrupts-mac3)
+    # across CPUs: CE_HOST_IE_ADDRESS (0x00A1803C) is shared by ce1/ce2/ce3 with unlocked RMW in unpatched ath11k/ahb.c,
+    # causing permanent CE3 WMI IRQ loss -> -ENOBUFS -> hostapd/rtnl_lock deadlock -> WebUI hang.
+    # rc.local spreads Level-triggered EDMA rxdesc_*/txcmpl_* and PCIe DP_EXT_IRQ rings safely across cores.
 }
 
 boot() {

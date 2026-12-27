@@ -1,0 +1,545 @@
+<!-- MAXNET Router OS — Panel: acc-diagnostics | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 5. NETWORK DIAGNOSTICS -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-diagnostics">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-diagnostics')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box">
+                <svg class="svg-icon" viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+              </div>
+              <span class="acc-main-title">Network Diagnostics</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge">TOOLS</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+
+              <div class="tr-sticky-tabs-wrap">
+                <div class="tr-view-tabs tr-view-tabs-3" id="diagMainTabs" role="tablist">
+                  <button type="button" role="tab" aria-selected="true" class="tr-view-tab is-active" data-diag-main-tab="quality" onclick="switchDiagMainTab('quality')">Quality Test</button>
+                  <button type="button" role="tab" aria-selected="false" class="tr-view-tab" data-diag-main-tab="tools" onclick="switchDiagMainTab('tools')">Network Tools</button>
+                  <button type="button" role="tab" aria-selected="false" class="tr-view-tab" data-diag-main-tab="advanced" onclick="switchDiagMainTab('advanced')">Advanced</button>
+                </div>
+              </div>
+
+              <!-- TAB 1: NETWORK QUALITY TEST -->
+              <div id="diagTabPaneQuality" style="display:flex; flex-direction:column;">
+                <div class="mn-hub-section net-grp-section gs-grp-section">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Network Quality Test</div></div>
+                  <div class="mn-surface-group">
+                    <div class="gs-test-card">
+                      <div class="gs-dial-wrap">
+                        <button type="button" class="gs-round-btn is-idle" id="btnRunGamingTest" onclick="runGamingQualityTest(this)" aria-label="Run Network Quality Test">
+                          <span class="gs-round-ring" aria-hidden="true"></span>
+                          <span class="gs-round-inner">
+                            <span class="gs-overall-grade is-idle" id="gsOverallGrade">TEST</span>
+                            <span class="gs-overall-score" id="gsOverallScore">Tap to run</span>
+                          </span>
+                        </button>
+                        <div class="gs-dial-hint" id="gsTestHint">Run a 6–8s test for gaming, streaming &amp; calls</div>
+                      </div>
+
+                      <div class="gs-metrics-grid" id="gsMetricsGrid">
+                        <div class="gs-metric-item">
+                          <svg class="gs-metric-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                          <div class="gs-metric-copy">
+                            <span class="gs-metric-lbl">Ping</span>
+                            <span class="gs-metric-val" id="gsValPing">--</span>
+                          </div>
+                        </div>
+                        <div class="gs-metric-item">
+                          <svg class="gs-metric-ico" viewBox="0 0 24 24"><polyline points="2 12 6 12 9 5 13 19 16 12 22 12"/></svg>
+                          <div class="gs-metric-copy">
+                            <span class="gs-metric-lbl">Jitter</span>
+                            <span class="gs-metric-val" id="gsValJitter">--</span>
+                          </div>
+                        </div>
+                        <div class="gs-metric-item">
+                          <svg class="gs-metric-ico" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                          <div class="gs-metric-copy">
+                            <span class="gs-metric-lbl">Loss</span>
+                            <span class="gs-metric-val" id="gsValLoss">--</span>
+                          </div>
+                        </div>
+                        <div class="gs-metric-item">
+                          <svg class="gs-metric-ico" viewBox="0 0 24 24"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+                          <div class="gs-metric-copy">
+                            <span class="gs-metric-lbl">Bufferbloat</span>
+                            <span class="gs-metric-val" id="gsValBB">--</span>
+                          </div>
+                        </div>
+                        <div class="gs-metric-item">
+                          <svg class="gs-metric-ico" viewBox="0 0 24 24"><path d="M12 3v14"/><polyline points="7 12 12 17 17 12"/><line x1="5" y1="21" x2="19" y2="21"/></svg>
+                          <div class="gs-metric-copy">
+                            <span class="gs-metric-lbl">Download</span>
+                            <span class="gs-metric-val" id="gsValDown">--</span>
+                          </div>
+                        </div>
+                        <div class="gs-metric-item">
+                          <svg class="gs-metric-ico" viewBox="0 0 24 24"><path d="M12 21V7"/><polyline points="7 12 12 7 17 12"/><line x1="5" y1="3" x2="19" y2="3"/></svg>
+                          <div class="gs-metric-copy">
+                            <span class="gs-metric-lbl">Upload</span>
+                            <span class="gs-metric-val" id="gsValUp">--</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="adv-bench-progress" style="margin:6px 0 8px;"><div class="adv-bench-progress-fill" id="gsProgFill" style="width:0%;"></div></div>
+                      <div class="adv-bench-spark-wrap gs-live-chart-wrap" id="gsLiveChartWrap">
+                        <div class="gs-live-chart-head">
+                          <span><i style="background:#10b981;"></i>DL <i style="background:#0ea5e9; margin-left:6px;"></i>UL <i style="background:#f59e0b; margin-left:6px;"></i>Ping</span>
+                          <span id="gsChartMeta" style="font-family:var(--font-mono); color:var(--text-dim);">Min/Avg/Max · RPM · MOS</span>
+                        </div>
+                        <svg id="gsLiveChartSvg" viewBox="0 0 380 112" preserveAspectRatio="none"></svg>
+                      </div>
+
+                      <div class="gs-rating-list">
+                        <div class="gs-rating-row">
+                          <span class="gs-rating-lbl">
+                            <svg viewBox="0 0 24 24" style="color:#ec4899;"><line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><path d="M17.32 5H6.68a4 4 0 0 0-3.98 3.59c-.1.8-.7 5.86-.7 7.41a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.41-1.41A2 2 0 0 1 9.83 16h4.34a2 2 0 0 1 1.42.59L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.55-.6-6.61-.7-7.41A4 4 0 0 0 17.32 5z"/></svg>
+                            Online Gaming
+                          </span>
+                          <span class="gs-grade-pill is-idle" id="gsGradeGaming">--</span>
+                        </div>
+                        <div class="gs-rating-row">
+                          <span class="gs-rating-lbl">
+                            <svg viewBox="0 0 24 24" style="color:#f59e0b;"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>
+                            Live Streaming
+                          </span>
+                          <span class="gs-grade-pill is-idle" id="gsGradeLive">--</span>
+                        </div>
+                        <div class="gs-rating-row">
+                          <span class="gs-rating-lbl">
+                            <svg viewBox="0 0 24 24" style="color:#38bdf8;"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg>
+                            Video Streaming
+                          </span>
+                          <span class="gs-grade-pill is-idle" id="gsGradeVideo">--</span>
+                        </div>
+                        <div class="gs-rating-row">
+                          <span class="gs-rating-lbl">
+                            <svg viewBox="0 0 24 24" style="color:#10b981;"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+                            Video Calls
+                          </span>
+                          <span class="gs-grade-pill is-idle" id="gsGradeVideoCalls">--</span>
+                        </div>
+                        <div class="gs-rating-row">
+                          <span class="gs-rating-lbl">
+                            <svg viewBox="0 0 24 24" style="color:#a78bfa;"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                            Voice Calls
+                          </span>
+                          <span class="gs-grade-pill is-idle" id="gsGradeVoiceCalls">--</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- TAB 2: NETWORK TOOLS (PING / ROUTE / PORTS / WHOIS / DNS) -->
+              <div id="diagTabPaneTools" style="display:none; flex-direction:column;">
+
+              <div class="mn-grp-block">
+                <div class="setting-section-header">Diagnostic Suite</div>
+                <div class="mn-surface-group mn-diag-hero">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px;">
+                  <div style="display:flex; flex-direction:column; gap:2px; min-width:0;">
+                    <span class="setting-label-bold">Diagnostic Suite</span>
+                    <span class="setting-label-sub">Ping probe, route trace, port audit, whois &amp; DNS</span>
+                  </div>
+                  <button type="button" id="btnDiagStart" class="mn-btn mn-btn-primary" onclick="toggleDiagExecution()" style="padding:0 20px;">
+                    Start
+                  </button>
+                </div>
+
+                <div style="margin-bottom:12px;">
+                  <input type="text" class="mh-input" id="diagTargetInput" value="1.1.1.1" placeholder="Domain Name / IP Address">
+                </div>
+
+                <div class="diag-tool-nav mn-diag-tabs" style="margin-bottom:0;">
+                  <button type="button" class="diag-nav-tab active" data-tool="ping" onclick="switchDiagTool('ping')">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                    <span>Ping</span>
+                  </button>
+                  <button type="button" class="diag-nav-tab" data-tool="route" onclick="switchDiagTool('route')">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
+                    <span>Route</span>
+                  </button>
+                  <button type="button" class="diag-nav-tab" data-tool="ports" onclick="switchDiagTool('ports')">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 10v3M12 10v3M17 10v3"/><line x1="7" y1="16" x2="17" y2="16"/></svg>
+                    <span>Ports</span>
+                  </button>
+                  <button type="button" class="diag-nav-tab" data-tool="whois" onclick="switchDiagTool('whois')">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="11"/><circle cx="11" cy="14" r="0.6" fill="currentColor" stroke="none"/></svg>
+                    <span>Whois</span>
+                  </button>
+                  <button type="button" class="diag-nav-tab" data-tool="dns" onclick="switchDiagTool('dns')">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+                    <span>DNS</span>
+                  </button>
+                </div>
+              </div>
+              </div>
+
+              <!-- TOOL CONFIGURATION SUB-PANELS -->
+              <!-- 1. PING CONFIG -->
+              <div id="diagConfigPing" class="diag-config-panel" style="display:block;">
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Ping Interval</span>
+                    <span class="setting-label-sub">Wait time between each test packet</span>
+                  </div>
+                  <div class="setting-control-col" style="gap:10px; width:180px;">
+                    <input type="range" id="diagPingDelay" min="0.2" max="120.0" step="0.1" value="1.0" oninput="document.getElementById('diagPingDelayVal').textContent = parseFloat(this.value).toFixed(1) + 's'" style="flex:1; accent-color:#38bdf8;">
+                    <span id="diagPingDelayVal" style="font-family:var(--font-mono); font-size:11px; width:45px; text-align:right; color:var(--text-main);">1.0s</span>
+                  </div>
+                </div>
+
+                <!-- Hidden Ping Size Input -->
+                <div style="display:none;">
+                  <input type="number" id="diagPingSize" min="0" max="65507" value="56">
+                </div>
+                <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('diag_ping_size')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Packet Size</span>
+                    <span class="setting-label-sub" id="disp_diag_ping_size">56 bytes (Default test packet)</span>
+                  </div>
+                  <div class="setting-arrow-col">
+                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Use IPv6</span>
+                    <span class="setting-label-sub">Run ping test over IPv6 when available</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="diagPingIpv6">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 2. ROUTE CONFIG -->
+              <div id="diagConfigRoute" class="diag-config-panel" style="display:none;">
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Max Hop Timeout</span>
+                    <span class="setting-label-sub">Maximum wait time per network hop</span>
+                  </div>
+                  <div class="setting-control-col" style="gap:10px; width:180px;">
+                    <input type="range" id="diagRouteMaxDelay" min="0.5" max="10.0" step="0.1" value="0.5" oninput="document.getElementById('diagRouteMaxDelayVal').textContent = parseFloat(this.value).toFixed(2) + 's'" style="flex:1; accent-color:#38bdf8;">
+                    <span id="diagRouteMaxDelayVal" style="font-family:var(--font-mono); font-size:11px; width:45px; text-align:right; color:var(--text-main);">0.50s</span>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Min Step Delay</span>
+                    <span class="setting-label-sub">Minimum delay between hop tests</span>
+                  </div>
+                  <div class="setting-control-col" style="gap:10px; width:180px;">
+                    <input type="range" id="diagRouteMinDelay" min="0.05" max="1.0" step="0.01" value="0.05" oninput="document.getElementById('diagRouteMinDelayVal').textContent = parseFloat(this.value).toFixed(2) + 's'" style="flex:1; accent-color:#38bdf8;">
+                    <span id="diagRouteMinDelayVal" style="font-family:var(--font-mono); font-size:11px; width:45px; text-align:right; color:var(--text-main);">0.05s</span>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Fast UDP Mode</span>
+                    <span class="setting-label-sub">Use UDP packets instead of ICMP ping probes</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="diagRouteUdp">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Prefer IPv6</span>
+                    <span class="setting-label-sub">Trace route path over IPv6 transport</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="diagRouteIpv6">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 3. PORTS CONFIG -->
+              <div id="diagConfigPorts" class="diag-config-panel" style="display:none;">
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Port Audit Mode</span>
+                    <span class="setting-label-sub">Select between standard common service ports or complete 1-65535 sweep</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <div class="mn-segmented" style="min-width:136px;">
+                      <button type="button" class="mn-seg-btn active" id="btnPortModeCommon" onclick="setPortScanMode('common')">Common</button>
+                      <button type="button" class="mn-seg-btn" id="btnPortModeAll" onclick="setPortScanMode('all')">All</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- EDITABLE PORTS LIST (MODAL ROW) -->
+                <div style="display:none;">
+                  <textarea id="diagPortsListInput">20, 21, 22, 23, 25, 53, 67, 68, 69, 80, 110, 119, 123, 135, 137, 138, 139, 143, 161, 162, 389, 443, 445, 465, 514, 587, 636, 873, 993, 995, 1080, 1194, 1433, 1521, 1723, 1883, 2049, 2082, 2083, 2086, 2087, 2181, 3000, 3128, 3306, 3389, 4369, 5000, 5060, 5222, 5432, 5672, 5900, 6379, 6443, 6667, 7000, 7001, 7681, 8000, 8008, 8080, 8081, 8443, 8888, 9000, 9090, 9092, 9200, 9418, 9999, 10000, 27017, 27018, 50000, 51820</textarea>
+                </div>
+                <div id="diagPortsCommonBox">
+                  <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('diag_ports_list')">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Target Ports List</span>
+                      <span class="setting-label-sub" id="disp_diag_ports_count">74 Standard Ports Configured (Click to edit)</span>
+                    </div>
+                    <div class="setting-arrow-col">
+                      <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Min delay</span>
+                    <span class="setting-label-sub">Inter-probe rate delay (1ms to 100ms)</span>
+                  </div>
+                  <div class="setting-control-col" style="gap:10px; width:180px;">
+                    <input type="range" id="diagPortsMinDelay" min="1" max="100" step="1" value="1" oninput="document.getElementById('diagPortsMinDelayVal').textContent = this.value + 'ms'" style="flex:1; accent-color:#38bdf8;">
+                    <span id="diagPortsMinDelayVal" style="font-family:var(--font-mono); font-size:11px; width:45px; text-align:right; color:var(--text-main);">1ms</span>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Prefer IPv6</span>
+                    <span class="setting-label-sub">Connect and scan target via IPv6 socket</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="diagPortsIpv6">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 4. WHOIS CONFIG -->
+              <div id="diagConfigWhois" class="diag-config-panel" style="display:none;">
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Whois Server</span>
+                    <span class="setting-label-sub">Authoritative NIC / TLD registry database server</span>
+                  </div>
+                  <div class="setting-control-col">
+                    <select class="mh-input" id="diagWhoisServer" style="width:200px; padding:6px 10px; font-size:12px; font-family:var(--font-mono);">
+                      <option value="auto">Auto / IANA Registry</option>
+                      <option value="whois.verisign-grs.com">whois.verisign-grs.com (.com, .net)</option>
+                      <option value="whois.publicinterestregistry.org">whois.publicinterestregistry.org (.org)</option>
+                      <option value="whois.arin.net">whois.arin.net (North America IP)</option>
+                      <option value="whois.ripe.net">whois.ripe.net (Europe/Asia IP)</option>
+                      <option value="whois.apnic.net">whois.apnic.net (Asia Pacific IP)</option>
+                      <option value="whois.nic.io">whois.nic.io (.io)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Prefer IPv6</span>
+                    <span class="setting-label-sub">Query whois registry server over IPv6</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="diagWhoisIpv6">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 5. DNS CONFIG -->
+              <div id="diagConfigDns" class="diag-config-panel" style="display:none;">
+                <div style="margin-bottom:10px;">
+                  <span style="font-size:11px; font-weight:700; color:var(--text-main); font-family:var(--font-mono); margin-bottom:6px; display:block;">Query Record Type:</span>
+                  <div style="display:flex; gap:4px; flex-wrap:wrap;" id="diagDnsTypesBar">
+                    <button type="button" class="dns-type-pill active" onclick="setDnsQueryType('ALL')">ALL</button>
+                    <button type="button" class="dns-type-pill" onclick="setDnsQueryType('A')">A</button>
+                    <button type="button" class="dns-type-pill" onclick="setDnsQueryType('AAAA')">AAAA</button>
+                    <button type="button" class="dns-type-pill" onclick="setDnsQueryType('CAA')">CAA</button>
+                    <button type="button" class="dns-type-pill" onclick="setDnsQueryType('CNAME')">CNAME</button>
+                    <button type="button" class="dns-type-pill" onclick="setDnsQueryType('MX')">MX</button>
+                    <button type="button" class="dns-type-pill" onclick="setDnsQueryType('NAPTR')">NAPTR</button>
+                    <button type="button" class="dns-type-pill" onclick="setDnsQueryType('NS')">NS</button>
+                    <button type="button" class="dns-type-pill" onclick="setDnsQueryType('PTR')">PTR</button>
+                    <button type="button" class="dns-type-pill" onclick="setDnsQueryType('SOA')">SOA</button>
+                    <button type="button" class="dns-type-pill" onclick="setDnsQueryType('SRV')">SRV</button>
+                    <button type="button" class="dns-type-pill" onclick="setDnsQueryType('TXT')">TXT</button>
+                  </div>
+                </div>
+
+                <!-- Hidden DNS Server Input -->
+                <div style="display:none;">
+                  <input type="text" id="diagDnsServerInput" value="10.0.0.1">
+                </div>
+                <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('diag_dns_server')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">DNS Server</span>
+                    <span class="setting-label-sub" id="disp_diag_dns_server">10.0.0.1 (Router br-lan resolver)</span>
+                  </div>
+                  <div class="setting-arrow-col">
+                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Show DNSSEC</span>
+                    <span class="setting-label-sub">Request DNSSEC signatures (RRSIG, DNSKEY, DS) validation</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="diagDnsDnssec">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Show all sections</span>
+                    <span class="setting-label-sub">Include Authority and Additional response sections</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="diagDnsAllSections">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Prefer IPv6</span>
+                    <span class="setting-label-sub">Send DNS queries to resolver via IPv6 transport</span>
+                  </div>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="diagDnsIpv6">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              </div><!-- /#diagTabPaneTools -->
+
+              <!-- TAB 3: ADVANCED PRO NETWORK-ENGINEERING BENCHMARK (NO INTERNET NEEDED) -->
+              <div id="diagTabPaneAdvanced" style="display:none; flex-direction:column; gap:10px;">
+                <div class="mn-hub-section net-grp-section adv-live-cockpit">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Engineering Link Benchmark</div></div>
+                  <div class="mn-surface-group adv-bench-card">
+                    <div class="adv-bench-hero">
+                      <div class="adv-bench-score-ring">
+                        <b id="advBenchScore">--</b>
+                        <span id="advBenchGradeLbl">SCORE</span>
+                      </div>
+                      <div style="flex:1; min-width:120px;">
+                        <b style="font-size:13px; display:block;" id="advBenchTitle">Router ↔ Device Test</b>
+                        <span class="setting-label-sub" id="advBenchPhase">Cloudflare P90 · RFC 3550 jitter · Bufferbloat</span>
+                        <div class="adv-bench-meta-row">
+                          <span class="adv-meta-pill" id="advBenchScoreMmm">Score: -- / -- / --</span>
+                          <span class="adv-meta-pill" id="advBenchTimer">0.0s</span>
+                        </div>
+                      </div>
+                      <button type="button" class="mh-btn adv-bench-run-btn" id="btnRunAdvBench" onclick="runAdvancedLocalBench(this)">Run Test</button>
+                    </div>
+
+                    <div class="adv-target-row">
+                      <select id="advBenchTarget" class="mn-kern-select adv-target-select" onchange="onAdvBenchTargetChange(this.value)" aria-label="Benchmark Target">
+                        <option value="self" id="advBenchSelfOpt">This Router ↔ This Device</option>
+                      </select>
+                      <div class="adv-bench-mode-bar" role="radiogroup" aria-label="Benchmark Duration">
+                        <button type="button" class="adv-mode-btn is-active" data-adv-mode="standard" onclick="setAdvBenchMode('standard')">Standard</button>
+                        <button type="button" class="adv-mode-btn" data-adv-mode="deep" onclick="setAdvBenchMode('deep')">Deep</button>
+                      </div>
+                    </div>
+
+                    <div class="adv-bench-progress"><div class="adv-bench-progress-fill" id="advBenchProgFill" style="width:0%;"></div></div>
+
+                    <div class="adv-bench-grid">
+                      <div class="adv-bench-tile"><span class="adv-lbl">DOWNLOAD</span><b id="advBenchDl">--</b><span class="adv-sub" id="advBenchDlSub">min / avg / max</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">UPLOAD</span><b id="advBenchUl">--</b><span class="adv-sub" id="advBenchUlSub">min / avg / max</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">PING (P50)</span><b id="advBenchPing">--</b><span class="adv-sub" id="advBenchPingSub">min / avg / max</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">JITTER</span><b id="advBenchJitter">--</b><span class="adv-sub" id="advBenchLossSub">Δ -- · Loss: --%</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">BLOAT</span><b id="advBenchBloat">--</b><span class="adv-sub" id="advBenchBloatSub">DL / UL Δ · RPM</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">CPU / SIRQ</span><b id="advBenchCpu">--</b><span class="adv-sub" id="advBenchTempSub">Temp: --°C</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">RAM</span><b id="advBenchRam">--</b><span class="adv-sub" id="advBenchSlabSub">Slab: -- MB</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">STORAGE</span><b id="advBenchStorage">--</b><span class="adv-sub" id="advBenchLoad">Load: -- / --</span></div>
+                    </div>
+
+                    <div class="adv-bench-legend" id="advBenchLegend">
+                      <button type="button" class="adv-leg-chip is-on" data-series="dl" onclick="toggleAdvBenchSeries('dl')"><i style="background:#10b981;"></i>DL</button>
+                      <button type="button" class="adv-leg-chip is-on" data-series="ul" onclick="toggleAdvBenchSeries('ul')"><i style="background:#0ea5e9;"></i>UL</button>
+                      <button type="button" class="adv-leg-chip is-on" data-series="ping" onclick="toggleAdvBenchSeries('ping')"><i style="background:#f59e0b;"></i>Ping</button>
+                      <button type="button" class="adv-leg-chip is-on" data-series="cpu" onclick="toggleAdvBenchSeries('cpu')"><i style="background:#8b5cf6;"></i>CPU</button>
+                      <button type="button" class="adv-leg-chip is-on" data-series="ram" onclick="toggleAdvBenchSeries('ram')"><i style="background:#ec4899;"></i>RAM</button>
+                      <button type="button" class="adv-leg-chip is-on" data-series="storage" onclick="toggleAdvBenchSeries('storage')"><i style="background:#14b8a6;"></i>Storage</button>
+                    </div>
+
+                    <div class="adv-bench-spark-wrap">
+                      <svg id="advBenchSparkSvg" viewBox="0 0 380 156" preserveAspectRatio="none"></svg>
+                      <div class="adv-bench-scale" id="advBenchScale">DL/UL · Ping · CPU/RAM/Storage (live multi-series)</div>
+                    </div>
+
+                    <div class="adv-bench-table-wrap" id="advBenchStatsTableWrap">
+                      <table class="adv-bench-table">
+                        <thead>
+                          <tr><th>Metric</th><th>Min</th><th>Avg</th><th>Max</th></tr>
+                        </thead>
+                        <tbody id="advBenchStatsBody">
+                          <tr><td colspan="4" style="text-align:center; color:var(--text-dim);">Run test to populate steady-state Min / Avg / Max telemetry</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div class="adv-bench-hist-wrap" id="advBenchHistWrap" style="display:none;">
+                      <div class="adv-bench-hist-head">
+                        <span>RECENT RUNS (CONSISTENCY)</span>
+                        <span id="advBenchHistSummary"></span>
+                      </div>
+                      <div id="advBenchHistList"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">External Bench Tool (iperf3)</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item" id="advIperf3Row">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">iperf3 Server (TCP 5201)</span>
+                        <span class="setting-label-sub" id="advIperf3Status">Checking availability...</span>
+                      </div>
+                      <div style="display:flex; align-items:center; gap:8px;">
+                        <button type="button" class="vpn-hub-install-btn" id="advIperf3InstallBtn" style="display:none;" onclick="installAdvIperf3(this)" title="Install iperf3" aria-label="Install iperf3">
+                          <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                        </button>
+                        <button type="button" class="mh-btn btn-ghost" id="advIperf3ToggleBtn" style="display:none; font-size:11.5px; padding:6px 12px;" onclick="toggleAdvIperf3Server(this)">Start Server</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div><!-- /#diagTabPaneAdvanced -->
+
+            </div>
+          </div>
+        </div>
+

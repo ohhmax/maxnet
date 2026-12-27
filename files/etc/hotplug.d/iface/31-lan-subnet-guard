@@ -1,0 +1,43 @@
+#!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — 31-lan-subnet-guard
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# Prevents LAN<->WAN/USB/WWAN subnet collisions (e.g., two 10.0.0.1 MAXNET routers chained WAN->LAN)
+# by atomically shifting the downstream router's LAN subnet to a deterministic MAC-hashed 10.x.y.1/24.
+
+case "$ACTION" in
+    ifup|ifupdate) ;;
+    *) exit 0 ;;
+esac
+
+case "$INTERFACE" in
+    wan|wan_lan|wan_usb|wan_usb[1-5]|wwan) ;;
+    *) exit 0 ;;
+esac
+
+MODE=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+case "$MODE" in
+    router|wisp) ;;
+    *) exit 0 ;;
+esac
+
+[ -r /usr/lib/maxnet/net_helpers.sh ] || exit 0
+. /usr/lib/maxnet/net_helpers.sh
+
+UP_JSON=$(ubus -t 2 call "network.interface.${INTERFACE}" status 2>/dev/null || true)
+[ -n "$UP_JSON" ] || exit 0
+UP_IP=$(printf '%s' "$UP_JSON" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null || true)
+UP_MASK_LEN=$(printf '%s' "$UP_JSON" | jq -r '.["ipv4-address"][0].mask // 24' 2>/dev/null || echo 24)
+[ -n "$UP_IP" ] && [ "$UP_IP" != "null" ] || exit 0
+UP_MASK=$(prefix_to_mask "$UP_MASK_LEN")
+
+# Defer to 40-maxnet-wwan when wwan is in flight to avoid double service restarts
+[ "$INTERFACE" = "wwan" ] && [ -f /tmp/maxnet_wifi_connect_pending ] && exit 0
+
+(
+    shift_lan_subnet_for_upstream "$INTERFACE" "$UP_IP" "$UP_MASK" 0 >/dev/null 2>&1 || true
+) </dev/null >/dev/null 2>&1 &
+
+exit 0

@@ -1,6 +1,10 @@
 #!/bin/sh
 [ -e "/lib/firmware/$FIRMWARE" ] && exit 0
 
+if ! grep -qiE 'qcom|ipq95|jidu6[0-9]11' /proc/device-tree/compatible /tmp/sysinfo/board_name 2>/dev/null; then
+	exit 0
+fi
+
 . /lib/functions.sh
 
 case "$FIRMWARE" in
@@ -12,9 +16,10 @@ case "$FIRMWARE" in
 	fi
 	[ -z "$art" ] && [ -c /dev/mtd20ro ] && art="/dev/mtd20ro"
 	[ -z "$art" ] && [ -e /dev/mtd20 ] && art="/dev/mtd20"
-	if [ -e "$art" ]; then
-		dd if=$art of=/lib/firmware/ath11k/IPQ9574/hw1.0/cal-ahb-c000000.wifi.bin bs=4096 skip=1 count=32 2>/dev/null
-		[ -f /lib/firmware/ath11k/IPQ9574/hw1.0/cal-ahb-c000000.wifi.bin ] && cp /lib/firmware/ath11k/IPQ9574/hw1.0/cal-ahb-c000000.wifi.bin "/lib/firmware/$FIRMWARE" 2>/dev/null
+	cal_out="/lib/firmware/ath11k/IPQ9574/hw1.0/cal-ahb-c000000.wifi.bin"
+	if [ -n "$art" ] && [ -e "$art" ]; then
+		dd if="$art" of="$cal_out" bs=4096 skip=1 count=32 2>/dev/null
+		[ -f "$cal_out" ] && [ "/lib/firmware/$FIRMWARE" != "$cal_out" ] && cp "$cal_out" "/lib/firmware/$FIRMWARE" 2>/dev/null
 	fi
 	;;
 "ath11k/QCN9074/hw1.0/cal-pci-0001:01:00.0"*|"ath11k/QCN9074/hw1.0/cal-"*)
@@ -25,9 +30,11 @@ case "$FIRMWARE" in
 	fi
 	[ -z "$art" ] && [ -c /dev/mtd20ro ] && art="/dev/mtd20ro"
 	[ -z "$art" ] && [ -e /dev/mtd20 ] && art="/dev/mtd20"
-	if [ -e "$art" ]; then
-		dd if=$art of=/lib/firmware/ath11k/QCN9074/hw1.0/cal-pci-0001:01:00.0.bin bs=4096 skip=76 count=32 2>/dev/null
-		[ -f /lib/firmware/ath11k/QCN9074/hw1.0/cal-pci-0001:01:00.0.bin ] && cp /lib/firmware/ath11k/QCN9074/hw1.0/cal-pci-0001:01:00.0.bin "/lib/firmware/$FIRMWARE" 2>/dev/null
+	cal_out="/lib/firmware/ath11k/QCN9074/hw1.0/cal-pci-0001:01:00.0.bin"
+	if [ -n "$art" ] && [ -e "$art" ]; then
+		dd if="$art" of="$cal_out" bs=4096 skip=76 count=32 2>/dev/null
+		[ -f "$cal_out" ] && [ "/lib/firmware/$FIRMWARE" != "$cal_out" ] && cp "$cal_out" "/lib/firmware/$FIRMWARE" 2>/dev/null
 	fi
 	;;
 esac
+exit 0

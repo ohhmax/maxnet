@@ -1,7 +1,12 @@
+// MAXNET Router OS — ipv4_repeater
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -58,12 +63,17 @@ type ipv4RepeaterManager struct {
 	lastDropbearCheckAt time.Time
 	lastUpstreamCheckAt time.Time
 	lastChanScanAt      time.Time
+	lastAPDownScanAt    time.Time
+	lastWidthReloadAt   time.Time
+	chanScanFailCount   int
 	staDownSince        time.Time
 	lastGwCheckAt       time.Time
 	lastGwRenewAt       time.Time
 	gwFailCount         int
 	lastV6CheckAt       time.Time
 	lastWwan6KickAt     time.Time
+	wwan6KickCount      int
+	lastWwan6BSSID      string
 	lastStaV6Prefix     string
 	lastDropbearSig     string
 	lastDropbearPort    int
@@ -76,6 +86,7 @@ type ipv4RepeaterManager struct {
 	staMAC    net.HardwareAddr
 	brIfIdx   int
 	brMAC     net.HardwareAddr
+	brMu      sync.RWMutex
 	brFD      int
 	staFD     int
 	stopCh    chan struct{}
@@ -337,7 +348,7 @@ func findHealthyRelaydPID(brIf string, brIdx int, staIf string, staIdx int, wIP 
 }
 
 func hasRelaydIPRules() bool {
-	out, err := exec.Command("ip", "-4", "rule", "show").Output()
+	out, err := outputCmdTimeout(3*time.Second, "ip", "-4", "rule", "show")
 	if err != nil {
 		return false
 	}
@@ -390,10 +401,13 @@ func (m *ipv4RepeaterManager) stopListeners() {
 		close(m.stopCh)
 		m.stopCh = nil
 	}
-	if m.brFD >= 0 {
-		_ = syscall.Close(m.brFD)
-		m.brFD = -1
+	m.brMu.Lock()
+	oldBr := m.brFD
+	m.brFD = -1
+	if oldBr >= 0 {
+		_ = syscall.Close(oldBr)
 	}
+	m.brMu.Unlock()
 	if m.staFD >= 0 {
 		_ = syscall.Close(m.staFD)
 		m.staFD = -1
@@ -556,7 +570,11 @@ func (m *ipv4RepeaterManager) rescueUpstreamUnicastReplies(staFD, brFD, brIdx in
 		if len(brMAC) == 6 {
 			copy(out[6:12], brMAC)
 		}
-		_ = syscall.Sendto(brFD, out, 0, outSA)
+		m.brMu.RLock()
+		if m.brFD == brFD && brFD >= 0 {
+			_ = syscall.Sendto(brFD, out, 0, outSA)
+		}
+		m.brMu.RUnlock()
 	}
 }
 
@@ -570,13 +588,26 @@ func ipv4ToProcHex(ipStr string) string {
 
 func getActiveSSHPort() int {
 	for _, key := range []string{"dropbear.main.Port", "dropbear.@dropbear[0].Port"} {
-		if out, err := exec.Command("uci", "-q", "get", key).Output(); err == nil {
+		if out, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", key); err == nil {
 			if p, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil && p >= 1 && p <= 65535 {
 				return p
 			}
 		}
 	}
 	return 22
+}
+
+func isRepeaterPairedRFC1918LAN() bool {
+	if strings.TrimSpace(uciGet("maxnet_mesh.local.paired_controller_id")) == "" {
+		return false
+	}
+	for _, sta := range findRepeaterSTAIfaces() {
+		ipStr := ifacePrimaryIPv4(sta)
+		if ip := net.ParseIP(ipStr); ip != nil && ip.To4() != nil && ip.IsPrivate() {
+			return true
+		}
+	}
+	return false
 }
 
 func isDropbearSocketHealthy(mode string, sshPort int, brHexIP string, procTCP, procTCP6 string) bool {
@@ -749,7 +780,15 @@ func (m *ipv4RepeaterManager) ensureDropbearReachable(mode string) {
 	if st, err := os.Stat("/etc/maxnet_security.json"); err == nil {
 		secMod = st.ModTime().UnixNano()
 	}
-	curSig := fmt.Sprintf("%s|%t|%d|%d", mode, sshEnabled, dbMod, secMod)
+	effectiveMode := mode
+	allowRepeaterWildcardSSH := false
+	if mode == "repeater" {
+		allowRepeaterWildcardSSH = isRepeaterPairedRFC1918LAN()
+		if !allowRepeaterWildcardSSH {
+			effectiveMode = "lan_scoped"
+		}
+	}
+	curSig := fmt.Sprintf("%s|%t|%d|%d", effectiveMode, sshEnabled, dbMod, secMod)
 
 	rawTCPBytes, _ := os.ReadFile("/proc/net/tcp")
 	rawTCP6Bytes, _ := os.ReadFile("/proc/net/tcp6")
@@ -758,7 +797,7 @@ func (m *ipv4RepeaterManager) ensureDropbearReachable(mode string) {
 
 	if m.lastDropbearSig == curSig && m.lastDropbearPort > 0 {
 		brHex := ""
-		if mode != "repeater" {
+		if effectiveMode != "repeater" {
 			if brIf, err := net.InterfaceByName("br-lan"); err == nil {
 				if ip := ifacePrimaryIPv4(*brIf); ip != "" {
 					brHex = ipv4ToProcHex(ip)
@@ -769,7 +808,7 @@ func (m *ipv4RepeaterManager) ensureDropbearReachable(mode string) {
 			if !isAnyDropbearListening(m.lastDropbearPort, procTCP, procTCP6) {
 				return
 			}
-		} else if isDropbearSocketHealthy(mode, m.lastDropbearPort, brHex, procTCP, procTCP6) {
+		} else if isDropbearSocketHealthy(effectiveMode, m.lastDropbearPort, brHex, procTCP, procTCP6) {
 			return
 		}
 	}
@@ -778,7 +817,7 @@ func (m *ipv4RepeaterManager) ensureDropbearReachable(mode string) {
 	m.lastDropbearPort = sshPort
 	m.lastDropbearSig = curSig
 
-	out, _ := exec.Command("uci", "-q", "show", "dropbear").Output()
+	out, _ := outputCmdTimeout(3*time.Second, "uci", "-q", "show", "dropbear")
 	var secs []string
 	for _, line := range strings.Split(string(out), "\n") {
 		line = strings.TrimSpace(line)
@@ -793,32 +832,32 @@ func (m *ipv4RepeaterManager) ensureDropbearReachable(mode string) {
 	changed := false
 	if !sshEnabled {
 		for _, sec := range secs {
-			if val, err := exec.Command("uci", "-q", "get", "dropbear."+sec+".enable").Output(); err == nil && strings.TrimSpace(string(val)) != "0" {
-				_ = exec.Command("uci", "-q", "set", "dropbear."+sec+".enable=0").Run()
+			if val, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", "dropbear."+sec+".enable"); err == nil && strings.TrimSpace(string(val)) != "0" {
+				_ = runCmdTimeout(3*time.Second, "uci", "-q", "set", "dropbear."+sec+".enable=0")
 				changed = true
 			}
 		}
 		if changed {
-			_ = exec.Command("uci", "-q", "commit", "dropbear").Run()
+			_ = runCmdTimeout(5*time.Second, "uci", "-q", "commit", "dropbear")
 		}
 		if isAnyDropbearListening(sshPort, procTCP, procTCP6) {
-			_ = exec.Command("/etc/init.d/dropbear", "stop").Run()
-			_ = exec.Command("killall", "dropbear").Run()
+			_ = runCmdTimeout(8*time.Second, "/etc/init.d/dropbear", "stop")
+			_ = runCmdTimeout(5*time.Second, "killall", "dropbear")
 		}
 		return
 	}
 
 	if len(secs) == 0 {
-		_ = exec.Command("uci", "-q", "set", "dropbear.main=dropbear").Run()
-		_ = exec.Command("uci", "-q", "set", "dropbear.main.PasswordAuth=on").Run()
-		_ = exec.Command("uci", "-q", "set", "dropbear.main.RootPasswordAuth=on").Run()
-		_ = exec.Command("uci", "-q", "set", fmt.Sprintf("dropbear.main.Port=%d", sshPort)).Run()
+		_ = runCmdTimeout(3*time.Second, "uci", "-q", "set", "dropbear.main=dropbear")
+		_ = runCmdTimeout(3*time.Second, "uci", "-q", "set", "dropbear.main.PasswordAuth=on")
+		_ = runCmdTimeout(3*time.Second, "uci", "-q", "set", "dropbear.main.RootPasswordAuth=on")
+		_ = runCmdTimeout(3*time.Second, "uci", "-q", "set", fmt.Sprintf("dropbear.main.Port=%d", sshPort))
 		secs = []string{"main"}
 		changed = true
 	}
 
 	brHexIP := ""
-	if mode != "repeater" {
+	if effectiveMode != "repeater" {
 		if brIf, err := net.InterfaceByName("br-lan"); err == nil {
 			if ip := ifacePrimaryIPv4(*brIf); ip != "" {
 				brHexIP = ipv4ToProcHex(ip)
@@ -827,39 +866,45 @@ func (m *ipv4RepeaterManager) ensureDropbearReachable(mode string) {
 	}
 
 	for _, sec := range secs {
-		if val, err := exec.Command("uci", "-q", "get", "dropbear."+sec+".enable").Output(); err != nil || strings.TrimSpace(string(val)) == "0" {
-			_ = exec.Command("uci", "-q", "set", "dropbear."+sec+".enable=1").Run()
+		if val, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", "dropbear."+sec+".enable"); err != nil || strings.TrimSpace(string(val)) == "0" {
+			_ = runCmdTimeout(3*time.Second, "uci", "-q", "set", "dropbear."+sec+".enable=1")
 			changed = true
 		}
-		if mode == "repeater" {
-			if val, err := exec.Command("uci", "-q", "get", "dropbear."+sec+".Interface").Output(); err == nil && strings.TrimSpace(string(val)) != "" {
-				_ = exec.Command("uci", "-q", "delete", "dropbear."+sec+".Interface").Run()
+		if mode == "repeater" && allowRepeaterWildcardSSH {
+			// Only strip Dropbear Interface restriction when paired to a trusted RFC1918 LAN controller;
+			// fw4 RFC1918-only guards block untrusted upstream traffic. Never strip on unpaired/non-RFC1918 hotspots.
+			if val, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", "dropbear."+sec+".Interface"); err == nil && strings.TrimSpace(string(val)) != "" {
+				_ = runCmdTimeout(3*time.Second, "uci", "-q", "delete", "dropbear."+sec+".Interface")
 				changed = true
 			}
-			if val, err := exec.Command("uci", "-q", "get", "dropbear."+sec+".DirectInterface").Output(); err == nil && strings.TrimSpace(string(val)) != "" {
-				_ = exec.Command("uci", "-q", "delete", "dropbear."+sec+".DirectInterface").Run()
+			if val, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", "dropbear."+sec+".DirectInterface"); err == nil && strings.TrimSpace(string(val)) != "" {
+				_ = runCmdTimeout(3*time.Second, "uci", "-q", "delete", "dropbear."+sec+".DirectInterface")
 				changed = true
 			}
 		} else {
-			if val, err := exec.Command("uci", "-q", "get", "dropbear."+sec+".Interface").Output(); err != nil || strings.TrimSpace(string(val)) != "lan" {
-				_ = exec.Command("uci", "-q", "set", "dropbear."+sec+".Interface=lan").Run()
+			if val, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", "dropbear."+sec+".Interface"); err == nil && strings.TrimSpace(string(val)) != "" {
+				_ = runCmdTimeout(3*time.Second, "uci", "-q", "delete", "dropbear."+sec+".Interface")
+				changed = true
+			}
+			if val, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", "dropbear."+sec+".DirectInterface"); err != nil || strings.TrimSpace(string(val)) != "lan" {
+				_ = runCmdTimeout(3*time.Second, "uci", "-q", "set", "dropbear."+sec+".DirectInterface=lan")
 				changed = true
 			}
 		}
 	}
 
-	needRestart := !isDropbearSocketHealthy(mode, sshPort, brHexIP, procTCP, procTCP6)
+	needRestart := !isDropbearSocketHealthy(effectiveMode, sshPort, brHexIP, procTCP, procTCP6)
 	if changed {
-		_ = exec.Command("uci", "-q", "commit", "dropbear").Run()
+		_ = runCmdTimeout(5*time.Second, "uci", "-q", "commit", "dropbear")
 		needRestart = true
 	}
 	if needRestart {
-		_ = exec.Command("/etc/init.d/dropbear", "restart").Run()
+		_ = runCmdTimeout(10*time.Second, "/etc/init.d/dropbear", "restart")
 	}
 }
 
 func resolvePhyForRadio(radio string) string {
-	if out, err := exec.Command("iwinfo", "nl80211", "phyname", radio).Output(); err == nil {
+	if out, err := outputCmdTimeout(3*time.Second, "iwinfo", "nl80211", "phyname", radio); err == nil {
 		p := strings.TrimSpace(string(out))
 		if strings.HasPrefix(p, "phy") {
 			return strings.TrimPrefix(p, "phy")
@@ -870,7 +915,7 @@ func resolvePhyForRadio(radio string) string {
 
 func findAPForRadio(radio string) string {
 	phyNum := resolvePhyForRadio(radio)
-	out, err := exec.Command("iw", "dev").Output()
+	out, err := outputCmdTimeout(3*time.Second, "iw", "dev")
 	if err != nil {
 		return ""
 	}
@@ -897,6 +942,7 @@ func (m *ipv4RepeaterManager) ensureRepeaterUpstreamChannel() {
 
 	if uciGet("wireless.wwan.disabled") == "1" {
 		m.staDownSince = time.Time{}
+		m.chanScanFailCount = 0
 		return
 	}
 	wwanSSID := uciGet("wireless.wwan.ssid")
@@ -928,33 +974,35 @@ func (m *ipv4RepeaterManager) ensureRepeaterUpstreamChannel() {
 		return
 	}
 
-	linkOut, _ := exec.Command("iw", "dev", staName, "link").Output()
+	linkOut, _ := outputCmdTimeout(3*time.Second, "iw", "dev", staName, "link")
 	if strings.Contains(string(linkOut), "Connected to ") {
 		m.staDownSince = time.Time{}
+		m.chanScanFailCount = 0
 		// Never run periodic iw scan when connected; ensure power_save off and AP sibling matches STA channel
-		if psOut, err := exec.Command("iw", "dev", staName, "get", "power_save").Output(); err == nil {
+		if psOut, err := outputCmdTimeout(3*time.Second, "iw", "dev", staName, "get", "power_save"); err == nil {
 			if strings.Contains(strings.ToLower(string(psOut)), ": on") {
-				_ = exec.Command("iw", "dev", staName, "set", "power_save", "off").Run()
+				_ = runCmdTimeout(3*time.Second, "iw", "dev", staName, "set", "power_save", "off")
 			}
 		}
-		if staInfo, err := exec.Command("iw", "dev", staName, "info").Output(); err == nil {
+		if staInfo, err := outputCmdTimeout(3*time.Second, "iw", "dev", staName, "info"); err == nil {
 			liveCh := parseIWInfoChannel(string(staInfo))
 			if liveCh > 0 {
 				chStr := strconv.Itoa(liveCh)
 				needReload := false
 				if curUCICh := uciGet("wireless." + wwanDev + ".channel"); curUCICh != chStr {
-					_ = exec.Command("uci", "-q", "set", "wireless."+wwanDev+".channel="+chStr).Run()
-					_ = exec.Command("uci", "-q", "commit", "wireless").Run()
+					_ = runCmdTimeout(3*time.Second, "uci", "-q", "set", "wireless."+wwanDev+".channel="+chStr)
+					_ = runCmdTimeout(5*time.Second, "uci", "-q", "commit", "wireless")
 				}
 				if apName := findAPForRadio(wwanDev); apName != "" {
-					if apInfo, err := exec.Command("iw", "dev", apName, "info").Output(); err == nil {
+					if apInfo, err := outputCmdTimeout(3*time.Second, "iw", "dev", apName, "info"); err == nil {
 						if apCh := parseIWInfoChannel(string(apInfo)); apCh > 0 && apCh != liveCh {
 							needReload = true
 						}
 					}
 				}
-				if needReload {
-					_ = exec.Command("/bin/sh", "-c", `. /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null && reconcile_apsta_radio_width >/dev/null 2>&1 || /sbin/wifi reload "$1"`, "_", wwanDev).Run()
+				if needReload && time.Since(m.lastWidthReloadAt) >= 60*time.Second {
+					m.lastWidthReloadAt = time.Now()
+					_ = runCmdTimeout(15*time.Second, "/bin/sh", "-c", `. /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null && reconcile_apsta_radio_width >/dev/null 2>&1 || /sbin/wifi reload "$1"`, "_", wwanDev)
 				}
 			}
 		}
@@ -965,34 +1013,44 @@ func (m *ipv4RepeaterManager) ensureRepeaterUpstreamChannel() {
 		return
 	}
 
-	// Only scan when STA has been disconnected >= 12s, throttled every 25s
+	// Only scan after continuous outage >= 30s, with exponential backoff (30s -> 60s -> 120s -> 240s).
 	if m.staDownSince.IsZero() {
 		m.staDownSince = time.Now()
 		return
 	}
-	if time.Since(m.staDownSince) < 12*time.Second || time.Since(m.lastChanScanAt) < 25*time.Second {
+	shift := m.chanScanFailCount
+	if shift > 3 {
+		shift = 3
+	}
+	scanCooldown := (30 * time.Second) << shift
+	if time.Since(m.staDownSince) < 30*time.Second || time.Since(m.lastChanScanAt) < scanCooldown {
 		return
 	}
 	m.lastChanScanAt = time.Now()
 
-	scanOut, scanErr := exec.Command("iw", "dev", staName, "scan").Output()
-	if (scanErr != nil || len(scanOut) == 0) && findAPForRadio(wwanDev) != "" {
-		apName := findAPForRadio(wwanDev)
-		_ = exec.Command("ip", "link", "set", apName, "down").Run()
-		time.Sleep(300 * time.Millisecond)
-		scanOut, _ = exec.Command("iw", "dev", staName, "scan").Output()
-		_ = exec.Command("ip", "link", "set", apName, "up").Run()
+	scanOut, scanErr := outputCmdTimeout(10*time.Second, "iw", "dev", staName, "scan")
+	// Avoid tearing down the client AP every scan cycle; allow fallback AP-down scan at most once per 5m after >= 2 failures.
+	if (scanErr != nil || len(scanOut) == 0) && m.chanScanFailCount >= 2 && time.Since(m.lastAPDownScanAt) >= 5*time.Minute {
+		if apName := findAPForRadio(wwanDev); apName != "" {
+			m.lastAPDownScanAt = time.Now()
+			_ = runCmdTimeout(4*time.Second, "ip", "link", "set", apName, "down")
+			time.Sleep(300 * time.Millisecond)
+			scanOut, _ = outputCmdTimeout(10*time.Second, "iw", "dev", staName, "scan")
+			_ = runCmdTimeout(4*time.Second, "ip", "link", "set", apName, "up")
+		}
 	}
-	newCh, _ := parseIWScanBestBSSForSSID(string(scanOut), wwanSSID, wwanBSSID)
-	if newCh <= 0 {
+	newCh, bestRSSI := parseIWScanBestBSSForSSID(string(scanOut), wwanSSID, wwanBSSID)
+	if newCh <= 0 || bestRSSI <= -95 {
+		m.chanScanFailCount++
 		return
 	}
+	m.chanScanFailCount = 0
 	chStr := strconv.Itoa(newCh)
 	if curUCICh := uciGet("wireless." + wwanDev + ".channel"); curUCICh != chStr {
-		_ = exec.Command("uci", "-q", "set", "wireless."+wwanDev+".channel="+chStr).Run()
-		_ = exec.Command("uci", "-q", "commit", "wireless").Run()
-		_ = exec.Command("/sbin/wifi", "reload", wwanDev).Run()
-		_ = exec.Command("/bin/sh", "-c", ". /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null && schedule_5g_post_apply_verify >/dev/null 2>&1 || true").Run()
+		_ = runCmdTimeout(3*time.Second, "uci", "-q", "set", "wireless."+wwanDev+".channel="+chStr)
+		_ = runCmdTimeout(5*time.Second, "uci", "-q", "commit", "wireless")
+		_ = runCmdTimeout(15*time.Second, "/sbin/wifi", "reload", wwanDev)
+		_ = runCmdTimeout(10*time.Second, "/bin/sh", "-c", ". /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null && schedule_5g_post_apply_verify >/dev/null 2>&1 || true")
 	}
 }
 
@@ -1070,22 +1128,22 @@ func scrubPoisonedRelaydDefaultRoutes(wantGW, staName, wIP string) {
 	}
 	scrubbedBrLan := false
 	for _, tbl := range []string{"16800", "16801", "16802"} {
-		out, err := exec.Command("ip", "-4", "route", "show", "default", "table", tbl).Output()
+		out, err := outputCmdTimeout(3*time.Second, "ip", "-4", "route", "show", "default", "table", tbl)
 		if err == nil && isRelaydTableDefaultPoisoned(string(out), wantGW, staName) {
-			_ = exec.Command("ip", "-4", "route", "del", "default", "table", tbl).Run()
+			_ = runCmdTimeout(3*time.Second, "ip", "-4", "route", "del", "default", "table", tbl)
 		}
-		gwOut, err := exec.Command("ip", "-4", "route", "show", wantGW, "table", tbl).Output()
+		gwOut, err := outputCmdTimeout(3*time.Second, "ip", "-4", "route", "show", wantGW, "table", tbl)
 		if err == nil && strings.Contains(string(gwOut), "dev br-lan") {
 			scrubbedBrLan = true
 			if tbl == "16800" && wIP != "" {
-				_ = exec.Command("ip", "-4", "route", "replace", wantGW, "dev", staName, "scope", "link", "src", wIP, "table", tbl).Run()
+				_ = runCmdTimeout(3*time.Second, "ip", "-4", "route", "replace", wantGW, "dev", staName, "scope", "link", "src", wIP, "table", tbl)
 			} else {
-				_ = exec.Command("ip", "-4", "route", "replace", wantGW, "dev", staName, "scope", "link", "table", tbl).Run()
+				_ = runCmdTimeout(3*time.Second, "ip", "-4", "route", "replace", wantGW, "dev", staName, "scope", "link", "table", tbl)
 			}
 		}
 	}
 	if scrubbedBrLan {
-		_ = exec.Command("ip", "-4", "neigh", "del", wantGW, "dev", "br-lan").Run()
+		_ = runCmdTimeout(3*time.Second, "ip", "-4", "neigh", "del", wantGW, "dev", "br-lan")
 	}
 }
 
@@ -1095,7 +1153,7 @@ func (m *ipv4RepeaterManager) ensureRepeaterGatewayReachable(staName, wIP string
 	}
 	m.lastGwCheckAt = time.Now()
 
-	routeOut, err := exec.Command("ip", "-4", "route", "show", "default", "dev", staName).Output()
+	routeOut, err := outputCmdTimeout(3*time.Second, "ip", "-4", "route", "show", "default", "dev", staName)
 	if err != nil {
 		return
 	}
@@ -1106,17 +1164,17 @@ func (m *ipv4RepeaterManager) ensureRepeaterGatewayReachable(staName, wIP string
 	}
 	// Never let relayd hijack table 16800/16801/16802 gateway or default routes to br-lan or another LAN host.
 	scrubPoisonedRelaydDefaultRoutes(gw, staName, wIP)
-	linkOut, _ := exec.Command("iw", "dev", staName, "link").Output()
+	linkOut, _ := outputCmdTimeout(3*time.Second, "iw", "dev", staName, "link")
 	if !strings.Contains(string(linkOut), "Connected to ") {
 		m.gwFailCount = 0
 		return
 	}
-	if err := exec.Command("ping", "-c", "1", "-W", "1", "-I", staName, gw).Run(); err == nil {
+	if err := runCmdTimeout(3*time.Second, "ping", "-c", "1", "-W", "1", "-I", staName, gw); err == nil {
 		m.gwFailCount = 0
 		return
 	}
 	// If ICMP was blocked by upstream firewall, confirm whether L2 ARP still resolves gateway MAC.
-	if neighOut, err := exec.Command("ip", "-4", "neigh", "show", "to", gw, "dev", staName).Output(); err == nil && hasReachableNeighEntry(string(neighOut)) {
+	if neighOut, err := outputCmdTimeout(3*time.Second, "ip", "-4", "neigh", "show", "to", gw, "dev", staName); err == nil && hasReachableNeighEntry(string(neighOut)) {
 		m.gwFailCount = 0
 		return
 	}
@@ -1137,7 +1195,7 @@ func (m *ipv4RepeaterManager) ensureRepeaterGatewayReachable(staName, wIP string
 			return
 		}
 	}
-	_ = exec.Command("/sbin/ifup", "wwan").Run()
+	_ = runCmdTimeout(10*time.Second, "/sbin/ifup", "wwan")
 }
 
 func parseGlobalIPv6Prefix(addrOut string) string {
@@ -1179,6 +1237,49 @@ func hasIPv6DefaultRoute(routeOut string) bool {
 	return false
 }
 
+func hasIPv6RouterNeighbor(neighOut string) bool {
+	for _, line := range strings.Split(neighOut, "\n") {
+		fields := strings.Fields(line)
+		for _, f := range fields {
+			if f == "router" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func wwan6KickBackoff(kickCount int) time.Duration {
+	switch {
+	case kickCount <= 0:
+		return 120 * time.Second
+	case kickCount == 1:
+		return 300 * time.Second
+	case kickCount == 2:
+		return 900 * time.Second
+	default:
+		return 1800 * time.Second
+	}
+}
+
+func shouldKickWwan6(now, lastKick time.Time, kickCount int, curPfx string, hasDef, wwan6Pending, hasIPv6Router bool) bool {
+	if curPfx != "" && hasDef {
+		return false
+	}
+	// Avoid tearing down an IPv4-only uplink's dnsmasq every minute when upstream sends no IPv6 RA/router.
+	if !hasIPv6Router && curPfx == "" {
+		return false
+	}
+	// Never bounce wwan6 while netifd/odhcp6c is already actively negotiating IPv6.
+	if wwan6Pending && !hasDef {
+		return false
+	}
+	if !lastKick.IsZero() && now.Sub(lastKick) < wwan6KickBackoff(kickCount) {
+		return false
+	}
+	return true
+}
+
 func (m *ipv4RepeaterManager) ensureRepeaterIPv6Healthy(staName string) {
 	if staName == "" || time.Since(m.lastV6CheckAt) < 6*time.Second {
 		return
@@ -1187,6 +1288,8 @@ func (m *ipv4RepeaterManager) ensureRepeaterIPv6Healthy(staName string) {
 
 	if uciGet("wireless.wwan.disabled") == "1" {
 		m.lastStaV6Prefix = ""
+		m.wwan6KickCount = 0
+		m.lastWwan6BSSID = ""
 		return
 	}
 	if _, err := os.Stat("/tmp/.maxnet_wwan_hotplug.lock"); err == nil {
@@ -1196,42 +1299,87 @@ func (m *ipv4RepeaterManager) ensureRepeaterIPv6Healthy(staName string) {
 		return
 	}
 
-	addrOut, err := exec.Command("ip", "-6", "addr", "show", "dev", staName, "scope", "global").Output()
+	addrOut, err := outputCmdTimeout(3*time.Second, "ip", "-6", "addr", "show", "dev", staName, "scope", "global")
 	if err != nil {
 		return
 	}
-	routeOut, _ := exec.Command("ip", "-6", "route", "show", "dev", staName).Output()
+	routeOut, _ := outputCmdTimeout(3*time.Second, "ip", "-6", "route", "show", "dev", staName)
 	curPfx := parseGlobalIPv6Prefix(string(addrOut))
 	hasDef := hasIPv6DefaultRoute(string(routeOut))
 
 	if curPfx == "" && m.lastStaV6Prefix != "" {
 		m.lastStaV6Prefix = ""
 	}
+	if curPfx != "" && hasDef {
+		m.wwan6KickCount = 0
+	}
 	if curPfx != "" && curPfx != m.lastStaV6Prefix {
 		m.lastStaV6Prefix = curPfx
 		_ = os.WriteFile("/tmp/maxnet_wwan_v6_prefix", []byte(curPfx), 0644)
-		optCmd := exec.Command("/bin/sh", "/etc/hotplug.d/iface/35-repeater-opt", "--force")
+		optCtx, optCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		optCmd := exec.CommandContext(optCtx, "/bin/sh", "/etc/hotplug.d/iface/35-repeater-opt", "--force")
 		optCmd.Env = append(os.Environ(), "INTERFACE=wwan6", "ACTION=ifupdate", "DEVICE="+staName)
 		_ = optCmd.Run()
-		_ = exec.Command("/etc/init.d/odhcpd", "restart").Run()
-		_ = exec.Command("ip", "-6", "neigh", "flush", "dev", "br-lan", "nud", "failed").Run()
+		optCancel()
+		_ = runCmdTimeout(8*time.Second, "/etc/init.d/odhcpd", "restart")
+		_ = runCmdTimeout(3*time.Second, "ip", "-6", "neigh", "flush", "dev", "br-lan", "nud", "failed")
 		return
 	}
 
-	if (curPfx == "" || !hasDef) && time.Since(m.lastWwan6KickAt) >= 60*time.Second {
-		linkOut, _ := exec.Command("iw", "dev", staName, "link").Output()
-		if !strings.Contains(string(linkOut), "Connected to ") {
+	if curPfx == "" || !hasDef {
+		linkOut, _ := outputCmdTimeout(3*time.Second, "iw", "dev", staName, "link")
+		linkStr := string(linkOut)
+		if !strings.Contains(linkStr, "Connected to ") {
 			return
 		}
-		m.lastWwan6KickAt = time.Now()
-		_ = exec.Command("/sbin/ifup", "wwan6").Run()
-		if err := exec.Command("pgrep", "-x", "odhcpd").Run(); err != nil {
-			_ = exec.Command("/etc/init.d/odhcpd", "restart").Run()
+		bssid := ""
+		for _, ln := range strings.Split(linkStr, "\n") {
+			if strings.HasPrefix(ln, "Connected to ") {
+				fields := strings.Fields(ln)
+				if len(fields) >= 3 {
+					bssid = strings.ToLower(fields[2])
+				}
+				break
+			}
+		}
+		if bssid != "" && bssid != m.lastWwan6BSSID {
+			m.lastWwan6BSSID = bssid
+			m.wwan6KickCount = 0
+			m.lastWwan6KickAt = time.Time{}
+		}
+		neighOut, _ := outputCmdTimeout(3*time.Second, "ip", "-6", "neigh", "show", "dev", staName)
+		hasRouter := hasIPv6RouterNeighbor(string(neighOut)) || hasDef
+		w6Stat, _ := outputCmdTimeout(2*time.Second, "ubus", "-t", "2", "call", "network.interface.wwan6", "status")
+		w6Pending := strings.Contains(string(w6Stat), `"pending": true`) || strings.Contains(string(w6Stat), `"pending":true`)
+		now := time.Now()
+		if !shouldKickWwan6(now, m.lastWwan6KickAt, m.wwan6KickCount, curPfx, hasDef, w6Pending, hasRouter) {
+			return
+		}
+		m.lastWwan6KickAt = now
+		m.wwan6KickCount++
+		_ = runCmdTimeout(10*time.Second, "/sbin/ifup", "wwan6")
+		if err := runCmdTimeout(3*time.Second, "pgrep", "-x", "odhcpd"); err != nil {
+			_ = runCmdTimeout(8*time.Second, "/etc/init.d/odhcpd", "restart")
+		}
+	}
+}
+
+func (m *ipv4RepeaterManager) pruneExpiredClients() {
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.clients) <= 64 {
+		return
+	}
+	for k, v := range m.clients {
+		if now.Sub(v.lastSeen) > dhcpClientTTL {
+			delete(m.clients, k)
 		}
 	}
 }
 
 func (m *ipv4RepeaterManager) tick() {
+	m.pruneExpiredClients()
 	mode := readMeshMode()
 	m.ensureDropbearReachable(mode)
 	if mode != "repeater" {
@@ -1293,7 +1441,9 @@ func (m *ipv4RepeaterManager) tick() {
 		return
 	}
 	m.lastRepairAt = time.Now()
-	cmd := exec.Command("/bin/sh", "/etc/hotplug.d/iface/40-maxnet-wwan")
+	repCtx, repCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer repCancel()
+	cmd := exec.CommandContext(repCtx, "/bin/sh", "/etc/hotplug.d/iface/40-maxnet-wwan")
 	cmd.Env = append(os.Environ(), "ACTION=ifup", "INTERFACE=wwan", "DEVICE="+activeSta.Name, "MAXNET_SKIP_WSD_RESTART=1")
 	_ = cmd.Run()
 }

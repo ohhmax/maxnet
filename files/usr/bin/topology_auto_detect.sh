@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — topology_auto_detect
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Real-evidence network topology auto-detection engine for MAXNET Gateway
 # Supports --ram-only (atomic write to /tmp/topology_tree.json, zero flash wear)
 # and --probe (active LAN NetBIOS/mDNS + ICMP + HTTP probe on explicit scan)
@@ -111,36 +116,105 @@ brctl showmacs br-lan 2>/dev/null | awk '$3 == "no" { m=tolower($2); a=$4+0; if 
 PORT_NUM_MAP=""
 echo "{" > "$ROOT_PORTS_HW_JSON"
 HW_FIRST=1
-for lp in lan1 lan2 lan3 lan4; do
-  lnum=${lp#lan}
-  link_up=false
-  speed_mbps=0
-  if [ -r "/sys/class/net/$lp/brport/port_no" ]; then
-    phex=$(cat "/sys/class/net/$lp/brport/port_no" 2>/dev/null)
-    pdec=$(printf '%d' "$phex" 2>/dev/null || echo "")
-    if [ -n "$pdec" ]; then
-      PORT_NUM_MAP="$PORT_NUM_MAP ${pdec}:${lnum}"
+for lp in lan1 lan2 lan3 lan4 wan; do
+  if [ "$lp" = "wan" ]; then
+    hkey="WAN"
+  else
+    lnum=${lp#lan}
+    hkey="LAN $lnum"
+    if [ -r "/sys/class/net/$lp/brport/port_no" ]; then
+      phex=$(cat "/sys/class/net/$lp/brport/port_no" 2>/dev/null)
+      pdec=$(printf '%d' "$phex" 2>/dev/null || echo "")
+      if [ -n "$pdec" ]; then
+        PORT_NUM_MAP="$PORT_NUM_MAP ${pdec}:${lnum}"
+      fi
     fi
   fi
-  if [ -r "/sys/class/net/$lp/carrier" ] && [ "$(cat "/sys/class/net/$lp/carrier" 2>/dev/null)" = "1" ]; then
+  link_up=false
+  speed_mbps=0
+  carrier="0"
+  operstate="down"
+  duplex="unknown"
+  [ -r "/sys/class/net/$lp/carrier" ] && carrier=$(cat "/sys/class/net/$lp/carrier" 2>/dev/null || echo "0")
+  [ -r "/sys/class/net/$lp/operstate" ] && operstate=$(cat "/sys/class/net/$lp/operstate" 2>/dev/null | tr -cd 'a-zA-Z0-9_-')
+  [ -n "$operstate" ] || operstate="down"
+  [ -r "/sys/class/net/$lp/duplex" ] && duplex=$(cat "/sys/class/net/$lp/duplex" 2>/dev/null | tr -cd 'a-zA-Z0-9_-')
+  [ -n "$duplex" ] || duplex="unknown"
+  if [ -r "/sys/class/net/$lp/speed" ]; then
+    spv=$(cat "/sys/class/net/$lp/speed" 2>/dev/null)
+    [ "$spv" -gt 0 ] 2>/dev/null && speed_mbps="$spv"
+  fi
+  if [ "$carrier" = "1" ] || [ "$operstate" = "up" ] || [ "$speed_mbps" -gt 0 ] 2>/dev/null; then
     link_up=true
-    if [ -r "/sys/class/net/$lp/speed" ]; then
-      spv=$(cat "/sys/class/net/$lp/speed" 2>/dev/null)
-      [ "$spv" -gt 0 ] 2>/dev/null && speed_mbps="$spv"
-    fi
   fi
   [ "$HW_FIRST" -eq 0 ] && echo "," >> "$ROOT_PORTS_HW_JSON"
   HW_FIRST=0
-  printf '"LAN %s":{"link_up":%s,"speed_mbps":%s}' "$lnum" "$link_up" "$speed_mbps" >> "$ROOT_PORTS_HW_JSON"
+  printf '"%s":{"link_up":%s,"carrier":%s,"operstate":"%s","speed_mbps":%s,"duplex":"%s"}' "$hkey" "$link_up" "$([ "$carrier" = "1" ] && echo 1 || echo 0)" "$operstate" "$speed_mbps" "$duplex" >> "$ROOT_PORTS_HW_JSON"
 done
 echo "}" >> "$ROOT_PORTS_HW_JSON"
 
-# 3. Direct Wi-Fi MACs associated on THIS local router
+# 3. Direct Wi-Fi MACs & real TX/RX bitrates associated on THIS local router
+WIFI_RATES_TSV="$TMP_DIR/wifi_rates.tsv"
+WIFI_RATES_JSON="$TMP_DIR/wifi_rates.json"
+: > "$WIFI_RATES_TSV"
 if which iwinfo >/dev/null 2>&1; then
   for wdev in $(iwinfo 2>/dev/null | grep -o '^[a-zA-Z0-9_-]*'); do
-    iwinfo "$wdev" assoclist 2>/dev/null | awk '/[0-9a-fA-F:]{17}/ {print tolower($1)}' >> "$WIFI_MACS_FILE"
+    iwinfo "$wdev" assoclist 2>/dev/null | awk -v mfile="$WIFI_MACS_FILE" '
+      function flush_sta() {
+        if (mac != "") {
+          r = (tx != "" ? tx : rx)
+          if (r != "") print mac "\t" r
+        }
+      }
+      /^[0-9a-fA-F:]{17}/ {
+        flush_sta()
+        mac = tolower($1); tx = ""; rx = ""
+        print mac >> mfile
+        next
+      }
+      mac != "" && /TX:/ {
+        line = $0; sub(/.*TX:[[:space:]]*/, "", line); split(line, a, /[[:space:]]+/)
+        if (a[1] ~ /^[0-9]+(\.[0-9]+)?$/ && (a[1] + 0) > 0) tx = a[1] " Mbps"
+      }
+      mac != "" && /RX:/ {
+        line = $0; sub(/.*RX:[[:space:]]*/, "", line); split(line, a, /[[:space:]]+/)
+        if (a[1] ~ /^[0-9]+(\.[0-9]+)?$/ && (a[1] + 0) > 0) rx = a[1] " Mbps"
+      }
+      END { flush_sta() }
+    ' >> "$WIFI_RATES_TSV" 2>/dev/null || true
   done
-  sort -u "$WIFI_MACS_FILE" > "${WIFI_MACS_FILE}.tmp" 2>/dev/null && mv -f "${WIFI_MACS_FILE}.tmp" "$WIFI_MACS_FILE" || true
+fi
+if command -v iw >/dev/null 2>&1; then
+  for wdev in $(ls /sys/class/net 2>/dev/null | grep -E '^phy[0-9]+-ap|^wlan|^ath'); do
+    case "$wdev" in *-sta*|sta*|wwan*) continue ;; esac
+    iw dev "$wdev" station dump 2>/dev/null | awk -v mfile="$WIFI_MACS_FILE" '
+      function flush_sta() {
+        if (mac != "") {
+          r = (tx != "" ? tx : rx)
+          if (r != "") print mac "\t" r
+        }
+      }
+      /^Station / {
+        flush_sta()
+        mac = tolower($2); tx = ""; rx = ""
+        print mac >> mfile
+        next
+      }
+      mac != "" && /tx bitrate:/ {
+        if ($3 ~ /^[0-9]+(\.[0-9]+)?$/ && ($3 + 0) > 0) tx = $3 " Mbps"
+      }
+      mac != "" && /rx bitrate:/ {
+        if ($3 ~ /^[0-9]+(\.[0-9]+)?$/ && ($3 + 0) > 0) rx = $3 " Mbps"
+      }
+      END { flush_sta() }
+    ' >> "$WIFI_RATES_TSV" 2>/dev/null || true
+  done
+fi
+sort -u "$WIFI_MACS_FILE" > "${WIFI_MACS_FILE}.tmp" 2>/dev/null && mv -f "${WIFI_MACS_FILE}.tmp" "$WIFI_MACS_FILE" || true
+if [ -s "$WIFI_RATES_TSV" ]; then
+  awk -F'\t' '!seen[$1]++ {print $1 "\t" $2}' "$WIFI_RATES_TSV" | jq -Rsc 'split("\n") | map(select(length>0) | split("\t") | select(length>=2) | {key:.[0], value:.[1]}) | from_entries' > "$WIFI_RATES_JSON" 2>/dev/null || echo '{}' > "$WIFI_RATES_JSON"
+else
+  echo '{}' > "$WIFI_RATES_JSON"
 fi
 
 # 4. Single-pass candidate & name aggregation (O(N), zero per-host subshell loops)
@@ -197,8 +271,9 @@ awk -v lan_ip="$LAN_IP" '
     next;
   }
   FILENAME == ARGV[3] {
-    # neigh.txt: ip dev lladdr mac ... STATE
-    if ($2 == "lladdr" && $1 ~ /^[0-9]+\./) {
+    # neigh.txt: ip dev lladdr mac ... STATE (skip FAILED/INCOMPLETE and virtual USB 10.200.0.x entries)
+    if ($0 ~ /FAILED|INCOMPLETE/) next;
+    if ($2 == "lladdr" && $1 ~ /^[0-9]+\./ && $1 !~ /^10\.200\.0\./) {
       ip = $1; m = tolower($3);
       if (m ~ /^[0-9a-f:]{17}$/) {
         if (!(m in mac_ip)) mac_ip[m] = ip;
@@ -209,8 +284,8 @@ awk -v lan_ip="$LAN_IP" '
     next;
   }
   FILENAME == ARGV[4] {
-    # /proc/net/arp (LAN br-lan entries only; ignore upstream usb0/wwan0 carrier gateways)
-    if ($6 == "br-lan" && $1 ~ /^[0-9]+\./ && $4 ~ /^[0-9a-fA-F:]{17}$/ && $4 != "00:00:00:00:00:00" && $3 != "0x0") {
+    # /proc/net/arp (LAN br-lan entries only; ignore upstream usb0/wwan0 carrier gateways & virtual USB IPs)
+    if ($6 == "br-lan" && $1 ~ /^[0-9]+\./ && $1 !~ /^10\.200\.0\./ && $4 ~ /^[0-9a-fA-F:]{17}$/ && $4 != "00:00:00:00:00:00" && $3 != "0x0") {
       ip = $1; m = tolower($4);
       if (!(m in mac_ip)) mac_ip[m] = ip;
       if (!(ip in ip_mac)) ip_mac[ip] = m;
@@ -240,14 +315,17 @@ awk -v lan_ip="$LAN_IP" '
       printf "%s %s %s\n", m, ip, nm;
     }
   }
-' "$MESH_TSV_TMP" /tmp/dhcp.leases "$NEIGH_TMP" /proc/net/arp "$NAMES_MAP_TMP" 2>/dev/null > "$CAND_FILE"
+' "$MESH_TSV_TMP" $( [ -r /tmp/dhcp.leases ] && echo /tmp/dhcp.leases || echo /dev/null ) "$NEIGH_TMP" $( [ -r /proc/net/arp ] && echo /proc/net/arp || echo /dev/null ) "$NAMES_MAP_TMP" 2>/dev/null > "$CAND_FILE"
 
-awk '{printf "{\"mac\":\"%s\",\"ip\":\"%s\",\"name\":\"%s\"}\n", $1, $2, $3}' "$CAND_FILE" | \
-  jq -s '{
-    leases: .,
-    by_mac: (reduce .[] as $x ({}; .[$x.mac] = $x)),
-    by_ip: (reduce .[] as $x ({}; .[$x.ip] = $x))
-  }' > "$HOSTS_MAP_JSON" 2>/dev/null || echo '{"leases":[],"by_mac":{},"by_ip":{}}' > "$HOSTS_MAP_JSON"
+jq -R -s '
+  split("\n")
+  | map(rtrimstr("\r") | select(length > 0) | split(" ") | select(length >= 3) | {mac: .[0], ip: .[1], name: (.[2:] | join(" "))})
+  | {
+      leases: .,
+      by_mac: (reduce .[] as $x ({}; .[$x.mac] = $x)),
+      by_ip: (reduce .[] as $x ({}; .[$x.ip] = $x))
+    }
+' "$CAND_FILE" > "$HOSTS_MAP_JSON" 2>/dev/null || echo '{"leases":[],"by_mac":{},"by_ip":{}}' > "$HOSTS_MAP_JSON"
 
 SELF_BR_IPS=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1)
 
@@ -260,7 +338,8 @@ UNIQUE_IPS=$(awk '
 
 ACTIVE_MESH_IPS="$TMP_DIR/active_mesh_ips.txt"
 awk -F'\t' '$4 == "1" && $2 != "" {print $2}' "$MESH_TSV_TMP" > "$ACTIVE_MESH_IPS"
-TOTAL_UNIQUE_CNT=$(printf '%s\n' "$UNIQUE_IPS" | grep -c . || echo 0)
+TOTAL_UNIQUE_CNT=$(printf '%s\n' "$UNIQUE_IPS" | grep -c . || true)
+[ -z "$TOTAL_UNIQUE_CNT" ] && TOTAL_UNIQUE_CNT=0
 PING_LIMIT=64
 [ "$RAM_ONLY" -eq 1 ] && [ "$FORCE_PROBE" -eq 0 ] && PING_LIMIT=16
 
@@ -283,43 +362,85 @@ for ip in $UNIQUE_IPS; do
 done
 wait
 
-# Build Device Analysis JSON excluding MACs owned by remote Mesh Nodes (wifi stations & mesh wired ports)
+# Build Device Analysis JSON excluding MACs owned by remote Mesh Nodes (single-pass awk pre-join to avoid per-host forks)
+ENRICHED_CAND_FILE="$TMP_DIR/enriched_cand.tsv"
+awk -v lan_ip="$LAN_IP" '
+  FILENAME == ARGV[1] { if ($1 != "") ap_owned_mac[tolower($1)] = 1; next }
+  FILENAME == ARGV[2] { if ($1 != "") ap_owned_ip[$1] = 1; next }
+  FILENAME == ARGV[3] { if ($1 != "") wifi_mac[tolower($1)] = 1; next }
+  FILENAME == ARGV[4] { if ($1 != "") reach_ip[$1] = 1; next }
+  FILENAME == ARGV[5] {
+    split($0, f, "\t")
+    n_mesh++
+    m_mac[n_mesh] = tolower(f[1])
+    m_ip[n_mesh] = f[2]
+    m_name[n_mesh] = f[3]
+    m_on[n_mesh] = f[4]
+    m_stas[n_mesh] = "," tolower(f[6]) ","
+    next
+  }
+  FILENAME == ARGV[6] {
+    if ($1 != "" && $2 != "") {
+      p = $1; pm = tolower($2); age = $3
+      port_cnt[p]++
+      if (!(pm in p_num)) { p_num[pm] = p; p_age[pm] = age }
+    }
+    next
+  }
+  FILENAME == ARGV[7] {
+    split($0, f, "\t")
+    hm = tolower(f[1])
+    if (hm != "" && !(hm in h_role)) {
+      h_role[hm] = f[2]
+      h_cnt[hm] = (f[3] != "" ? f[3] : "1")
+    }
+    next
+  }
+  {
+    mac = tolower($1); ip = $2; name = $3
+    if (ip == "" || mac == "" || ip == lan_ip) next
+    if (mac in ap_owned_mac) next
+
+    is_ap = "false"; mesh_on = "false"; matched = 0
+    for (i = 1; i <= n_mesh; i++) {
+      if (m_mac[i] == mac || m_ip[i] == ip || index(m_stas[i], "," mac ",") > 0) {
+        matched = 1
+        is_ap = "true"
+        if (m_name[i] != "") name = m_name[i]
+        if (m_on[i] == "1") mesh_on = "true"
+        break
+      }
+    }
+    if (!matched && (ip in ap_owned_ip)) next
+
+    is_wifi = (mac in wifi_mac ? "true" : "false")
+    pn = (mac in p_num ? p_num[mac] : "-")
+    pmc = (pn != "-" ? port_cnt[pn] + 0 : 0)
+    is_r = (ip in reach_ip ? 1 : 0)
+    fok = ((mac in p_age) && (p_age[mac] + 0) <= 120 ? 1 : 0)
+    pr = ((mac in h_role) && h_role[mac] != "" ? h_role[mac] : "-")
+    rc = ((mac in h_cnt) && h_cnt[mac] != "" ? h_cnt[mac] : "1")
+
+    gsub(/\037/, "", name)
+    if (name == "") name = "Device"
+    n_low = tolower(name)
+    printf "%s\037%s\037%s\037%s\037%s\037%s\037%d\037%d\037%d\037%s\037%s\037%s\037%s\n", \
+      mac, ip, is_ap, mesh_on, is_wifi, pn, pmc, is_r, fok, pr, rc, n_low, name
+  }
+' "$AP_OWNED_MACS_FILE" "$AP_OWNED_IPS_FILE" "$WIFI_MACS_FILE" "$REACH_IPS_TMP" "$MESH_TSV_TMP" "$PORT_MACS_FILE" "$HIST_TSV_TMP" "$CAND_FILE" 2>/dev/null > "$ENRICHED_CAND_FILE"
+
 DEV_LIST_TMP="$TMP_DIR/dev_list.json"
 echo "[" > "$DEV_LIST_TMP"
 FIRST=1
 WEB_PROBE_CNT=0
+_US=$(printf '\037')
 
-while read -r mac ip name; do
+while IFS="$_US" read -r mac ip is_maxnet_ap mesh_online_cached is_direct_wifi port_num port_mac_count is_reach fdb_ok prev_role role_cnt name_lower name; do
   [ -z "$ip" ] || [ -z "$mac" ] && continue
-  [ "$ip" = "$LAN_IP" ] && continue
-
-  # Exclude every remote MAXNET Peer wireless station and downstream wired host so they render ONLY under their owning peer router
-  if grep -qxF "$mac" "$AP_OWNED_MACS_FILE" 2>/dev/null; then
-    continue
-  fi
-
-  mesh_line=$(awk -F'\t' -v ip="$ip" -v mac="$mac" '($1==mac || $2==ip || index(","tolower($6)",", ","mac",")>0) {print $0; exit}' "$MESH_TSV_TMP")
-  if [ -z "$mesh_line" ] && grep -qxF "$ip" "$AP_OWNED_IPS_FILE" 2>/dev/null; then
-    continue
-  fi
-  is_maxnet_ap=false
-  mesh_online_cached=false
-  if [ -n "$mesh_line" ]; then
-    is_maxnet_ap=true
-    mesh_ap_name=$(printf '%s' "$mesh_line" | cut -f3)
-    mesh_online_flag=$(printf '%s' "$mesh_line" | cut -f4)
-    [ -n "$mesh_ap_name" ] && name="$mesh_ap_name"
-    [ "$mesh_online_flag" = "1" ] && mesh_online_cached=true
-  fi
-
-  is_direct_wifi=false
-  if grep -qxF "$mac" "$WIFI_MACS_FILE" 2>/dev/null; then
-    is_direct_wifi=true
-  fi
-
-  port_row=$(awk -v mac="$mac" '$2==mac {print $1, $3; exit}' "$PORT_MACS_FILE")
-  port_num=$(printf '%s' "$port_row" | awk '{print $1}')
-  fdb_age=$(printf '%s' "$port_row" | awk '{print $2}')
+  [ "$port_num" = "-" ] && port_num=""
+  [ "$prev_role" = "-" ] && prev_role=""
+  case "$port_mac_count" in ''|*[!0-9]*) port_mac_count=0 ;; esac
+  case "$role_cnt" in ''|*[!0-9]*) role_cnt=1 ;; esac
 
   if [ "$is_direct_wifi" = "true" ]; then
     port_label="WiFi"
@@ -340,8 +461,8 @@ while read -r mac ip name; do
     else
       port_label="WiFi"
       is_direct_wifi=true
+      port_mac_count=0
     fi
-    port_mac_count=$(awk -v p="$port_num" '$1==p {c++} END {print c+0}' "$PORT_MACS_FILE")
   else
     port_label="WiFi"
     is_direct_wifi=true
@@ -354,22 +475,41 @@ while read -r mac ip name; do
     loss=0; rtt_min=0.3; rtt_avg=0.5; rtt_max=0.9
   elif [ "$is_direct_wifi" = "true" ]; then
     loss=0; rtt_min=1.0; rtt_avg=2.5; rtt_max=4.0
-  elif grep -qxF "$ip" "$REACH_IPS_TMP" 2>/dev/null; then
+  elif [ "$is_reach" = "1" ]; then
     loss=0; rtt_min=0.4; rtt_avg=0.8; rtt_max=1.5
-  elif [ -f "$PFILE" ] && grep -q "packets transmitted" "$PFILE"; then
-    loss=$(awk -F',' '/packet loss/ {for(i=1;i<=NF;i++) if($i~/packet loss/) {gsub(/[^0-9]/,"",$i); print $i}}' "$PFILE")
-    rtt_line=$(grep "round-trip" "$PFILE" 2>/dev/null)
-    if [ -n "$rtt_line" ]; then
-      rtt_min=$(echo "$rtt_line" | awk -F'=' '{print $2}' | awk -F'/' '{print $1}' | sed 's/[^0-9.]//g')
-      rtt_avg=$(echo "$rtt_line" | awk -F'=' '{print $2}' | awk -F'/' '{print $2}' | sed 's/[^0-9.]//g')
-      rtt_max=$(echo "$rtt_line" | awk -F'=' '{print $2}' | awk -F'/' '{print $3}' | sed 's/[^0-9.]//g')
+  elif [ -f "$PFILE" ]; then
+    read -r _p_ok _p_loss _p_min _p_avg _p_max <<EOF
+$(awk '
+  /packets transmitted/ { ok = 1 }
+  /packet loss/ {
+    n = split($0, parts, ",")
+    for (i = 1; i <= n; i++) if (parts[i] ~ /packet loss/) { gsub(/[^0-9]/, "", parts[i]); l = parts[i] }
+  }
+  /round-trip/ {
+    if (split($0, eq, "=") >= 2 && split(eq[2], r, "/") >= 3) {
+      gsub(/[^0-9.]/, "", r[1]); gsub(/[^0-9.]/, "", r[2]); gsub(/[^0-9.]/, "", r[3])
+      mn = r[1]; av = r[2]; mx = r[3]
+    }
+  }
+  END {
+    if (ok) printf "1 %s %s %s %s\n", (l==""?"100":substr(l,1,3)), (mn==""?"0":mn), (av==""?"0":av), (mx==""?"0":mx)
+    else print "0"
+  }
+' "$PFILE" 2>/dev/null)
+EOF
+    if [ "$_p_ok" = "1" ]; then
+      loss="${_p_loss:-100}"; rtt_min="${_p_min:-0}"; rtt_avg="${_p_avg:-0}"; rtt_max="${_p_max:-0}"
+    elif [ "$fdb_ok" = "1" ]; then
+      loss=0; rtt_avg=1.0
+    elif [ "$TOTAL_UNIQUE_CNT" -gt 16 ]; then
+      loss=0; rtt_avg=1.5
     fi
-  elif [ -n "$fdb_age" ] && awk -v a="$fdb_age" 'BEGIN{exit (a+0 <= 120) ? 0 : 1}' 2>/dev/null; then
+  elif [ "$fdb_ok" = "1" ]; then
     loss=0; rtt_avg=1.0
   elif [ "$TOTAL_UNIQUE_CNT" -gt 16 ]; then
     loss=0; rtt_avg=1.5
   fi
-  [ -z "$loss" ] && loss=100
+  case "$loss" in ''|*[!0-9]*) loss=100 ;; esac
   [ -z "$rtt_min" ] && rtt_min=0
   [ -z "$rtt_avg" ] && rtt_avg=0
   [ -z "$rtt_max" ] && rtt_max=0
@@ -377,7 +517,7 @@ while read -r mac ip name; do
   is_online=true
   [ "$mesh_online_cached" != "true" ] && [ "$loss" -ge 80 ] && is_online=false
 
-  oui_prefix=$(echo "$mac" | cut -c1-8)
+  oui_prefix="${mac%${mac#????????}}"
   vendor="Unknown"
   case "$oui_prefix" in
     00:11:32) vendor="Synology Inc." ;;
@@ -401,18 +541,23 @@ while read -r mac ip name; do
   [ "$port_mac_count" -ge 2 ] && sig_multi_mac=true
 
   sig_low_ping=false
-  awk_res=$(awk -v avg="$rtt_avg" -v loss="$loss" 'BEGIN {if(avg > 0 && avg < 2.5 && loss < 20) print 1; else print 0}')
-  [ "$awk_res" = "1" ] && sig_low_ping=true
+  if [ "$loss" -lt 20 ]; then
+    case "$rtt_avg" in
+      0.3|0.5|0.8|1.0|1.5) sig_low_ping=true ;;
+      0|0.0|2.5) ;;
+      *)
+        awk -v avg="$rtt_avg" 'BEGIN {exit (avg+0 > 0 && avg+0 < 2.5) ? 0 : 1}' 2>/dev/null && sig_low_ping=true
+        ;;
+    esac
+  fi
 
   sig_web_ui="$has_web"
   sig_name_vendor=false
-  name_lower=$(echo "$name" | tr '[:upper:]' '[:lower:]')
-  vendor_lower=$(echo "$vendor" | tr '[:upper:]' '[:lower:]')
   case "$name_lower" in
     *maxnet*|*router*|*gateway*|*switch*|ap|ap-*|*-ap|ap_*|*_ap) sig_name_vendor=true ;;
   esac
-  case "$vendor_lower" in
-    *xiaomi*|*asus*|*cisco*|*tp-link*|*netgear*)
+  case "$vendor" in
+    *Xiaomi*|*ASUS*|*Cisco*|*TP-Link*|*Netgear*)
       [ "$sig_multi_mac" = "true" ] && sig_name_vendor=true
       ;;
   esac
@@ -454,11 +599,6 @@ while read -r mac ip name; do
     fi
   fi
 
-  hist_row=$(awk -F'\t' -v mac="$mac" '$1==mac {print $0; exit}' "$HIST_TSV_TMP")
-  prev_role=$(printf '%s' "$hist_row" | cut -f2)
-  role_cnt=$(printf '%s' "$hist_row" | cut -f3)
-  [ -z "$role_cnt" ] && role_cnt=1
-
   final_role="$role"
   if [ "$is_maxnet_ap" = "true" ]; then
     final_role="ap"
@@ -495,7 +635,7 @@ while read -r mac ip name; do
     --arg device_type "$device_type" \
     --arg confidence "$confidence" \
     '{ip:$ip,mac:$mac,name:$name,vendor:$vendor,port:$port,port_mac_count:$port_mac_count,is_online:$is_online,is_maxnet_ap:$is_maxnet_ap,loss_pct:$loss,ping_avg_ms:$ping_avg_ms,ping_min_ms:$ping_min_ms,ping_max_ms:$ping_max_ms,has_web:$has_web,is_direct_wifi:$is_direct_wifi,sig_multi_mac:$sig_multi_mac,sig_low_ping:$sig_low_ping,sig_name_vendor:$sig_name_vendor,sig_count:$sig_count,role:$role,device_type:$device_type,confidence:$confidence}' >> "$DEV_LIST_TMP"
-done < "$CAND_FILE"
+done < "$ENRICHED_CAND_FILE"
 echo "]" >> "$DEV_LIST_TMP"
 
 jq -n --slurpfile devs "$DEV_LIST_TMP" --arg now "$NOW" '{nodes: (reduce ($devs[0] // [])[] as $d ({}; .[$d.mac] = {role: $d.role, role_cnt: 3, last_seen: ($now|tonumber), ip: $d.ip, name: $d.name, vendor: $d.vendor, port: $d.port}))}' > "$HIST_FILE.tmp" 2>/dev/null && mv "$HIST_FILE.tmp" "$HIST_FILE"
@@ -567,6 +707,7 @@ FINAL_JSON=$(jq -n \
   --slurpfile mesh "$MESH_TMP" \
   --slurpfile hosts_map "$HOSTS_MAP_JSON" \
   --slurpfile root_hw "$ROOT_PORTS_HW_JSON" \
+  --slurpfile wifi_rates "$WIFI_RATES_JSON" \
   '
   ($devs[0] // []) as $all_devs |
   ($conf[0].tree.ports // []) as $locked_ports |
@@ -575,6 +716,7 @@ FINAL_JSON=$(jq -n \
   ($hosts_map[0].by_mac // {}) as $host_by_mac |
   ($hosts_map[0].by_ip // {}) as $host_by_ip |
   ($root_hw[0] // {}) as $hw_ports |
+  ($wifi_rates[0] // {}) as $local_wifi_rates |
 
   ([$mesh_aps[]? | select(.online == true) | .telemetry.wifi_stations[]? | (.mac // "" | ascii_downcase)] | unique) as $all_remote_wifi_macs |
   ([$mesh_aps[]? | select(.online == true) | ((.telemetry.wifi_stations[]?.ip // empty), (.telemetry.local_topology.wired_clients[]?.ip // empty))] | map(select(. != "")) | unique) as $all_remote_ips |
@@ -619,7 +761,7 @@ FINAL_JSON=$(jq -n \
           status: "online",
           band: (.band // "5 GHz"),
           signal: (.signal_dbm // -65),
-          linkSpeed: (.tx_bitrate // "866 Mbps")
+          linkSpeed: (if (.tx_bitrate // "") != "" then .tx_bitrate elif (.rx_bitrate // "") != "" then .rx_bitrate else "" end)
         }
       ))
     end;
@@ -914,7 +1056,7 @@ FINAL_JSON=$(jq -n \
                    vendor: (.vendor // ""),
                    status: "online",
                    band: "5GHz",
-                   linkSpeed: "866 Mbps"
+                   linkSpeed: ""
                  }))
              }
            }
@@ -962,7 +1104,7 @@ FINAL_JSON=$(jq -n \
        role: "node",
        link_type: "wifi_backhaul",
        link_up: true,
-       speed_mbps: ($wap.telemetry.backhaul.link_mbps // $wap.backhaul.link_mbps // 866),
+       speed_mbps: ($wap.telemetry.backhaul.link_mbps // $wap.backhaul.link_mbps // 0),
        child: build_mesh_node($wap; $wpid; 1; [$lan_mac]; ($wap.hostname // "MAXNET Node"); ($wap.telemetry.lan_ip // $wap.ip // ""); $wap.device_id; true)
      }
    )) as $wifi_mesh_ports |
@@ -1011,7 +1153,7 @@ FINAL_JSON=$(jq -n \
           status: "online",
           confidence: .confidence,
           band: "WiFi",
-          linkSpeed: "144 Mbps"
+          linkSpeed: ($local_wifi_rates[(.mac // "" | ascii_downcase)] // "")
         }))
     }
   }

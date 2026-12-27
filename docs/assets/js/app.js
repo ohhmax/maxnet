@@ -7,6 +7,7 @@
 const KNOWN_MODELS = [
   { id: "jidu6911", name: "JIDU6911", platform: "Qualcomm", soc: "Qualcomm IPQ9574", hasFactory: true },
   { id: "jidu6811", name: "JIDU6811", platform: "Qualcomm", soc: "Qualcomm IPQ9574", hasFactory: true },
+  { id: "jidu6711", name: "JIDU6711", platform: "Qualcomm", soc: "Qualcomm IPQ9554", hasFactory: true },
   { id: "jidu6611", name: "JIDU6611", platform: "Qualcomm", soc: "Qualcomm IPQ9554", hasFactory: true },
   { id: "jidu6411", name: "JIDU6411", platform: "Qualcomm", soc: "Qualcomm IPQ9554", hasFactory: true },
   { id: "jidu6111", name: "JIDU6111", platform: "Qualcomm", soc: "Qualcomm IPQ9554", hasFactory: true },
@@ -14,12 +15,13 @@ const KNOWN_MODELS = [
   { id: "jidu6401", name: "JIDU6401", platform: "MediaTek", soc: "MediaTek MT7986A", hasFactory: false },
   { id: "jidu6601", name: "JIDU6601", platform: "MediaTek", soc: "MediaTek MT7986A", hasFactory: false },
   { id: "jidu6701", name: "JIDU6701", platform: "MediaTek", soc: "MediaTek MT7986A", hasFactory: false },
+  { id: "jidu6201", name: "JIDU6201", platform: "MediaTek", soc: "MediaTek MT7986A", hasFactory: false },
   { id: "jidu6101", name: "JIDU6101", platform: "MediaTek", soc: "MediaTek MT7986A", hasFactory: false },
   { id: "jidu6j01", name: "JIDU6J01", platform: "MediaTek", soc: "MediaTek MT7986A", hasFactory: false }
 ];
 
-const QUALCOMM_MODELS = ["jidu6911", "jidu6811", "jidu6611", "jidu6411", "jidu6111"];
-const MEDIATEK_MODELS = ["jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6101", "jidu6j01"];
+const QUALCOMM_MODELS = ["jidu6911", "jidu6811", "jidu6711", "jidu6611", "jidu6411", "jidu6111"];
+const MEDIATEK_MODELS = ["jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6201", "jidu6101", "jidu6j01"];
 const UNIFIED_JIDU6J01_ALIASES = ["jidu6601", "jidu6701", "jidu6201"];
 const STORAGE_KEY_MODEL = "maxnet_selected_model";
 const DEFAULT_MODEL = "jidu6911";
@@ -322,6 +324,18 @@ function compareSemver(a, b) {
 }
 
 // Render a clean, minimalist single-line file row: Label on left, size + SHA icon + Download icon on right
+function safeFirmwareUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '#';
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'https:' && u.hostname === 'github.com' && u.pathname.startsWith('/ohhmax/maxnet/releases/')) {
+      return escapeHtml(u.href);
+    }
+  } catch (e) {}
+  return '#';
+}
+
 function renderFileRow({
   label,
   sizeStr,
@@ -335,11 +349,11 @@ function renderFileRow({
       <div class="file-actions">
         ${sizeStr ? `<span class="file-size-tag">${escapeHtml(sizeStr)}</span>` : ""}
         ${sha256 ? `
-          <button class="btn-icon-sha" onclick="copyChecksum('${escapeHtml(sha256)}', this)" title="Copy SHA-256">
+          <button class="btn-icon-sha" data-sha="${escapeHtml(sha256)}" onclick="copyChecksum(this.dataset.sha, this)" title="Copy SHA-256">
             ${ICONS.sha256}
           </button>
         ` : ""}
-        <a href="${downloadUrl}" class="btn-icon-download" download title="Download ${escapeHtml(label)}${sizeStr ? ` (${escapeHtml(sizeStr)})` : ''}">
+        <a href="${safeFirmwareUrl(downloadUrl)}" class="btn-icon-download" rel="noopener noreferrer" download title="Download ${escapeHtml(label)}${sizeStr ? ` (${escapeHtml(sizeStr)})` : ''}">
           ${ICONS.download}
         </a>
       </div>
@@ -415,10 +429,10 @@ async function updateFirmwareView() {
   const sysupgradeSha = version.sha256 || "";
   const sizeStr = formatBytes(version.size);
 
-  const factoryName = `maxnet-${model.id}-factory.ubi`;
+  const factoryName = version.factory_url ? version.factory_url.split("/").pop() : `maxnet-${model.id}-factory.ubi`;
   const factorySha = version.factory_sha256 || KNOWN_FACTORY_CHECKSUMS[releaseTag] || "";
   const ubiUrl = version.factory_url || `${baseReleaseUrl}/${factoryName}`;
-  const hasFactory = Boolean(model.hasFactory && version.url);
+  const hasFactory = Boolean(version.factory_url || (model.hasFactory && version.url));
 
   const itbSourceVersion = version.itb_url ? version : testedVersions.find(v => v.itb_url);
   const itbUrl = version.itb_url || (itbSourceVersion ? itbSourceVersion.itb_url : (baseReleaseUrl && version.build >= 56 ? `${baseReleaseUrl}/maxnet-${model.id}-initramfs.itb` : ""));
@@ -457,7 +471,7 @@ async function updateFirmwareView() {
                     <span class="dropdown-item-name">v${escapeHtml(v.version)}</span>
                     <span class="dropdown-item-sub">Tested &bull; ${formatBytes(v.size)}</span>
                   </div>
-                  <span class="dropdown-item-badge ${isVerLatest ? "qualcomm" : ""}">${isVerLatest ? "Latest" : "Build #" + v.build}</span>
+                  <span class="dropdown-item-badge ${isVerLatest ? "qualcomm" : ""}">${isVerLatest ? "Latest" : "Build #" + escapeHtml(v.build)}</span>
                   <svg class="dropdown-item-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="20 6 9 17 4 12"></polyline>
                   </svg>
@@ -482,11 +496,11 @@ async function updateFirmwareView() {
             </div>
             <div class="firmware-file-actions">
               ${sysupgradeSha ? `
-              <button type="button" class="btn-file-action-icon btn-icon-sha" onclick="copyChecksum('${escapeHtml(sysupgradeSha)}', this)" title="Copy SHA-256 Checksum" aria-label="Copy SHA-256 Checksum">
+              <button type="button" class="btn-file-action-icon btn-icon-sha" data-sha="${escapeHtml(sysupgradeSha)}" onclick="copyChecksum(this.dataset.sha, this)" title="Copy SHA-256 Checksum" aria-label="Copy SHA-256 Checksum">
                 ${ICONS.sha256}
               </button>
               ` : ''}
-              <a href="${version.url}" class="btn-file-action-icon btn-file-dl-icon" download title="Download ${escapeHtml(sysupgradeName)}" aria-label="Download ${escapeHtml(sysupgradeName)}">
+              <a href="${safeFirmwareUrl(version.url)}" class="btn-file-action-icon btn-file-dl-icon" rel="noopener noreferrer" download title="Download ${escapeHtml(sysupgradeName)}" aria-label="Download ${escapeHtml(sysupgradeName)}">
                 ${ICONS.download}
               </a>
             </div>
@@ -504,11 +518,11 @@ async function updateFirmwareView() {
             </div>
             <div class="firmware-file-actions">
               ${factorySha ? `
-              <button type="button" class="btn-file-action-icon btn-icon-sha" onclick="copyChecksum('${escapeHtml(factorySha)}', this)" title="Copy SHA-256 Checksum" aria-label="Copy SHA-256 Checksum">
+              <button type="button" class="btn-file-action-icon btn-icon-sha" data-sha="${escapeHtml(factorySha)}" onclick="copyChecksum(this.dataset.sha, this)" title="Copy SHA-256 Checksum" aria-label="Copy SHA-256 Checksum">
                 ${ICONS.sha256}
               </button>
               ` : ''}
-              <a href="${ubiUrl}" class="btn-file-action-icon btn-file-dl-icon" download title="Download ${escapeHtml(factoryName)}" aria-label="Download ${escapeHtml(factoryName)}">
+              <a href="${safeFirmwareUrl(ubiUrl)}" class="btn-file-action-icon btn-file-dl-icon" rel="noopener noreferrer" download title="Download ${escapeHtml(factoryName)}" aria-label="Download ${escapeHtml(factoryName)}">
                 ${ICONS.download}
               </a>
             </div>
@@ -527,11 +541,11 @@ async function updateFirmwareView() {
             <div class="firmware-file-actions">
               ${hasItb ? `
                 ${itbSha ? `
-                <button type="button" class="btn-file-action-icon btn-icon-sha" onclick="copyChecksum('${escapeHtml(itbSha)}', this)" title="Copy SHA-256 Checksum" aria-label="Copy SHA-256 Checksum">
+                <button type="button" class="btn-file-action-icon btn-icon-sha" data-sha="${escapeHtml(itbSha)}" onclick="copyChecksum(this.dataset.sha, this)" title="Copy SHA-256 Checksum" aria-label="Copy SHA-256 Checksum">
                   ${ICONS.sha256}
                 </button>
                 ` : ''}
-                <a href="${itbUrl}" class="btn-file-action-icon btn-file-dl-icon" download title="Download ${escapeHtml(itbName)}" aria-label="Download ${escapeHtml(itbName)}">
+                <a href="${safeFirmwareUrl(itbUrl)}" class="btn-file-action-icon btn-file-dl-icon" rel="noopener noreferrer" download title="Download ${escapeHtml(itbName)}" aria-label="Download ${escapeHtml(itbName)}">
                   ${ICONS.download}
                 </a>
               ` : `

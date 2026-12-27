@@ -1,3 +1,7 @@
+// MAXNET Router OS — usb_adb_proxy_test
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -250,6 +254,13 @@ func TestUSBADBProxyAutoRearmsTCPIP5555(t *testing.T) {
 	}
 
 	proxy := NewUSBADBProxy(adbAddr, NewUSBSlotDirectory(slotFile, ""))
+	if proxy.autoRearmTCPIP {
+		t.Fatal("expected autoRearmTCPIP to default to false")
+	}
+	if usbADBProxyListenAddr != "127.0.0.1:15600" {
+		t.Fatalf("expected loopback-only ADB proxy bind, got %q", usbADBProxyListenAddr)
+	}
+	proxy.autoRearmTCPIP = true
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

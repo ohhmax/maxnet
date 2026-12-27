@@ -1,3 +1,7 @@
+// MAXNET Router OS — mesh_test
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -477,5 +481,35 @@ func TestMeshPeerTopologyEndpointAndDiscoveryCache(t *testing.T) {
 	peerCacheMu.RUnlock()
 	if !ok || d.Mode != "repeater" || len(d.StaMACs) != 1 || d.StaMACs[0] != "fe:b0:de:49:aa:83" {
 		t.Fatalf("unexpected discovered peer entry: ok=%v d=%+v", ok, d)
+	}
+}
+
+func TestParseHostapdAndIwinfoStationFallbacks(t *testing.T) {
+	rawHostapd := `{
+		"freq": 5180,
+		"clients": {
+			"AA:BB:CC:DD:EE:01": {"assoc": true, "signal": -51, "bytes": {"rx": 1200, "tx": 3400}, "rate": {"rx": 866700, "tx": 1201000}},
+			"AA:BB:CC:DD:EE:02": {"assoc": false, "signal": -60}
+		}
+	}`
+	hSt := parseHostapdClientsJSON("phy1-ap0", "2.4 GHz", "MAXNET", rawHostapd)
+	if len(hSt) != 1 {
+		t.Fatalf("expected 1 associated hostapd client, got %d: %+v", len(hSt), hSt)
+	}
+	if hSt[0]["mac"] != "aa:bb:cc:dd:ee:01" || hSt[0]["band"] != "5 GHz" || hSt[0]["signal_dbm"] != -51 || hSt[0]["tx_bitrate"] != "1201.0 MBit/s" || hSt[0]["rx_bitrate"] != "866.7 MBit/s" {
+		t.Fatalf("unexpected hostapd station: %+v", hSt[0])
+	}
+
+	rawIwinfo := `AA:BB:CC:DD:EE:03  -58 dBm / -95 dBm (SNR 37)  100 ms ago
+	RX: 433.3 MBit/s, VHT-MCS 9, 80MHz     1234 Pkts.
+	TX: 780.0 MBit/s, HE-MCS 9, 80MHz      5678 Pkts.
+	expected throughput: 400.0 MBit/s
+`
+	iSt := parseIwinfoAssoclistOutput("phy1-ap0.sta1", "5 GHz", "MAXNET", rawIwinfo)
+	if len(iSt) != 1 {
+		t.Fatalf("expected 1 iwinfo client, got %d: %+v", len(iSt), iSt)
+	}
+	if iSt[0]["mac"] != "aa:bb:cc:dd:ee:03" || iSt[0]["signal_dbm"] != -58 || iSt[0]["rx_bitrate"] != "433.3 MBit/s, VHT-MCS 9, 80MHz" || iSt[0]["tx_bitrate"] != "780.0 MBit/s, HE-MCS 9, 80MHz" {
+		t.Fatalf("unexpected iwinfo station: %+v", iSt[0])
 	}
 }

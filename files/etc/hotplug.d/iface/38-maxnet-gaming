@@ -1,0 +1,15 @@
+#!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — 38-maxnet-gaming
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# Re-apply MAXNET fq_codel/CAKE qdisc & DSCP rules whenever a dynamic WAN uplink comes up (wwan, wan_usb*, wan)
+[ "$ACTION" = "ifup" ] || exit 0
+case "$INTERFACE" in
+    wan|wwan|wan_usb|wan_usb[0-9]*) ;;
+    *) exit 0 ;;
+esac
+[ -x /etc/init.d/maxnet_gaming ] || exit 0
+/etc/init.d/maxnet_gaming start >/dev/null 2>&1 || true
+exit 0

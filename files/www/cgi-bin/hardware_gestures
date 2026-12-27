@@ -1,7 +1,24 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — hardware_gestures
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
+
+[ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 65536 2>/dev/null || true)
+
+ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
+[ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
+[ -z "$ACTION" ] && ACTION="get"
+
+case "$ACTION" in
+    test_gpio_pin|stop_gpio_test|set_gpio_map|set_led|set_gestures|set_dhcp_retention|clear_dhcp_history)
+        require_post_method
+        ;;
+esac
 
 printf "Content-Type: application/json\r\n\r\n"
 
@@ -55,14 +72,40 @@ EOF
 
 init_config
 
-[ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 65536 2>/dev/null || true)
-
-ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
-[ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
-[ -z "$ACTION" ] && ACTION="get"
-
 find_led_path() {
-    local color="$1" p
+    local color="$1" pin="" p gpath c base ngpio resolved
+    if [ -r "$CONF_FILE" ]; then
+        pin=$(jq -r --arg k "led_${color}_gpio" '.gpio_map[$k] // empty' "$CONF_FILE" 2>/dev/null || echo "")
+        case "$pin" in
+            ''|*[!0-9]*) pin="" ;;
+        esac
+        if [ -n "$pin" ]; then
+            if [ -d "/sys/class/gpio/gpio${pin}" ]; then
+                printf '/sys/class/gpio/gpio%s\n' "$pin"
+                return 0
+            fi
+            # Check if kernel-bound via gpiochip offset or global number
+            for c in /sys/class/gpio/gpiochip*; do
+                [ -r "$c/base" ] || continue
+                base=$(cat "$c/base" 2>/dev/null || echo 0)
+                ngpio=$(cat "$c/ngpio" 2>/dev/null || echo 0)
+                if [ "$pin" -ge "$base" ] 2>/dev/null && [ "$pin" -lt $((base + ngpio)) ] 2>/dev/null; then
+                    resolved="$pin"
+                    break
+                elif [ "$pin" -lt "$ngpio" ] 2>/dev/null && [ -z "$resolved" ]; then
+                    resolved=$((base + pin))
+                fi
+            done
+            if [ -n "$resolved" ] && [ -w /sys/class/gpio/export ] && [ ! -d "/sys/class/gpio/gpio${resolved}" ]; then
+                echo "$resolved" > /sys/class/gpio/export 2>/dev/null || true
+            fi
+            if [ -n "$resolved" ] && [ -d "/sys/class/gpio/gpio${resolved}" ]; then
+                echo out > "/sys/class/gpio/gpio${resolved}/direction" 2>/dev/null || true
+                printf '/sys/class/gpio/gpio%s\n' "$resolved"
+                return 0
+            fi
+        fi
+    fi
     for p in "/sys/class/leds/${color}:status" /sys/class/leds/*"${color}"* "/sys/class/leds/led-${color}"; do
         if [ -d "$p" ]; then
             printf '%s\n' "$p"
@@ -76,95 +119,419 @@ LED_RED=$(find_led_path "red" || true)
 LED_GREEN=$(find_led_path "green" || true)
 LED_BLUE=$(find_led_path "blue" || true)
 
+# Unified LED helper that supports both /sys/class/leds/* and raw /sys/class/gpio/gpio* paths
+set_led_path_state() {
+    local p="$1" mode="$2"
+    [ -n "$p" ] && [ -d "$p" ] || return 0
+    if [ ! -e "$p/trigger" ] && [ -w "$p/value" ]; then
+        case "$mode" in
+            none|off|0) echo 0 > "$p/value" 2>/dev/null || true ;;
+            *) echo 1 > "$p/value" 2>/dev/null || true ;;
+        esac
+        return 0
+    fi
+    case "$mode" in
+        none|off|0)
+            echo none > "$p/trigger" 2>/dev/null || true
+            echo 0 > "$p/brightness" 2>/dev/null || true
+            ;;
+        default-on|on|solid|1)
+            echo default-on > "$p/trigger" 2>/dev/null || { echo none > "$p/trigger" 2>/dev/null || true; echo 1 > "$p/brightness" 2>/dev/null || true; }
+            ;;
+        timer|blink)
+            echo timer > "$p/trigger" 2>/dev/null || true
+            echo 500 > "$p/delay_on" 2>/dev/null || true
+            echo 500 > "$p/delay_off" 2>/dev/null || true
+            ;;
+        heartbeat)
+            echo heartbeat > "$p/trigger" 2>/dev/null || true
+            ;;
+        *)
+            echo "$mode" > "$p/trigger" 2>/dev/null || true
+            ;;
+    esac
+}
+
+read_led_state() {
+    local p="$1"
+    [ -n "$p" ] && [ -d "$p" ] || { echo "0"; return; }
+    if [ ! -e "$p/trigger" ] && [ -r "$p/value" ]; then
+        [ "$(cat "$p/value" 2>/dev/null || echo 0)" = "1" ] && echo "1" || echo "0"
+    elif [ -r "$p/brightness" ]; then
+        [ "$(cat "$p/brightness" 2>/dev/null || echo 0)" -gt 0 ] 2>/dev/null && echo "1" || echo "0"
+    else
+        echo "0"
+    fi
+}
+
 # Apply LED state helper
 apply_leds() {
     PROFILE=$(jq -r '.led_profile // "auto"' "$CONF_FILE" 2>/dev/null)
     case "$PROFILE" in
         stealth)
             for p in "$LED_RED" "$LED_GREEN" "$LED_BLUE"; do
-                [ -n "$p" ] && [ -d "$p" ] || continue
-                echo none > "$p/trigger" 2>/dev/null
-                echo 0 > "$p/brightness" 2>/dev/null
+                set_led_path_state "$p" "off"
             done
             ;;
+        purple)
+            set_led_path_state "$LED_GREEN" "off"
+            set_led_path_state "$LED_RED" "on"
+            set_led_path_state "$LED_BLUE" "on"
+            ;;
+        cyan)
+            set_led_path_state "$LED_RED" "off"
+            set_led_path_state "$LED_GREEN" "on"
+            set_led_path_state "$LED_BLUE" "on"
+            ;;
+        amber)
+            set_led_path_state "$LED_BLUE" "off"
+            set_led_path_state "$LED_RED" "on"
+            set_led_path_state "$LED_GREEN" "on"
+            ;;
+        white)
+            set_led_path_state "$LED_RED" "on"
+            set_led_path_state "$LED_GREEN" "on"
+            set_led_path_state "$LED_BLUE" "on"
+            ;;
+        blue_solid)
+            set_led_path_state "$LED_RED" "off"
+            set_led_path_state "$LED_GREEN" "off"
+            set_led_path_state "$LED_BLUE" "on"
+            ;;
+        green_solid)
+            set_led_path_state "$LED_RED" "off"
+            set_led_path_state "$LED_BLUE" "off"
+            set_led_path_state "$LED_GREEN" "on"
+            ;;
+        red_solid)
+            set_led_path_state "$LED_GREEN" "off"
+            set_led_path_state "$LED_BLUE" "off"
+            set_led_path_state "$LED_RED" "on"
+            ;;
+        rainbow)
+            set_led_path_state "$LED_RED" "on"
+            set_led_path_state "$LED_GREEN" "off"
+            set_led_path_state "$LED_BLUE" "on"
+            ;;
         traffic)
-            for p in "$LED_RED" "$LED_BLUE"; do
-                [ -n "$p" ] && [ -d "$p" ] || continue
-                echo none > "$p/trigger" 2>/dev/null
-                echo 0 > "$p/brightness" 2>/dev/null
-            done
+            set_led_path_state "$LED_RED" "off"
+            set_led_path_state "$LED_BLUE" "off"
             if [ -n "$LED_GREEN" ] && [ -d "$LED_GREEN" ]; then
-                DEF_DEV=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
-                [ -n "$DEF_DEV" ] || DEF_DEV="wan"
-                echo netdev > "$LED_GREEN/trigger" 2>/dev/null
-                echo "$DEF_DEV" > "$LED_GREEN/device_name" 2>/dev/null || echo eth0 > "$LED_GREEN/device_name" 2>/dev/null
-                echo 1 > "$LED_GREEN/rx" 2>/dev/null
-                echo 1 > "$LED_GREEN/tx" 2>/dev/null
+                if [ ! -e "$LED_GREEN/trigger" ]; then
+                    set_led_path_state "$LED_GREEN" "on"
+                else
+                    DEF_DEV=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+                    [ -n "$DEF_DEV" ] || DEF_DEV="wan"
+                    echo netdev > "$LED_GREEN/trigger" 2>/dev/null
+                    echo "$DEF_DEV" > "$LED_GREEN/device_name" 2>/dev/null || echo eth0 > "$LED_GREEN/device_name" 2>/dev/null
+                    echo 1 > "$LED_GREEN/rx" 2>/dev/null
+                    echo 1 > "$LED_GREEN/tx" 2>/dev/null
+                fi
             fi
             ;;
         heartbeat)
-            for p in "$LED_RED" "$LED_BLUE"; do
-                [ -n "$p" ] && [ -d "$p" ] || continue
-                echo none > "$p/trigger" 2>/dev/null
-                echo 0 > "$p/brightness" 2>/dev/null
-            done
-            [ -n "$LED_GREEN" ] && [ -d "$LED_GREEN" ] && echo heartbeat > "$LED_GREEN/trigger" 2>/dev/null
+            set_led_path_state "$LED_RED" "off"
+            set_led_path_state "$LED_BLUE" "off"
+            set_led_path_state "$LED_GREEN" "heartbeat"
             ;;
         thermal)
             TEMP=$(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || echo 45000)
             case "$TEMP" in ''|*[!0-9]*) TEMP=45000 ;; esac
             if [ "$TEMP" -gt 75000 ]; then
-                if [ -n "$LED_RED" ] && [ -d "$LED_RED" ]; then
-                    echo timer > "$LED_RED/trigger" 2>/dev/null
-                    echo 250 > "$LED_RED/delay_on" 2>/dev/null
-                    echo 250 > "$LED_RED/delay_off" 2>/dev/null
-                fi
-                [ -n "$LED_GREEN" ] && [ -d "$LED_GREEN" ] && echo 0 > "$LED_GREEN/brightness" 2>/dev/null
+                set_led_path_state "$LED_RED" "blink"
+                set_led_path_state "$LED_GREEN" "off"
             else
-                if [ -n "$LED_RED" ] && [ -d "$LED_RED" ]; then
-                    echo none > "$LED_RED/trigger" 2>/dev/null
-                    echo 0 > "$LED_RED/brightness" 2>/dev/null
-                fi
-                [ -n "$LED_GREEN" ] && [ -d "$LED_GREEN" ] && echo default-on > "$LED_GREEN/trigger" 2>/dev/null
+                set_led_path_state "$LED_RED" "off"
+                set_led_path_state "$LED_GREEN" "on"
             fi
-            if [ -n "$LED_BLUE" ] && [ -d "$LED_BLUE" ]; then
-                echo none > "$LED_BLUE/trigger" 2>/dev/null
-                echo 0 > "$LED_BLUE/brightness" 2>/dev/null
-            fi
+            set_led_path_state "$LED_BLUE" "off"
             ;;
         *)
             LED_AUTO=$(jq -r '.led_auto // true' "$CONF_FILE" 2>/dev/null)
             if [ "$LED_AUTO" = "true" ]; then
-                /usr/bin/maxnet-led-monitor --tick 2>/dev/null &
+                if [ "${SKIP_LED_RESTART:-0}" != "1" ] && [ -x /etc/init.d/led_internet_monitor ]; then /etc/init.d/led_internet_monitor restart >/dev/null 2>&1 & fi
             else
                 R_TRIG=$(jq -r '.led_manual.red // "none"' "$CONF_FILE" 2>/dev/null)
                 G_TRIG=$(jq -r '.led_manual.green // "none"' "$CONF_FILE" 2>/dev/null)
                 B_TRIG=$(jq -r '.led_manual.blue // "none"' "$CONF_FILE" 2>/dev/null)
-
-                [ -n "$LED_RED" ] && [ -d "$LED_RED" ] && echo "$R_TRIG" > "$LED_RED/trigger" 2>/dev/null
-                [ -n "$LED_GREEN" ] && [ -d "$LED_GREEN" ] && echo "$G_TRIG" > "$LED_GREEN/trigger" 2>/dev/null
-                [ -n "$LED_BLUE" ] && [ -d "$LED_BLUE" ] && echo "$B_TRIG" > "$LED_BLUE/trigger" 2>/dev/null
+                set_led_path_state "$LED_RED" "$R_TRIG"
+                set_led_path_state "$LED_GREEN" "$G_TRIG"
+                set_led_path_state "$LED_BLUE" "$B_TRIG"
             fi
             ;;
     esac
 }
 
 if [ "$ACTION" = "get" ]; then
-    RED_TRIG=$([ -n "$LED_RED" ] && cat "$LED_RED/trigger" 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
-    GRN_TRIG=$([ -n "$LED_GREEN" ] && cat "$LED_GREEN/trigger" 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
-    BLU_TRIG=$([ -n "$LED_BLUE" ] && cat "$LED_BLUE/trigger" 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
+    RED_TRIG=$([ -n "$LED_RED" ] && [ -r "$LED_RED/trigger" ] && cat "$LED_RED/trigger" 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
+    GRN_TRIG=$([ -n "$LED_GREEN" ] && [ -r "$LED_GREEN/trigger" ] && cat "$LED_GREEN/trigger" 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
+    BLU_TRIG=$([ -n "$LED_BLUE" ] && [ -r "$LED_BLUE/trigger" ] && cat "$LED_BLUE/trigger" 2>/dev/null | grep -o '\[.*\]' | tr -d '[]')
     
     DHCP_DEV_COUNT=$(jq '.devices | length' "$DHCP_HIST_FILE" 2>/dev/null || echo 0)
     case "$DHCP_DEV_COUNT" in ''|*[!0-9]*) DHCP_DEV_COUNT=0 ;; esac
+
+    # Auto-detect live GPIO chips and default VBUS / LED paths for Hardware GPIO Map UI
+    CHIPS_JSON="["
+    _cf=1
+    for _gc in /sys/class/gpio/gpiochip*; do
+        [ -r "$_gc/base" ] || continue
+        _gl=$(cat "$_gc/label" 2>/dev/null || basename "$_gc")
+        _gb=$(cat "$_gc/base" 2>/dev/null || echo 0)
+        _gn=$(cat "$_gc/ngpio" 2>/dev/null || echo 0)
+        _co=$(jq -cn --arg l "$_gl" --argjson b "${_gb:-0}" --argjson n "${_gn:-0}" '{label:$l,base:$b,ngpio:$n}')
+        [ "$_cf" -eq 0 ] && CHIPS_JSON="${CHIPS_JSON},"
+        CHIPS_JSON="${CHIPS_JSON}${_co}"
+        _cf=0
+    done
+    CHIPS_JSON="${CHIPS_JSON}]"
+    DET_VBUS=""
+    DET_VSRC="auto"
+    _cfg_vbus=$(jq -r '.gpio_map.vbus_gpio // empty' "$CONF_FILE" 2>/dev/null || echo "")
+    if [ -n "$_cfg_vbus" ]; then
+        DET_VBUS="$_cfg_vbus"
+        DET_VSRC="custom"
+    elif grep -qi 'ipq95' /tmp/sysinfo/board_name /proc/device-tree/compatible 2>/dev/null; then
+        for _gc in /sys/class/gpio/gpiochip*; do
+            [ "$(cat "$_gc/label" 2>/dev/null)" = "1000000.pinctrl" ] || continue
+            _gb=$(cat "$_gc/base" 2>/dev/null || echo "")
+            [ -n "$_gb" ] && DET_VBUS="$((_gb + 64))" && DET_VSRC="ipq9574 pin64"
+            break
+        done
+    fi
     
+    # Read live pin states so GPIO Test toggles reflect actual hardware state
+    _vr="0"
+    _vlow=$(jq -r 'if .gpio_map.vbus_active_low == true then "true" else "false" end' "$CONF_FILE" 2>/dev/null || echo "false")
+    if [ -n "$DET_VBUS" ] && [ -r "/sys/class/gpio/gpio${DET_VBUS}/value" ]; then
+        _vraw=$(cat "/sys/class/gpio/gpio${DET_VBUS}/value" 2>/dev/null || echo 0)
+        if [ "$_vlow" = "true" ]; then [ "$_vraw" = "0" ] && _vr="1" || _vr="0"; else [ "$_vraw" = "1" ] && _vr="1" || _vr="0"; fi
+    elif [ -n "$DET_VBUS" ] && [ -r /sys/kernel/debug/gpio ]; then
+        _vp=$((DET_VBUS))
+        for _gc in /sys/class/gpio/gpiochip*; do
+            _gl=$(cat "$_gc/label" 2>/dev/null || echo "")
+            case "$_gl" in
+                1000000.pinctrl|pinctrl_moore|1001f000.pinctrl*)
+                    _gb=$(cat "$_gc/base" 2>/dev/null || echo 0)
+                    _gn=$(cat "$_gc/ngpio" 2>/dev/null || echo 0)
+                    if [ "$_vp" -ge "$_gb" ] 2>/dev/null && [ "$_vp" -lt $((_gb + _gn)) ] 2>/dev/null; then
+                        _vp=$((_vp - _gb))
+                        break
+                    fi
+                    ;;
+            esac
+        done
+        _vdbg=$(awk -v g="gpio${_vp}" -v g2="gpio-${_vp}" '$1 == g || $1 == g2 {print; exit}' /sys/kernel/debug/gpio 2>/dev/null || true)
+        if printf '%s' "$_vdbg" | grep -qw "high"; then
+            [ "$_vlow" = "true" ] && _vr="0" || _vr="1"
+        else
+            [ "$_vlow" = "true" ] && _vr="1" || _vr="0"
+        fi
+    fi
+    _sr=$(read_led_state "$LED_RED")
+    _sg=$(read_led_state "$LED_GREEN")
+    _sb=$(read_led_state "$LED_BLUE")
+    _test_active="false"
+    if [ -r /tmp/maxnet_gpio_test_until ]; then
+        _tu=$(cat /tmp/maxnet_gpio_test_until 2>/dev/null || echo 0)
+        _tn=$(date +%s 2>/dev/null || echo 0)
+        case "$_tu" in ''|*[!0-9]*) _tu=0 ;; esac
+        case "$_tn" in ''|*[!0-9]*) _tn=0 ;; esac
+        [ "$_tu" -gt "$_tn" ] && _test_active="true"
+    fi
+
     jq -e 'type == "object"' "$CONF_FILE" >/dev/null 2>&1 || init_config
     jq \
       --arg rt "${RED_TRIG:-none}" \
       --arg gt "${GRN_TRIG:-none}" \
       --arg bt "${BLU_TRIG:-none}" \
       --argjson dc "${DHCP_DEV_COUNT:-0}" \
-      '. + {status: "ok", active_triggers: {red: $rt, green: $gt, blue: $bt}, dhcp_tracked_count: $dc}' \
+      --arg dv "$DET_VBUS" --arg ds "$DET_VSRC" \
+      --arg lr "${LED_RED:-}" --arg lg "${LED_GREEN:-}" --arg lb "${LED_BLUE:-}" \
+      --argjson sv "${_vr:-0}" --argjson sr "${_sr:-0}" --argjson sg "${_sg:-0}" --argjson sb "${_sb:-0}" \
+      --argjson ta "${_test_active}" \
+      --argjson chips "$CHIPS_JSON" \
+      '. + {status: "ok", active_triggers: {red: $rt, green: $gt, blue: $bt}, dhcp_tracked_count: $dc, gpio_test_active: $ta, gpio_states: {vbus:($sv==1), red:($sr==1), green:($sg==1), blue:($sb==1)}, gpio_map: (.gpio_map // {vbus_gpio:null,vbus_active_low:false,led_red_gpio:null,led_green_gpio:null,led_blue_gpio:null}), detected_gpio: {vbus_gpio: $dv, vbus_source: $ds, led_red_path: $lr, led_green_path: $lg, led_blue_path: $lb, gpio_chips: $chips}}' \
       "$CONF_FILE"
+    exit 0
+fi
+
+if [ "$ACTION" = "test_gpio_pin" ]; then
+    require_post_method
+    ROLE=$(echo "$POST_DATA" | jq -r '.role // empty' 2>/dev/null)
+    STATE=$(echo "$POST_DATA" | jq -r 'if (.state == true or .state == 1 or .state == "1" or .state == "on") then "1" else "0" end' 2>/dev/null)
+    REQ_PIN=$(echo "$POST_DATA" | jq -r 'if (.pin == null or .pin == "") then "" else (.pin|tostring) end' 2>/dev/null)
+    case "$ROLE" in
+        vbus|red|green|blue) ;;
+        *) echo '{"status":"error","message":"Invalid GPIO test role."}'; exit 0 ;;
+    esac
+    case "$REQ_PIN" in
+        ''|*[!0-9]*) REQ_PIN="" ;;
+    esac
+    ACT_LOW="false"
+    [ "$ROLE" = "vbus" ] && ACT_LOW=$(echo "$POST_DATA" | jq -r 'if has("active_low") then (if .active_low == true then "true" else "false" end) else "" end' 2>/dev/null)
+    [ -z "$ACT_LOW" ] && ACT_LOW=$(jq -r 'if .gpio_map.vbus_active_low == true then "true" else "false" end' "$CONF_FILE" 2>/dev/null || echo "false")
+
+    # Resolve safe pin / sysfs target
+    TARGET_PATH=""
+    RESOLVED_PIN=""
+    if [ "$ROLE" != "vbus" ] && [ -z "$REQ_PIN" ]; then
+        TARGET_PATH=$(find_led_path "$ROLE" || true)
+    else
+        if [ -z "$REQ_PIN" ] && [ "$ROLE" = "vbus" ]; then
+            REQ_PIN=$(jq -r '.gpio_map.vbus_gpio // empty' "$CONF_FILE" 2>/dev/null || echo "")
+            if [ -z "$REQ_PIN" ] && grep -qi 'ipq95' /tmp/sysinfo/board_name /proc/device-tree/compatible 2>/dev/null; then
+                for _gc in /sys/class/gpio/gpiochip*; do
+                    [ "$(cat "$_gc/label" 2>/dev/null)" = "1000000.pinctrl" ] || continue
+                    _gb=$(cat "$_gc/base" 2>/dev/null || echo "")
+                    [ -n "$_gb" ] && REQ_PIN="$((_gb + 64))" && break
+                done
+            fi
+        fi
+        case "$REQ_PIN" in ''|*[!0-9]*) echo '{"status":"error","message":"No valid GPIO pin found for this role."}'; exit 0 ;; esac
+        # Resolve global GPIO number across gpiochips
+        for _gc in /sys/class/gpio/gpiochip*; do
+            [ -r "$_gc/base" ] || continue
+            _gb=$(cat "$_gc/base" 2>/dev/null || echo 0)
+            _gn=$(cat "$_gc/ngpio" 2>/dev/null || echo 0)
+            if [ "$REQ_PIN" -ge "$_gb" ] 2>/dev/null && [ "$REQ_PIN" -lt $((_gb + _gn)) ] 2>/dev/null; then
+                RESOLVED_PIN="$REQ_PIN"; break
+            elif [ "$REQ_PIN" -lt "$_gn" ] 2>/dev/null && [ -z "$RESOLVED_PIN" ]; then
+                RESOLVED_PIN=$((_gb + REQ_PIN))
+            fi
+        done
+        [ -n "$RESOLVED_PIN" ] || { echo '{"status":"error","message":"GPIO pin out of range for detected gpiochips."}'; exit 0; }
+        # Block critical non-LED/non-USB pins claimed by NAND/SPI/PCIe/WiFi/UART/MDIO/reset drivers (QCOM + MTK)
+        _pm_file=""
+        _pm_label=""
+        if [ -r /sys/kernel/debug/pinctrl/1000000.pinctrl/pinmux-pins ]; then
+            _pm_file="/sys/kernel/debug/pinctrl/1000000.pinctrl/pinmux-pins"
+            _pm_label="1000000.pinctrl"
+        elif [ -r /sys/kernel/debug/pinctrl/1001f000.pinctrl-pinctrl_moore/pinmux-pins ]; then
+            _pm_file="/sys/kernel/debug/pinctrl/1001f000.pinctrl-pinctrl_moore/pinmux-pins"
+            _pm_label="pinctrl_moore"
+        fi
+        if [ -n "$_pm_file" ]; then
+            _off="$RESOLVED_PIN"
+            for _gc in /sys/class/gpio/gpiochip*; do
+                _gl=$(cat "$_gc/label" 2>/dev/null || echo "")
+                if [ "$_gl" = "$_pm_label" ] || [ "$_gl" = "1001f000.pinctrl" ]; then
+                    _gb=$(cat "$_gc/base" 2>/dev/null || echo 0)
+                    [ "$RESOLVED_PIN" -ge "$_gb" ] && _off=$((RESOLVED_PIN - _gb))
+                    break
+                fi
+            done
+            _pm=$(awk -v p="$_off" '$1 == "pin" && $2 == p {print; exit}' "$_pm_file" 2>/dev/null || true)
+            case "$_pm" in
+                *qspi*|*spi*|*pcie*|*uart*|*mdio*|*keys*|*gpio-keys*|*wifi*|*18000000.wifi*|*1100a000.spi*)
+                    jq -cn --arg m "Refusing to toggle protected system pin GPIO_${_off}." '{status:"error",message:$m}'
+                    exit 0 ;;
+            esac
+            if [ "$_pm_label" = "pinctrl_moore" ]; then
+                case "$_off" in
+                    5|9|66)
+                        jq -cn --arg m "Refusing to toggle protected switch/reset/IRQ pin GPIO_${_off}." '{status:"error",message:$m}'
+                        exit 0 ;;
+                esac
+            fi
+        fi
+        # Prefer existing /sys/class/leds/* when testing LEDs if pin matches kernel-claimed LED
+        if [ "$ROLE" != "vbus" ]; then
+            TARGET_PATH=$(find_led_path "$ROLE" || true)
+        fi
+        if [ -z "$TARGET_PATH" ] || [ "$ROLE" = "vbus" ]; then
+            if [ ! -d "/sys/class/gpio/gpio${RESOLVED_PIN}" ] && [ -w /sys/class/gpio/export ]; then
+                echo "$RESOLVED_PIN" > /sys/class/gpio/export 2>/dev/null || true
+            fi
+            if [ -d "/sys/class/gpio/gpio${RESOLVED_PIN}" ]; then
+                TARGET_PATH="/sys/class/gpio/gpio${RESOLVED_PIN}"
+            elif [ -n "$TARGET_PATH" ] && [ -d "$TARGET_PATH" ]; then
+                :
+            else
+                jq -cn --arg p "$RESOLVED_PIN" '{status:"error",message:("GPIO " + $p + " is busy or not exportable via sysfs.")}'
+                exit 0
+            fi
+        fi
+    fi
+
+    [ -n "$TARGET_PATH" ] && [ -d "$TARGET_PATH" ] || { echo '{"status":"error","message":"Target LED/GPIO path not found."}'; exit 0; }
+    RAW_VAL="$STATE"
+    if [ "$ROLE" = "vbus" ] && [ "$ACT_LOW" = "true" ]; then
+        [ "$STATE" = "1" ] && RAW_VAL="0" || RAW_VAL="1"
+    fi
+    if [ "$ROLE" != "vbus" ]; then
+        # Hold LED monitor for 45s while user interactively tests pins
+        echo $(( $(date +%s 2>/dev/null || echo 0) + 45 )) > /tmp/maxnet_gpio_test_until 2>/dev/null || true
+    fi
+    if [ ! -e "$TARGET_PATH/trigger" ] && [ -w "$TARGET_PATH/value" ]; then
+        [ -w "$TARGET_PATH/direction" ] && echo out > "$TARGET_PATH/direction" 2>/dev/null || true
+        echo "$RAW_VAL" > "$TARGET_PATH/value" 2>/dev/null || { echo '{"status":"error","message":"Failed to write GPIO value."}'; exit 0; }
+        READBACK=$(cat "$TARGET_PATH/value" 2>/dev/null || echo "$RAW_VAL")
+    elif [ -w "$TARGET_PATH/brightness" ]; then
+        echo none > "$TARGET_PATH/trigger" 2>/dev/null || true
+        echo "$RAW_VAL" > "$TARGET_PATH/brightness" 2>/dev/null || { echo '{"status":"error","message":"Failed to write LED brightness."}'; exit 0; }
+        READBACK=$(cat "$TARGET_PATH/brightness" 2>/dev/null || echo "$RAW_VAL")
+    else
+        echo '{"status":"error","message":"Pin is not writable."}'; exit 0
+    fi
+    jq -cn --arg role "$ROLE" --arg path "$TARGET_PATH" --arg pin "${RESOLVED_PIN:-}" --argjson st "$STATE" --arg rv "$READBACK" --argjson al "$ACT_LOW" \
+      '{status:"ok",role:$role,pin:$pin,path:$path,state:($st==1),raw_value:$rv,active_low:$al}'
+    exit 0
+fi
+
+if [ "$ACTION" = "stop_gpio_test" ]; then
+    require_post_method
+    rm -f /tmp/maxnet_gpio_test_until 2>/dev/null || true
+    LED_RED=$(find_led_path "red" || true)
+    LED_GREEN=$(find_led_path "green" || true)
+    LED_BLUE=$(find_led_path "blue" || true)
+    apply_leds
+    echo '{"status":"ok","message":"LED test stopped and profile restored."}'
+    exit 0
+fi
+
+if [ "$ACTION" = "set_gpio_map" ]; then
+    require_post_method
+    validate_gpio_opt() {
+        local v="$1" c base ngpio
+        [ -z "$v" ] || [ "$v" = "null" ] && { echo "null"; return 0; }
+        case "$v" in ''|*[!0-9]*) return 1 ;; esac
+        for c in /sys/class/gpio/gpiochip*; do
+            [ -r "$c/base" ] || continue
+            base=$(cat "$c/base" 2>/dev/null || echo 0)
+            ngpio=$(cat "$c/ngpio" 2>/dev/null || echo 0)
+            if { [ "$v" -ge "$base" ] && [ "$v" -lt $((base + ngpio)) ]; } || [ "$v" -lt "$ngpio" ]; then
+                echo "$v"
+                return 0
+            fi
+        done
+        return 1
+    }
+    V_RAW=$(echo "$POST_DATA" | jq -r 'if (.gpio_map.vbus_gpio == null or .gpio_map.vbus_gpio == "") then "" else (.gpio_map.vbus_gpio|tostring) end' 2>/dev/null)
+    R_RAW=$(echo "$POST_DATA" | jq -r 'if (.gpio_map.led_red_gpio == null or .gpio_map.led_red_gpio == "") then "" else (.gpio_map.led_red_gpio|tostring) end' 2>/dev/null)
+    G_RAW=$(echo "$POST_DATA" | jq -r 'if (.gpio_map.led_green_gpio == null or .gpio_map.led_green_gpio == "") then "" else (.gpio_map.led_green_gpio|tostring) end' 2>/dev/null)
+    B_RAW=$(echo "$POST_DATA" | jq -r 'if (.gpio_map.led_blue_gpio == null or .gpio_map.led_blue_gpio == "") then "" else (.gpio_map.led_blue_gpio|tostring) end' 2>/dev/null)
+    V_LOW=$(echo "$POST_DATA" | jq -r 'if .gpio_map.vbus_active_low == true then "true" else "false" end' 2>/dev/null)
+    [ "$V_LOW" = "true" ] || V_LOW="false"
+    V_JSON=$(validate_gpio_opt "$V_RAW") || { echo '{"status":"error","message":"USB VBUS GPIO pin is out of range for detected gpiochips."}'; exit 0; }
+    R_JSON=$(validate_gpio_opt "$R_RAW") || { echo '{"status":"error","message":"Red LED GPIO pin is out of range for detected gpiochips."}'; exit 0; }
+    G_JSON=$(validate_gpio_opt "$G_RAW") || { echo '{"status":"error","message":"Green LED GPIO pin is out of range for detected gpiochips."}'; exit 0; }
+    B_JSON=$(validate_gpio_opt "$B_RAW") || { echo '{"status":"error","message":"Blue LED GPIO pin is out of range for detected gpiochips."}'; exit 0; }
+    if jq --argjson vg "$V_JSON" --argjson vl "$V_LOW" --argjson rg "$R_JSON" --argjson gg "$G_JSON" --argjson bg "$B_JSON" \
+      '.gpio_map = {vbus_gpio:$vg, vbus_active_low:$vl, led_red_gpio:$rg, led_green_gpio:$gg, led_blue_gpio:$bg}' \
+      "$CONF_FILE" > "${CONF_FILE}.tmp.$$" 2>/dev/null && [ -s "${CONF_FILE}.tmp.$$" ]; then
+        mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"
+    else
+        rm -f "${CONF_FILE}.tmp.$$" 2>/dev/null || true
+        echo '{"status":"error","message":"Failed to persist GPIO pin map."}'
+        exit 0
+    fi
+    LED_RED=$(find_led_path "red" || true)
+    LED_GREEN=$(find_led_path "green" || true)
+    LED_BLUE=$(find_led_path "blue" || true)
+    SKIP_LED_RESTART=1 apply_leds
+    [ -x /etc/init.d/led_internet_monitor ] && /etc/init.d/led_internet_monitor restart >/dev/null 2>&1 || true
+    jq -cn --argjson vg "$V_JSON" --argjson vl "$V_LOW" --argjson rg "$R_JSON" --argjson gg "$G_JSON" --argjson bg "$B_JSON" \
+      '{status:"ok",message:"GPIO pin mapping saved and applied.",gpio_map:{vbus_gpio:$vg,vbus_active_low:$vl,led_red_gpio:$rg,led_green_gpio:$gg,led_blue_gpio:$bg}}'
     exit 0
 fi
 
@@ -247,7 +614,7 @@ if [ "$ACTION" = "set_led" ]; then
         exit 0
     fi
     
-    apply_leds
+    SKIP_LED_RESTART=1 apply_leds
     [ -x /etc/init.d/led_internet_monitor ] && /etc/init.d/led_internet_monitor restart >/dev/null 2>&1 || true
     echo '{"status":"ok","message":"LED configuration updated and applied."}'
     exit 0
@@ -255,22 +622,34 @@ fi
 
 if [ "$ACTION" = "set_gestures" ]; then
     require_post_method
-    P10=$(echo "$POST_DATA" | jq -r '.reset_gestures.press_10s // empty' 2>/dev/null)
+    P10=$(echo "$POST_DATA" | jq -r '.reset_gestures.press_25s // .reset_gestures.press_10s // empty' 2>/dev/null)
     S1=$(echo "$POST_DATA" | jq -r '.reset_gestures.single_click // empty' 2>/dev/null)
     D2=$(echo "$POST_DATA" | jq -r '.reset_gestures.double_click // empty' 2>/dev/null)
     T3=$(echo "$POST_DATA" | jq -r '.reset_gestures.triple_click // empty' 2>/dev/null)
-    
-    if jq --arg p10 "$P10" --arg s1 "$S1" --arg d2 "$D2" --arg t3 "$T3" '
-        (if $p10 != "" then (.reset_gestures.press_10s = $p10) else . end)
+    MMS=$(echo "$POST_DATA" | jq -r 'if (.reset_gestures | has("multi_mode_switch")) then (.reset_gestures.multi_mode_switch | tostring) else "" end' 2>/dev/null)
+
+    # Keep physical 25s factory reset un-disableable so users always retain brick recovery
+    case "$P10" in ""|factory_reset|reboot) ;; *) P10="factory_reset" ;; esac
+    for _ga in "$S1" "$D2" "$T3"; do
+        case "$_ga" in ""|disabled|toggle_ap_mode|wifi_toggle|led_stealth|reboot) ;; *)
+            echo '{"status":"error","message":"Invalid button gesture action."}'
+            exit 0
+            ;;
+        esac
+    done
+
+    if jq --arg p10 "$P10" --arg s1 "$S1" --arg d2 "$D2" --arg t3 "$T3" --arg mms "$MMS" '
+        (if $p10 != "" then (.reset_gestures.press_10s = $p10 | .reset_gestures.press_25s = $p10) else . end)
         | (if $s1 != "" then (.reset_gestures.single_click = $s1) else . end)
         | (if $d2 != "" then (.reset_gestures.double_click = $d2) else . end)
         | (if $t3 != "" then (.reset_gestures.triple_click = $t3) else . end)
+        | (if $mms == "true" then (.reset_gestures.multi_mode_switch = true) elif $mms == "false" then (.reset_gestures.multi_mode_switch = false) else . end)
     ' "$CONF_FILE" > "${CONF_FILE}.tmp.$$" 2>/dev/null && [ -s "${CONF_FILE}.tmp.$$" ]; then
         mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"
     else
         rm -f "${CONF_FILE}.tmp.$$" 2>/dev/null || true
     fi
-    
+
     echo '{"status":"ok","message":"Reset button gestures updated."}'
     exit 0
 fi
@@ -290,7 +669,7 @@ if [ "$ACTION" = "set_dhcp_retention" ]; then
         echo '{"status":"error","message":"Retention days must be between 1 and 365."}'
         exit 0
     fi
-    jq --argjson d "$DAYS" '.dhcp_history.retention_days = $d' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+    jq --argjson d "$DAYS" '.dhcp_history.retention_days = $d' "$CONF_FILE" > "${CONF_FILE}.tmp.$$" && mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"
     echo '{"status":"ok","message":"DHCP retention policy updated."}'
     exit 0
 fi

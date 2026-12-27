@@ -1,15 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="85 50 310 245" width="64" height="64">
   <style>
-    @media (prefers-color-scheme: light) {
-      .f-mono { fill: #09090b; stroke: #09090b; }
-      .f-cutout { fill: #ffffff; stroke: #ffffff; }
-    }
+    .f-mono { fill: #09090b; stroke: #09090b; }
+    .f-cutout { fill: #ffffff; stroke: #ffffff; }
     @media (prefers-color-scheme: dark) {
       .f-mono { fill: #ffffff; stroke: #ffffff; }
       .f-cutout { fill: #080808; stroke: #080808; }
     }
-    .f-mono { fill: #ffffff; stroke: #ffffff; }
-    .f-cutout { fill: #080808; stroke: #080808; }
   </style>
   <g fill="none" stroke-linecap="round">
     <circle class="f-mono" cx="240" cy="144" r="6" />

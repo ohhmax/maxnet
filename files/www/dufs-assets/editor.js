@@ -303,6 +303,7 @@
       const res = await fetch(activeState.rawUrl, {
         method: 'PUT',
         credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
         body: new Blob([val], { type: 'text/plain' })
       });
       if (!res.ok) {
@@ -481,8 +482,14 @@
       dlBtn.setAttribute('download', activeState.fileName);
     }
     if (tabBtn) {
-      tabBtn.href = activeState.rawUrl || '#';
-      tabBtn.classList.toggle('hidden', !activeState.rawUrl);
+      const isActiveMarkup = /\.(html?|svgz?|xml)$/i.test(String(activeState.fileName || ''));
+      if (activeState.rawUrl && !isActiveMarkup) {
+        tabBtn.href = activeState.rawUrl;
+        tabBtn.classList.remove('hidden');
+      } else {
+        tabBtn.removeAttribute('href');
+        tabBtn.classList.add('hidden');
+      }
     }
     if (backBtn && opts.backUrl) backBtn.dataset.href = opts.backUrl;
 

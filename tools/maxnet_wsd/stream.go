@@ -1,3 +1,7 @@
+// MAXNET Router OS — stream
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -56,7 +60,12 @@ type zipTicketEntry struct {
 	Expires time.Time
 }
 
-const maxFilesLoginFailsPerMin = 10
+const (
+	maxFilesLoginFailsPerMin = 10
+	maxFilesSessions         = 256
+	maxFilesFailEntries      = 512
+	maxZipTickets            = 64
+)
 
 var (
 	zipTicketMu    sync.Mutex
@@ -116,6 +125,9 @@ func isTrustedStorageOrigin(r *http.Request, origin string) bool {
 		return false
 	}
 	if u.Scheme != "https" && u.Scheme != "http" {
+		return false
+	}
+	if r.TLS != nil && u.Scheme != "https" {
 		return false
 	}
 	reqHost := strings.ToLower(strings.TrimSpace(r.Host))
@@ -214,6 +226,11 @@ func isPrivateRequestClient(r *http.Request) bool {
 	}
 	remoteIP := net.ParseIP(clientHostOnly(r.RemoteAddr))
 	if remoteIP != nil && remoteIP.IsLoopback() {
+		if strings.TrimSpace(r.Header.Get("CF-Connecting-IP")) != "" ||
+			strings.TrimSpace(r.Header.Get("Forwarded")) != "" ||
+			strings.TrimSpace(r.Header.Get("True-Client-IP")) != "" {
+			return false
+		}
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
 			for _, part := range strings.Split(xff, ",") {
 				p := net.ParseIP(strings.Trim(strings.TrimSpace(part), "[]"))
@@ -258,6 +275,19 @@ func issueFilesSession() string {
 			delete(filesSessions, k)
 		}
 	}
+	if len(filesSessions) >= maxFilesSessions {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, exp := range filesSessions {
+			if oldestKey == "" || exp.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = exp
+			}
+		}
+		if oldestKey != "" {
+			delete(filesSessions, oldestKey)
+		}
+	}
 	filesSessions[sid] = now.Add(12 * time.Hour)
 	filesSessionMu.Unlock()
 	return sid
@@ -298,6 +328,13 @@ func isFilesLoginRateLimited(ip string) bool {
 	cutoff := now.Add(-1 * time.Minute)
 	filesFailMu.Lock()
 	defer filesFailMu.Unlock()
+	if len(filesFailByIP) > 256 {
+		for k, tsList := range filesFailByIP {
+			if len(tsList) == 0 || !tsList[len(tsList)-1].After(cutoff) {
+				delete(filesFailByIP, k)
+			}
+		}
+	}
 	prev := filesFailByIP[ip]
 	var active []time.Time
 	for _, ts := range prev {
@@ -321,7 +358,31 @@ func recordFilesLoginFail(ip string) {
 	cutoff := now.Add(-1 * time.Minute)
 	filesFailMu.Lock()
 	defer filesFailMu.Unlock()
+	if len(filesFailByIP) > 256 {
+		for k, tsList := range filesFailByIP {
+			if len(tsList) == 0 || !tsList[len(tsList)-1].After(cutoff) {
+				delete(filesFailByIP, k)
+			}
+		}
+	}
 	prev := filesFailByIP[ip]
+	if prev == nil && len(filesFailByIP) >= maxFilesFailEntries {
+		var oldestKey string
+		var oldestTS time.Time
+		for k, tsList := range filesFailByIP {
+			var t time.Time
+			if len(tsList) > 0 {
+				t = tsList[len(tsList)-1]
+			}
+			if oldestKey == "" || t.Before(oldestTS) {
+				oldestKey = k
+				oldestTS = t
+			}
+		}
+		if oldestKey != "" {
+			delete(filesFailByIP, oldestKey)
+		}
+	}
 	var active []time.Time
 	for _, ts := range prev {
 		if ts.After(cutoff) {
@@ -336,6 +397,51 @@ func clearFilesLoginFail(ip string) {
 	filesFailMu.Lock()
 	delete(filesFailByIP, ip)
 	filesFailMu.Unlock()
+}
+
+func authorizeAdminSessionRequest(r *http.Request) bool {
+	return streamTokenValidator(extractStreamToken(r))
+}
+
+func authorizeNonGuestStorageRequest(r *http.Request) bool {
+	if streamTokenValidator(extractStreamToken(r)) {
+		return true
+	}
+	cfg := loadDufsDiskConfig()
+	if !cfg.Enabled {
+		return false
+	}
+	if isFilesSessionValid(extractFilesSessionID(r)) {
+		return true
+	}
+	if cfg.User != "" && cfg.Pass != "" {
+		u, p, ok := r.BasicAuth()
+		if !ok {
+			return false
+		}
+		return subtle.ConstantTimeCompare([]byte(u), []byte(cfg.User)) == 1 &&
+			subtle.ConstantTimeCompare([]byte(p), []byte(cfg.Pass)) == 1
+	}
+	return false
+}
+
+func authorizeShareWriteRequest(r *http.Request, isDelete bool) bool {
+	if streamTokenValidator(extractStreamToken(r)) {
+		return true
+	}
+	cfg := loadDufsDiskConfig()
+	if !cfg.Enabled {
+		return false
+	}
+	allowUpload := cfg.AllowUpload == nil || *cfg.AllowUpload
+	allowDelete := cfg.AllowDelete == nil || *cfg.AllowDelete
+	if isDelete && !allowDelete {
+		return false
+	}
+	if !isDelete && !allowUpload {
+		return false
+	}
+	return authorizeNonGuestStorageRequest(r)
 }
 
 func authorizeDufsOrSessionRequest(r *http.Request) bool {
@@ -1081,6 +1187,19 @@ func issueZipTicket(items []string, name string) string {
 			delete(zipTickets, k)
 		}
 	}
+	if len(zipTickets) >= maxZipTickets {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range zipTickets {
+			if oldestKey == "" || v.Expires.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.Expires
+			}
+		}
+		if oldestKey != "" {
+			delete(zipTickets, oldestKey)
+		}
+	}
 	zipTickets[tok] = zipTicketEntry{
 		Items:   append([]string(nil), items...),
 		Name:    name,
@@ -1180,9 +1299,7 @@ func handleFileZip(w http.ResponseWriter, r *http.Request) {
 	if ticket != "" {
 		if ent, ok := consumeZipTicket(ticket); ok {
 			authorized = true
-			if len(items) == 0 {
-				items = ent.Items
-			}
+			items = ent.Items
 			if archiveName == "" {
 				archiveName = ent.Name
 			}

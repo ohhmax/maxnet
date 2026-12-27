@@ -1,0 +1,281 @@
+<!-- MAXNET Router OS — Panel: acc-live-traffic | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- DEDICATED SETTINGS PAGE: INTERNET TRAFFIC -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-live-traffic">
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <div id="trafficListView" style="display:flex; flex-direction:column; gap:0;">
+                <div class="tr-sticky-tabs-wrap">
+                  <div class="tr-view-tabs tr-view-tabs-5" id="trViewTabs">
+                    <button type="button" class="tr-view-tab is-active" data-tr-tab="connections" onclick="switchTrafficSubTab('connections')">Connections</button>
+                    <button type="button" class="tr-view-tab" data-tr-tab="sites" onclick="switchTrafficSubTab('sites')">Sites</button>
+                    <button type="button" class="tr-view-tab" data-tr-tab="dns" onclick="switchTrafficSubTab('dns')">DNS</button>
+                    <button type="button" class="tr-view-tab" data-tr-tab="map" onclick="switchTrafficSubTab('map')">Map</button>
+                    <button type="button" class="tr-view-tab" data-tr-tab="insights" onclick="switchTrafficSubTab('insights')">Insights</button>
+                  </div>
+                </div>
+
+                <!-- SUB-TAB 1: CONNECTIONS (with Domain Grouping) -->
+                <div id="trafficTabConnections" style="display:flex; flex-direction:column; gap:0;">
+                  <div class="tr-sticky-subhdr-wrap">
+                    <div class="tr-meta-line tr-sticky-subhdr" id="trActiveMeta">Loading connections...</div>
+                  </div>
+                  <div id="settingsTrafficList" class="mn-surface-group tr-sticky-list-body">
+                    <div class="obs-empty">Loading real-time traffic...</div>
+                  </div>
+                </div>
+
+                <!-- SUB-TAB 2: VISITED SITES -->
+                <div id="trafficTabSites" style="display:none; flex-direction:column; gap:0;">
+                  <div class="tr-sticky-subhdr-wrap">
+                    <div class="tr-meta-line tr-sticky-subhdr" id="trSitesMeta">Loading visited sites...</div>
+                  </div>
+                  <div id="settingsSitesList" class="mn-surface-group tr-sticky-list-body">
+                    <div class="obs-empty">Loading visited websites...</div>
+                  </div>
+                </div>
+
+                <!-- SUB-TAB 2: DNS QUERY MONITOR -->
+                <div id="trafficTabDns" style="display:none; flex-direction:column; gap:8px;">
+                  <div class="mn-surface-group obs-pad-md">
+                    <div class="obs-perf-kpis" id="trDnsKpis">
+                      <div><span class="obs-muted">Queries</span><b>0</b></div>
+                      <div><span class="obs-muted">Cache Hits</span><b>0</b></div>
+                      <div><span class="obs-muted">Blocked</span><b>0</b></div>
+                    </div>
+                  </div>
+                  <div id="trDnsNotice" class="obs-notice" style="display:none;"></div>
+                  <div class="obs-filter-chips" id="trDnsStatusChips" style="margin:0;">
+                    <button type="button" class="is-active" data-dns-st="all" onclick="setDnsStatusFilter('all')">All</button>
+                    <button type="button" data-dns-st="resolved" onclick="setDnsStatusFilter('resolved')">Resolved</button>
+                    <button type="button" data-dns-st="cached" onclick="setDnsStatusFilter('cached')">Cached</button>
+                    <button type="button" data-dns-st="blocked" onclick="setDnsStatusFilter('blocked')">Blocked</button>
+                    <button type="button" data-dns-st="nxdomain" onclick="setDnsStatusFilter('nxdomain')">NXDOMAIN</button>
+                  </div>
+                  <div style="display:flex; flex-direction:column; gap:0;">
+                    <div class="tr-sticky-subhdr-wrap">
+                      <div class="tr-meta-line tr-sticky-subhdr" id="trDnsMeta">DNS Queries</div>
+                    </div>
+                    <div id="settingsDnsList" class="mn-surface-group tr-sticky-list-body">
+                      <div class="obs-empty">Loading DNS queries...</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- SUB-TAB 3: MAP (GLOBAL INTERNET TRAFFIC MAP) -->
+                <div id="trafficTabMap" style="display:none; flex-direction:column; gap:10px;">
+                  <div class="mn-surface-group obs-pad-md gmap-card" id="settingsGlobeCard">
+                    <div class="gmap-head-row">
+                      <div class="gmap-origin-wrap">
+                        <span class="gmap-origin-txt" id="settingsGlobeOriginSub">From Router · Drag to spin</span>
+                        <span class="gmap-summary-strip" id="settingsGlobeCountBadge">0 countries · 0 B · 0 flows</span>
+                      </div>
+                      <button type="button" class="gmap-live-btn is-live" id="gmapLiveToggleBtn" onclick="toggleGlobeLivePause()" title="Pause or resume live animation &amp; updates">
+                        <span class="gmap-live-dot"></span>
+                        <span id="gmapLiveBtnLabel">Live</span>
+                      </button>
+                    </div>
+                    <div class="gmap-controls-bar">
+                      <div class="obs-seg" id="gmapRangeSeg">
+                        <button type="button" class="is-active" data-gm-range="live" onclick="setGlobeTimeRange('live')">Live</button>
+                        <button type="button" data-gm-range="15m" onclick="setGlobeTimeRange('15m')">15m</button>
+                        <button type="button" data-gm-range="1h" onclick="setGlobeTimeRange('1h')">1h</button>
+                        <button type="button" data-gm-range="24h" onclick="setGlobeTimeRange('24h')">24h</button>
+                      </div>
+                      <div class="gmap-float-actions">
+                        <button type="button" class="gmap-rotate-btn is-active" id="gmapRotateToggleBtn" onclick="toggleGlobeAutoRotate()" title="Stop or start 3D auto-rotation" aria-label="Toggle 3D rotation" aria-pressed="true">
+                          <svg viewBox="0 0 24 24" id="gmapRotateIcon"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+                          <span id="gmapRotateLbl">Spin</span>
+                        </button>
+                        <div class="obs-seg" id="gmapModeSeg">
+                          <button type="button" class="is-active" data-gm-mode="3d" onclick="setGlobeViewMode('3d')">3D</button>
+                          <button type="button" data-gm-mode="2d" onclick="setGlobeViewMode('2d')">2D</button>
+                        </div>
+                        <button type="button" class="gmap-reset-btn" onclick="resetGlobeMapView()" title="Reset view &amp; zoom" aria-label="Reset view">
+                          <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                        </button>
+                      </div>
+                    </div>
+                    <div class="obs-globe-stage gmap-stage" id="settingsGlobeStage">
+                      <canvas id="settingsGlobeCanvas"></canvas>
+                      <div class="gmap-zoom-stack" aria-label="Map zoom controls">
+                        <button type="button" class="gmap-zoom-btn" id="gmapZoomInBtn" onclick="zoomGlobeIn()" title="Zoom in" aria-label="Zoom in">
+                          <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                        </button>
+                        <span class="gmap-zoom-val" id="gmapZoomLabel">1.0×</span>
+                        <button type="button" class="gmap-zoom-btn" id="gmapZoomOutBtn" onclick="zoomGlobeOut()" title="Zoom out" aria-label="Zoom out" disabled>
+                          <svg viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                        </button>
+                      </div>
+                    </div>
+                    <div class="gmap-legend">
+                      <span><i class="gmap-leg-origin"></i>Router</span>
+                      <span><i class="gmap-leg-india"></i>India</span>
+                      <span><i class="gmap-leg-dl"></i>Traffic</span>
+                      <span><i class="gmap-leg-hi"></i>Selected</span>
+                    </div>
+                  </div>
+                  <div class="gmap-list-header">
+                    <span class="setting-section-header mn-inline-sec-hdr" data-mn-no-group-bar="1">Active Countries</span>
+                    <div class="gmap-list-tools">
+                      <div class="obs-seg" id="gmapSortSeg">
+                        <button type="button" class="is-active" data-gm-sort="bytes" onclick="setGlobeCountrySort('bytes')">Data</button>
+                        <button type="button" data-gm-sort="flows" onclick="setGlobeCountrySort('flows')">Flows</button>
+                        <button type="button" data-gm-sort="devices" onclick="setGlobeCountrySort('devices')">Devices</button>
+                      </div>
+                      <button type="button" class="gmap-search-btn" id="gmapSearchToggleBtn" onclick="toggleGlobeCountrySearch()" title="Search countries" aria-label="Search countries">
+                        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div id="gmapSearchWrap" style="display:none;">
+                    <input type="text" id="gmapCountrySearchInput" class="obs-input" placeholder="Search country, domain or IP..." oninput="renderSettingsGlobeView(true)">
+                  </div>
+                  <div class="mn-surface-group" id="settingsGlobeCountryList">
+                    <div class="obs-empty">Finding destination countries...</div>
+                  </div>
+                </div>
+
+                <!-- SUB-TAB 4: INSIGHTS (HISTORY 1h/24h/7d, RANKINGS, COUNTRIES, EXPORT) -->
+                <div id="trafficTabInsights" style="display:none; flex-direction:column; gap:0;">
+                  <div class="mn-surface-group obs-pad-md">
+                    <div class="obs-row-between" style="margin-bottom:8px; gap:8px;">
+                      <span class="setting-label-bold">Traffic History</span>
+                      <div class="obs-seg" id="trHistRangeSeg">
+                        <button type="button" class="is-active" data-tr-hr="1h" onclick="setTrafficInsightsRange('1h')">1h</button>
+                        <button type="button" data-tr-hr="24h" onclick="setTrafficInsightsRange('24h')">24h</button>
+                        <button type="button" data-tr-hr="7d" onclick="setTrafficInsightsRange('7d')">7d</button>
+                      </div>
+                    </div>
+                    <div class="obs-muted" id="trHistSub" style="margin-bottom:6px;">Collecting historical data...</div>
+                    <div class="obs-main-chart-wrap" style="height:145px;">
+                      <svg id="trHistChart" viewBox="0 0 760 180" preserveAspectRatio="none"></svg>
+                    </div>
+                    <div class="obs-axis-times" id="trHistAxis"></div>
+                  </div>
+
+                  <div class="setting-section-header" style="margin:2px 0 0;">Usage Ranking</div>
+                  <div class="mn-surface-group obs-pad-md" style="display:flex; flex-direction:column; gap:10px;">
+                    <div class="obs-row-between" style="gap:8px; flex-wrap:wrap;">
+                      <div class="obs-seg" id="trRankTargetSeg">
+                        <button type="button" class="is-active" data-rk-tgt="devices" onclick="setTrafficRankTarget('devices')">Devices</button>
+                        <button type="button" data-rk-tgt="domains" onclick="setTrafficRankTarget('domains')">Domains</button>
+                      </div>
+                      <div class="obs-seg" id="trRankMetricSeg">
+                        <button type="button" class="is-active" data-rk-m="total" onclick="setTrafficRankMetric('total')">Total</button>
+                        <button type="button" data-rk-m="download" onclick="setTrafficRankMetric('download')">↓ DL</button>
+                        <button type="button" data-rk-m="upload" onclick="setTrafficRankMetric('upload')">↑ UL</button>
+                      </div>
+                    </div>
+                    <div id="trRankList" style="display:flex; flex-direction:column; gap:8px;">
+                      <div class="obs-empty" style="padding:10px;">No usage data yet</div>
+                    </div>
+                  </div>
+
+                  <div class="setting-section-header" style="margin:2px 0 0;">Country Analytics</div>
+                  <div class="mn-surface-group" id="trInsightsCountryList">
+                    <div class="obs-empty">Loading country breakdown...</div>
+                  </div>
+
+                  <div class="setting-section-header" style="margin:2px 0 0;">Export Records</div>
+                  <div class="mn-surface-group obs-pad-md" style="display:flex; flex-direction:column; gap:8px;">
+                    <div class="obs-row-between" style="gap:8px;">
+                      <span class="setting-label-sub" style="margin:0;">Connections</span>
+                      <div style="display:flex; gap:6px;">
+                        <button type="button" class="mn-btn" style="padding:5px 11px;font-size:12px;" onclick="exportTrafficData('csv','connections')">CSV</button>
+                        <button type="button" class="mn-btn" style="padding:5px 11px;font-size:12px;" onclick="exportTrafficData('json','connections')">JSON</button>
+                      </div>
+                    </div>
+                    <div class="obs-row-between" style="gap:8px;">
+                      <span class="setting-label-sub" style="margin:0;">DNS Queries</span>
+                      <div style="display:flex; gap:6px;">
+                        <button type="button" class="mn-btn" style="padding:5px 11px;font-size:12px;" onclick="exportTrafficData('csv','dns')">CSV</button>
+                        <button type="button" class="mn-btn" style="padding:5px 11px;font-size:12px;" onclick="exportTrafficData('json','dns')">JSON</button>
+                      </div>
+                    </div>
+                    <div class="obs-row-between" style="gap:8px;">
+                      <span class="setting-label-sub" style="margin:0;">History (<span id="trExportRangeLbl">1h</span>)</span>
+                      <div style="display:flex; gap:6px;">
+                        <button type="button" class="mn-btn" style="padding:5px 11px;font-size:12px;" onclick="exportTrafficData('csv','history')">CSV</button>
+                        <button type="button" class="mn-btn" style="padding:5px 11px;font-size:12px;" onclick="exportTrafficData('json','history')">JSON</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div id="trafficFlowDetailView" style="display:none; flex-direction:column; gap:10px;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SORT & FILTER POPUP: INTERNET TRAFFIC -->
+        <div id="trafficSortFilterModal" class="android-modal-overlay" style="display:none;" onclick="if(event.target===this)closeTrafficSortFilterModal()">
+          <div class="android-modal-card" style="max-width:420px; width:calc(100% - 24px);">
+            <div class="android-modal-header" style="display:flex; flex-direction:row; align-items:center; justify-content:space-between; text-align:left; gap:10px; padding:14px 16px 10px;">
+              <div style="flex:1; min-width:0;">
+                <div class="android-modal-title" style="text-align:left;">Sort &amp; Filter</div>
+                <div class="android-modal-desc" style="text-align:left;">Organize live internet traffic list</div>
+              </div>
+              <button type="button" class="round-action-btn" onclick="closeTrafficSortFilterModal()" aria-label="Close" style="width:30px;height:30px;min-width:30px;flex-shrink:0;">
+                <svg viewBox="0 0 24 24" style="width:14px;height:14px;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
+            <div class="android-modal-body" style="padding:12px 16px 14px; display:flex; flex-direction:column; gap:14px;">
+              <div>
+                <div class="tr-modal-lbl">Sort By</div>
+                <div class="tr-chip-grid" id="trSortChipGrid">
+                  <button type="button" class="tr-filter-chip is-active" data-tr-sort="latest" onclick="setTrafficSortOption('latest')">Latest</button>
+                  <button type="button" class="tr-filter-chip" data-tr-sort="bytes" onclick="setTrafficSortOption('bytes')">Highest Data</button>
+                  <button type="button" class="tr-filter-chip" data-tr-sort="download" onclick="setTrafficSortOption('download')">Download</button>
+                  <button type="button" class="tr-filter-chip" data-tr-sort="upload" onclick="setTrafficSortOption('upload')">Upload</button>
+                  <button type="button" class="tr-filter-chip" data-tr-sort="device" onclick="setTrafficSortOption('device')">Device (A–Z)</button>
+                  <button type="button" class="tr-filter-chip" data-tr-sort="domain" onclick="setTrafficSortOption('domain')">Website (A–Z)</button>
+                </div>
+              </div>
+              <div>
+                <div class="tr-modal-lbl">Protocol</div>
+                <div class="tr-chip-grid" id="trProtoChipGrid" style="grid-template-columns:repeat(4,minmax(0,1fr));">
+                  <button type="button" class="tr-filter-chip is-active" data-tr-proto="ALL" onclick="setTrafficProtoFilter('ALL')">All</button>
+                  <button type="button" class="tr-filter-chip" data-tr-proto="TCP" onclick="setTrafficProtoFilter('TCP')">TCP</button>
+                  <button type="button" class="tr-filter-chip" data-tr-proto="UDP" onclick="setTrafficProtoFilter('UDP')">UDP</button>
+                  <button type="button" class="tr-filter-chip" data-tr-proto="BLOCKED" onclick="setTrafficProtoFilter('BLOCKED')">Blocked</button>
+                </div>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+                <div>
+                  <div class="tr-modal-lbl">Device</div>
+                  <select id="trDeviceFilterSelect" class="obs-select" style="width:100%;">
+                    <option value="">All Devices</option>
+                  </select>
+                </div>
+                <div>
+                  <div class="tr-modal-lbl">Country</div>
+                  <select id="trCountryFilterSelect" class="obs-select" style="width:100%;">
+                    <option value="">All Countries</option>
+                  </select>
+                </div>
+              </div>
+              <div class="obs-row-between" style="padding-top:4px; border-top:1px solid var(--border-main);">
+                <div>
+                  <div class="setting-label-bold" style="font-size:13px;">Group by Domain</div>
+                  <div class="obs-muted" style="font-size:11px;">Collapse multiple flows per domain</div>
+                </div>
+                <label class="toggle-switch" style="flex-shrink:0;">
+                  <input type="checkbox" id="trGroupDomainToggle">
+                  <span class="toggle-slider"></span>
+                </label>
+              </div>
+              <div class="obs-row-between" style="gap:8px;">
+                <span class="tr-modal-lbl" style="margin:0;">Export</span>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="mn-btn" style="padding:4px 10px;font-size:11.5px;" onclick="exportTrafficData('csv','connections')">CSV</button>
+                  <button type="button" class="mn-btn" style="padding:4px 10px;font-size:11.5px;" onclick="exportTrafficData('json','connections')">JSON</button>
+                </div>
+              </div>
+            </div>
+            <div class="android-modal-footer" style="display:flex; gap:10px; padding:10px 16px 14px; border-top:1px solid var(--border-main);">
+              <button type="button" class="mn-btn" style="flex:1;" onclick="resetTrafficSortFilter()">Reset</button>
+              <button type="button" class="mn-btn tr-apply-btn" style="flex:1.4;" onclick="applyTrafficSortFilter()">Apply</button>
+            </div>
+          </div>
+        </div>
+

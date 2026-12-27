@@ -11,10 +11,17 @@ case "$root_hash" in
 		;;
 esac
 
-# Set system hostname and timezone (preserve user hostname if already customized)
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+# Set deterministic static lowercase hostname (maxnet-<mac4>) across ALL modes unless user customized it
 cur_host=$(uci -q get system.@system[0].hostname)
-if [ -z "$cur_host" ] || [ "$cur_host" = "OpenWrt" ]; then
-	uci set system.@system[0].hostname="MAXNET"
+_sys_ucfg=$(uci -q get system.maxnet_settings.user_configured 2>/dev/null || echo "0")
+if [ -z "$cur_host" ] || [ "$cur_host" = "OpenWrt" ] || { [ "$cur_host" = "MAXNET" ] && [ "$_sys_ucfg" != "1" ]; }; then
+	_m4=$(type get_maxnet_mac4 >/dev/null 2>&1 && get_maxnet_mac4 2>/dev/null || echo "")
+	if [ -n "$_m4" ]; then
+		uci set system.@system[0].hostname="maxnet-${_m4}"
+	else
+		uci set system.@system[0].hostname="maxnet"
+	fi
 fi
 cur_tz=$(uci -q get system.@system[0].timezone)
 if [ -z "$cur_tz" ] || [ "$cur_tz" = "UTC" ]; then
@@ -32,12 +39,18 @@ uci commit system
 # Configure LAN IP to 10.0.0.1 (/24 default; user can widen subnet/DHCP pool anytime in Settings)
 cur_lan=$(uci -q get network.lan.ipaddr)
 cur_proto=$(uci -q get network.lan.proto || echo "static")
-if [ -z "$cur_lan" ] || [ "$cur_lan" = "192.168.1.1" ]; then
-	uci set network.lan.ipaddr="10.0.0.1"
-	uci set network.lan.netmask="255.255.255.0"
-elif [ "$cur_proto" = "dhcp" ]; then
+cur_mode=$(uci -q get maxnet_mesh.local.mode || echo "router")
+if [ "$cur_proto" = "dhcp" ] && [ "$cur_mode" != "router" ]; then
 	# DHCP roles (Mesh Node / AP / Bridge) must not carry stale static LAN IP lists
 	uci -q delete network.lan.ipaddr 2>/dev/null || true
+elif [ -z "$cur_lan" ] || [ "${cur_lan%%/*}" = "192.168.1.1" ] || { [ "$cur_mode" = "router" ] && case "${cur_lan%%/*}" in 192.168.254.1|172.30.254.1|10.254.254.1) true ;; *) false ;; esac; }; then
+	uci set network.lan.proto="static"
+	uci set network.lan.ipaddr="10.0.0.1"
+	uci set network.lan.netmask="255.255.255.0"
+elif [ "$cur_mode" = "router" ] && [ "$cur_proto" = "dhcp" ]; then
+	uci set network.lan.proto="static"
+	uci set network.lan.ipaddr="10.0.0.1"
+	uci set network.lan.netmask="255.255.255.0"
 else
 	# Strip legacy secondary 10.0.0.254 alias so Main Router never impersonates a second host on LAN
 	non_alias_ip=$(printf '%s\n' $cur_lan | grep -vE '^10\.0\.0\.254(/24)?$' | head -n 1)
@@ -48,7 +61,7 @@ else
 	fi
 fi
 uci set network.@globals[0].packet_steering="2"
-uci set network.@globals[0].steering_flows="16384"
+uci set network.@globals[0].steering_flows="4096"
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 # Remove stale hardcoded 10.0.0.1 / 1.1.1.1 DHCP options if LAN IP differs or defaults were injected
 _cur_lan_ip=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
@@ -63,9 +76,28 @@ if [ -f /etc/config/dhcp ] && [ "$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/n
 	_srvs=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | xargs 2>/dev/null || true)
 	if [ "$_srvs" = "1.1.1.1 8.8.8.8" ] && [ "$(uci -q get dhcp.@dnsmasq[0].allservers 2>/dev/null)" = "1" ]; then
 		uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
-		uci -q set dhcp.@dnsmasq[0].allservers='0'
 	fi
 fi
+_cur_allservers=$(uci -q get dhcp.@dnsmasq[0].allservers 2>/dev/null || true)
+_edns_mode="off"
+if [ -s /etc/maxnet_encrypted_dns.json ]; then
+	if command -v jq >/dev/null 2>&1; then
+		_edns_mode=$(jq -r '.mode // "unknown"' /etc/maxnet_encrypted_dns.json 2>/dev/null || echo "unknown")
+	else
+		_edns_mode="unknown"
+	fi
+fi
+if [ "$_edns_mode" != "off" ]; then
+	uci -q set dhcp.@dnsmasq[0].allservers='0'
+elif [ "$_cur_allservers" != "0" ]; then
+	uci -q set dhcp.@dnsmasq[0].allservers='1'
+fi
+uci -q set dhcp.@dnsmasq[0].min_cache_ttl='300'
+uci -q set dhcp.@dnsmasq[0].max_cache_ttl='86400'
+uci -q set dhcp.@dnsmasq[0].neg_ttl='60'
+uci -q set dhcp.@dnsmasq[0].dnsforwardmax='512'
+uci -q set dhcp.@dnsmasq[0].use_stale_cache='3600'
+uci -q set dhcp.@dnsmasq[0].fast_dns_retry='500'
 uci commit dhcp 2>/dev/null || true
 
 if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "router" ]; then
@@ -74,6 +106,15 @@ if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "router" ]; then
 else
 	uci -q delete network.lan.ip6assign 2>/dev/null || true
 	uci -q delete network.@globals[0].ula_prefix 2>/dev/null || true
+fi
+# Normalize legacy PPPoE wan6 binding so odhcp6c does not spam LLA/SOLICIT on raw Ethernet 'wan'
+if [ "$(uci -q get network.wan.proto 2>/dev/null)" = "pppoe" ] && uci -q get network.wan6 >/dev/null 2>&1; then
+	uci set network.wan6.device='@wan'
+	if [ "$(uci -q get network.wan.ipv6 2>/dev/null || echo 1)" = "0" ] || [ "$(uci -q get network.globals.ipv6_enabled 2>/dev/null || echo 1)" = "0" ]; then
+		uci set network.wan6.disabled='1'
+	else
+		uci -q delete network.wan6.disabled 2>/dev/null || true
+	fi
 fi
 uci commit network
 
@@ -84,13 +125,17 @@ if [ -z "$(uci -q get dhcp.lan.limit)" ]; then
 	uci -q set dhcp.lan.limit="150"
 fi
 uci -q set dhcp.@dnsmasq[0].dhcpleasemax="2500"
-uci -q set dhcp.@dnsmasq[0].cachesize="4096"
+uci -q set dhcp.@dnsmasq[0].cachesize="8192"
 
 if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "router" ]; then
 	if [ -z "$(uci -q get dhcp.lan.ra)" ] || [ "$(uci -q get dhcp.lan.ra)" = "disabled" ] && [ ! -f /sysupgrade.tgz ]; then
 		uci -q set dhcp.lan.ra="hybrid"
 		uci -q set dhcp.lan.dhcpv6="hybrid"
-		uci -q set dhcp.lan.ndp="hybrid"
+		uci -q set dhcp.lan.ndp="disabled"
+	fi
+	if [ ! -f /sysupgrade.tgz ]; then
+		uci -q set dhcp.lan.ignore="0"
+		uci -q set dhcp.lan.dhcpv4="server"
 	fi
 	[ -z "$(uci -q get dhcp.lan.ra_slaac)" ] && uci -q set dhcp.lan.ra_slaac="1"
 	[ -z "$(uci -q get dhcp.lan.ra_mininterval)" ] && uci -q set dhcp.lan.ra_mininterval="30"
@@ -98,23 +143,22 @@ if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "router" ]; then
 	uci -q delete dhcp.lan.dns 2>/dev/null || true
 	uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
 	uci -q add_list dhcp.lan.ra_flags="other-config"
+	# Keep wan_usb6 relay disabled until 35-usb-ipv6 confirms a live global /64 prefix on usb0
+	# so odhcpd does not spam PACKET_MR_ALLMULTI ("br-lan: entered/left allmulticast mode") on boot.
 	uci -q set dhcp.wan_usb6=dhcp
 	uci -q set dhcp.wan_usb6.interface="wan_usb6"
-	uci -q set dhcp.wan_usb6.master="1"
-	uci -q set dhcp.wan_usb6.ra="relay"
-	uci -q set dhcp.wan_usb6.dhcpv6="relay"
-	uci -q set dhcp.wan_usb6.ndp="relay"
+	uci -q delete dhcp.wan_usb6.master 2>/dev/null || true
+	uci -q set dhcp.wan_usb6.ra="disabled"
+	uci -q set dhcp.wan_usb6.dhcpv6="disabled"
+	uci -q set dhcp.wan_usb6.ndp="disabled"
 	uci -q set dhcp.wan_usb6.ignore="1"
 fi
 uci commit dhcp
 
-# Apply board-native Wi-Fi defaults for all currently detected radios
 IS_MTK_FILOGIC=0
 grep -qiE 'mediatek|filogic' /proc/device-tree/compatible /tmp/sysinfo/board_name 2>/dev/null && IS_MTK_FILOGIC=1
-if [ -f /usr/lib/maxnet/wifi_defaults.sh ]; then
-	. /usr/lib/maxnet/wifi_defaults.sh
-	apply_maxnet_wifi_defaults || true
-fi
+IS_IPQ95XX=0
+grep -qiE 'ipq95' /proc/device-tree/compatible /tmp/sysinfo/board_name 2>/dev/null && IS_IPQ95XX=1
 
 # Restrict Dropbear SSH & ttyd Web Terminal strictly to LAN interface
 if uci -q get ttyd.@ttyd[0] >/dev/null 2>&1; then
@@ -142,12 +186,15 @@ if [ "$_op_mode_cur" = "repeater" ]; then
 	uci set firewall.@defaults[0].flow_offloading="0" 2>/dev/null || true
 	uci set firewall.@defaults[0].flow_offloading_hw="0" 2>/dev/null || true
 	uci commit firewall 2>/dev/null || true
-elif [ "$sqm_enabled" != "1" ] && [ ! -f /sysupgrade.tgz ] && uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
-	uci set firewall.@defaults[0].flow_offloading="1"
-	if [ "$IS_MTK_FILOGIC" -eq 1 ]; then
-		uci set firewall.@defaults[0].flow_offloading_hw="1"
+elif [ "$sqm_enabled" != "1" ] && uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
+	_cur_sw_fo=$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo "")
+	if [ ! -f /sysupgrade.tgz ] || [ "$_cur_sw_fo" != "0" ]; then
+		uci set firewall.@defaults[0].flow_offloading="1"
+		if [ "$IS_MTK_FILOGIC" -eq 1 ]; then
+			uci set firewall.@defaults[0].flow_offloading_hw="1"
+		fi
+		uci commit firewall 2>/dev/null || true
 	fi
-	uci commit firewall 2>/dev/null || true
 fi
 
 # Fix dnsmasq startup sequence (START=60 after S20network)
@@ -171,8 +218,8 @@ elif grep -qiE 'jiorouter|mt7986|filogic' /tmp/sysinfo/board_name /proc/device-t
 	fi
 fi
 
-# On MediaTek Filogic boards, ROM /etc/config/network bypasses config_generate; apply factory MACs from /etc/board.json
-if grep -qiE 'mediatek|filogic' /proc/device-tree/compatible 2>/dev/null && [ -s /etc/board.json ] && [ -f /usr/share/libubox/jshn.sh ]; then
+# Apply factory MACs from /etc/board.json on all boards (ROM /etc/config/network bypasses config_generate)
+if [ -s /etc/board.json ] && [ -f /usr/share/libubox/jshn.sh ]; then
 	set_net_dev_mac() {
 		local target="$1" mac="$2" i=0 found=0
 		while uci -q get "network.@device[$i]" >/dev/null 2>&1; do
@@ -207,14 +254,24 @@ if grep -qiE 'mediatek|filogic' /proc/device-tree/compatible 2>/dev/null && [ -s
 		fi
 		if [ -n "$lan_mac" ]; then
 			set_net_dev_mac "br-lan" "$lan_mac"
-			for lan_port in ${lan_ports:-lan1 lan2 lan3 lan4}; do
-				[ -d "/sys/class/net/$lan_port" ] || [ -n "$lan_ports" ] || continue
-				set_net_dev_mac "$lan_port" "$lan_mac"
-			done
+			# Avoid ndo_set_mac_address on IPQ95xx PPE ports (edma_port.c passes sockaddr* instead of sa_data);
+			# edma_port_setup() already programs real factory MACs from DTS via eth_hw_addr_set().
+			if [ "$IS_IPQ95XX" -eq 0 ]; then
+				for lan_port in ${lan_ports:-lan1 lan2 lan3 lan4}; do
+					[ -d "/sys/class/net/$lan_port" ] || [ -n "$lan_ports" ] || continue
+					set_net_dev_mac "$lan_port" "$lan_mac"
+				done
+			fi
 		fi
-		[ -n "$wan_mac" ] && set_net_dev_mac "$wan_dev" "$wan_mac"
+		[ "$IS_IPQ95XX" -eq 0 ] && [ -n "$wan_mac" ] && set_net_dev_mac "$wan_dev" "$wan_mac"
 		uci commit network
 	fi
+fi
+
+# Apply board-native Wi-Fi defaults AFTER board.json LAN MAC is configured so MAC4 matches br-lan
+if [ -f /usr/lib/maxnet/wifi_defaults.sh ]; then
+	. /usr/lib/maxnet/wifi_defaults.sh
+	apply_maxnet_wifi_defaults || true
 fi
 
 # Restrict Dropbear SSH & ttyd Web Terminal to LAN unless running as Repeater
@@ -224,7 +281,8 @@ if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "repeater" ]; then
 		uci -q delete "dropbear.${_dbsec}.DirectInterface" 2>/dev/null || true
 	done
 else
-	uci set dropbear.@dropbear[0].Interface="lan"
+	uci -q delete dropbear.@dropbear[0].Interface 2>/dev/null || true
+	uci set dropbear.@dropbear[0].DirectInterface="lan"
 fi
 uci commit dropbear
 
@@ -234,7 +292,7 @@ if ! uci get network.wan_usb >/dev/null 2>&1; then
 	uci set network.wan_usb.proto="dhcp"
 	uci set network.wan_usb.device="usb0"
 	uci set network.wan_usb.mtu="1400"
-	uci set network.wan_usb.metric="100"
+	uci set network.wan_usb.metric="20"
 	uci set network.wan_usb.defaultroute="0"
 elif [ -z "$(uci -q get network.wan_usb.mtu)" ]; then
 	uci set network.wan_usb.mtu="1400"
@@ -245,7 +303,7 @@ if ! uci get network.wan_usb6 >/dev/null 2>&1; then
 	uci set network.wan_usb6.proto="dhcpv6"
 	uci set network.wan_usb6.reqaddress="try"
 	uci set network.wan_usb6.reqprefix="auto"
-	uci set network.wan_usb6.metric="100"
+	uci set network.wan_usb6.metric="20"
 fi
 uci commit network
 
@@ -256,12 +314,13 @@ if uci get usb_wan.usb0 >/dev/null 2>&1; then
 fi
 
 # Ensure wan_usb, wan_usb6 & usb_flow_guard include are registered in firewall (idempotent)
-if uci get firewall.@zone[1] >/dev/null 2>&1; then
-	if ! uci -q get firewall.@zone[1].network | grep -qw "wan_usb"; then
-		uci add_list firewall.@zone[1].network="wan_usb" 2>/dev/null || true
+_wan_z=$(fw_find_zone_by_name "wan" 2>/dev/null || echo "@zone[1]")
+if uci -q get "firewall.${_wan_z}" >/dev/null 2>&1; then
+	if ! uci -q get "firewall.${_wan_z}.network" | grep -qw "wan_usb"; then
+		uci add_list "firewall.${_wan_z}.network=wan_usb" 2>/dev/null || true
 	fi
-	if ! uci -q get firewall.@zone[1].network | grep -qw "wan_usb6"; then
-		uci add_list firewall.@zone[1].network="wan_usb6" 2>/dev/null || true
+	if ! uci -q get "firewall.${_wan_z}.network" | grep -qw "wan_usb6"; then
+		uci add_list "firewall.${_wan_z}.network=wan_usb6" 2>/dev/null || true
 	fi
 fi
 if ! uci -q get firewall.usb_flow_guard >/dev/null 2>&1; then
@@ -306,7 +365,11 @@ rm -f /usr/bin/adb-wrapper
 if [ ! -s /etc/uhttpd.key ] || [ ! -s /etc/uhttpd.crt ]; then
 	_cert_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
 	[ -n "$_cert_ip" ] || _cert_ip="10.0.0.1"
+	_cert_host=$(uci -q get system.@system[0].hostname 2>/dev/null | tr -cd 'a-zA-Z0-9-' | tr 'A-Z' 'a-z')
 	_cert_san="DNS:maxnet.lan,DNS:maxnet.local,IP:${_cert_ip}"
+	if [ -n "$_cert_host" ] && [ "$_cert_host" != "maxnet" ]; then
+		_cert_san="${_cert_san},DNS:${_cert_host}.lan,DNS:${_cert_host}.local"
+	fi
 	if command -v openssl >/dev/null 2>&1; then
 		openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
 			-keyout /etc/uhttpd.key -out /etc/uhttpd.crt \
@@ -325,9 +388,12 @@ fi
 
 # Enable HTTPS + safe HTTP->HTTPS redirect by default
 if [ ! -f /etc/maxnet_security.json ]; then
+	_uold=$(umask); umask 077
 	cat <<'SEC' > /etc/maxnet_security.json
 {"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":true}
 SEC
+	chmod 600 /etc/maxnet_security.json 2>/dev/null || true
+	umask "$_uold"
 fi
 
 # Generate per-device Android ADB key if absent or invalid
@@ -337,12 +403,13 @@ if [ ! -s /root/.android/adbkey ] || ! grep -q 'BEGIN.*PRIVATE KEY' /root/.andro
 	rm -f /root/.android/adbkey /root/.android/adbkey.pub
 	export HOME=/root
 	export ADB_VENDOR_KEYS=/root/.android
+	export ADB_MDNS_OPENSCREEN=0
 	if [ -x /usr/bin/adb.real ]; then
-		/usr/bin/adb.real start-server >/dev/null 2>&1 || true
-		/usr/bin/adb.real kill-server >/dev/null 2>&1 || true
+		timeout 5 /usr/bin/adb.real start-server >/dev/null 2>&1 || true
+		timeout 5 /usr/bin/adb.real kill-server >/dev/null 2>&1 || true
 	elif command -v adb >/dev/null 2>&1; then
-		adb start-server >/dev/null 2>&1 || true
-		adb kill-server >/dev/null 2>&1 || true
+		timeout 5 adb start-server >/dev/null 2>&1 || true
+		timeout 5 adb kill-server >/dev/null 2>&1 || true
 	fi
 	chmod 600 /root/.android/adbkey 2>/dev/null || true
 	chmod 644 /root/.android/adbkey.pub 2>/dev/null || true
@@ -354,8 +421,9 @@ fi
 # Remove legacy/broken netifd relay.sh handler that causes repeater_bridge respawn loops; /etc/init.d/relayd runs natively via procd.
 rm -f /lib/netifd/proto/relay.sh 2>/dev/null || true
 
-# Ensure executable bits on MAXNET daemons, hotplug hooks, helpers, and CGI handlers
-chmod +x /etc/init.d/dufs /etc/init.d/maxnet* /etc/init.d/relayd /etc/hotplug.d/block/* /etc/hotplug.d/firmware/* /etc/hotplug.d/net/* /etc/hotplug.d/dhcp/* /etc/hotplug.d/iface/* /usr/lib/maxnet/* /www/cgi-bin/* 2>/dev/null || true
+# Ensure executable bits on MAXNET daemons, hotplug hooks, helpers, and CGI handlers (keep static HTML decoy non-executable)
+chmod +x /etc/init.d/dufs /etc/init.d/maxnet* /etc/init.d/relayd /etc/hotplug.d/block/* /etc/hotplug.d/firmware/* /etc/hotplug.d/net/* /etc/hotplug.d/dhcp/* /etc/hotplug.d/iface/* /etc/hotplug.d/ieee80211/* /usr/lib/maxnet/* /www/cgi-bin/* 2>/dev/null || true
+chmod 644 /www/cgi-bin/*.html 2>/dev/null || true
 
 # Ensure legacy unauthenticated ttyd daemon stays disabled; MAXNET serves authenticated PTY terminal via maxnet_wsd
 [ -x /etc/init.d/ttyd ] && /etc/init.d/ttyd disable 2>/dev/null && /etc/init.d/ttyd stop 2>/dev/null || true
@@ -367,7 +435,7 @@ done
 
 # Generate baseline topology map if missing
 if [ ! -s /etc/topology_layers.json ] && [ -x /usr/bin/topology_auto_detect.sh ]; then
-	( /usr/bin/topology_auto_detect.sh > /etc/topology_layers.json.tmp 2>/dev/null && [ -s /etc/topology_layers.json.tmp ] && mv -f /etc/topology_layers.json.tmp /etc/topology_layers.json ) &
+	( /usr/bin/topology_auto_detect.sh > /etc/topology_layers.json.tmp 2>/dev/null && [ -s /etc/topology_layers.json.tmp ] && mv -f /etc/topology_layers.json.tmp /etc/topology_layers.json ) </dev/null >/dev/null 2>&1 &
 fi
 # Preserve user Samba enable/disable preference across upgrades; disable by default on clean factory install
 if [ -f /etc/maxnet_smb_manual_off ] || [ "$(uci -q get samba4.@samba[0].enabled)" = "0" ]; then
@@ -416,29 +484,19 @@ done
 [ -f /tmp/hosts/devices.hosts ] && grep -qE 'usb[0-9]|10\.0\.0\.20[1-9]' /tmp/hosts/devices.hosts 2>/dev/null && : > /tmp/hosts/devices.hosts
 
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
-type sync_router_identity_hosts >/dev/null 2>&1 && sync_router_identity_hosts
-type sync_ap_brport_defaults >/dev/null 2>&1 && sync_ap_brport_defaults
-
-# Lock deterministic factory br-lan MAC on Qualcomm IPQ95xx boards with random PPE MAC
-# so IPv6 Link-Local Gateway (fe80::...) stays constant across reboots and Mesh clients don't hit dead RA ECMP routes.
+# Lock deterministic factory br-lan MAC on Qualcomm IPQ95xx boards BEFORE identity/Avahi/Wi-Fi sync
 _br_dev_sec=$(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.name='br-lan'$/\1/p" | head -n 1)
 [ -n "$_br_dev_sec" ] || _br_dev_sec="@device[0]"
 _br_mac=$(uci -q get "network.${_br_dev_sec}.macaddr")
 if [ -z "$_br_mac" ] && [ "$(uci -q get "network.${_br_dev_sec}.name")" = "br-lan" ]; then
 	if [ "$(cat /sys/class/net/lan1/addr_assign_type 2>/dev/null || echo 0)" = "1" ] || grep -q 'ipq95' /proc/device-tree/compatible 2>/dev/null; then
-		_br_mac=$(fw_printenv -n ethaddr 2>/dev/null | grep -E '^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$' | head -n1)
-		if [ -z "$_br_mac" ] && [ -r /sys/class/ieee80211/phy0/macaddress ]; then
-			_phy_mac=$(cat /sys/class/ieee80211/phy0/macaddress 2>/dev/null)
-			case "$_phy_mac" in
-				??:??:??:??:??:??)
-					_b0=$(( (0x${_phy_mac%%:*} & 0xfc) | 0x02 ))
-					_br_mac=$(printf '%02x:%s' "$_b0" "${_phy_mac#*:}")
-					;;
-			esac
-		fi
+		_br_mac=$(type get_maxnet_permanent_mac >/dev/null 2>&1 && get_maxnet_permanent_mac 2>/dev/null || true)
 		[ -n "$_br_mac" ] && uci -q set "network.${_br_dev_sec}.macaddr=$_br_mac"
 	fi
 fi
+
+type sync_router_identity_hosts >/dev/null 2>&1 && sync_router_identity_hosts
+type sync_ap_brport_defaults >/dev/null 2>&1 && sync_ap_brport_defaults
 
 # Refresh firmware-managed sysctl, rc.local, and carrier nft rules from /rom
 # (OpenWrt keep.d preserves old conffiles across sysupgrade; overwrite with ROM defaults)
@@ -448,18 +506,41 @@ done
 [ -z "$(uci -q get network.wan_usb.mtu)" ] && uci -q set network.wan_usb.mtu='1400' 2>/dev/null || true
 uci -q commit network 2>/dev/null || true
 uci -q commit firewall 2>/dev/null || true
-[ -f /etc/sysctl.conf ] && sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
+[ -f /etc/sysctl.conf ] && sysctl -e -p /etc/sysctl.conf >/dev/null 2>&1 || true
 
 [ -x /etc/init.d/dbus ] && /etc/init.d/dbus disable 2>/dev/null || true
-[ -x /etc/init.d/avahi-daemon ] && /etc/init.d/avahi-daemon enable 2>/dev/null && /etc/init.d/avahi-daemon restart 2>/dev/null || true
+# Only enable wsdd2 when Samba4 shares are enabled (saves resident RAM & avoids unneeded -1000 daemon)
+if [ -x /etc/init.d/wsdd2 ] && [ "$(uci -q get samba4.@samba[0].enabled)" != "1" ]; then
+    /etc/init.d/wsdd2 disable 2>/dev/null || true
+    /etc/init.d/wsdd2 stop 2>/dev/null || true
+fi
+# Only start avahi-daemon when dbus isn't required or dbus is running
+if [ -x /etc/init.d/avahi-daemon ]; then
+    if [ -x /usr/sbin/avahi-daemon ] && grep -q 'enable-dbus=no' /etc/avahi/avahi-daemon.conf 2>/dev/null; then
+        /etc/init.d/avahi-daemon enable 2>/dev/null && /etc/init.d/avahi-daemon restart 2>/dev/null || true
+    fi
+fi
 [ -x /etc/init.d/maxnet-tune ] && /etc/init.d/maxnet-tune enable 2>/dev/null && /etc/init.d/maxnet-tune start 2>/dev/null || true
 
-# Default auto-update enabled (opt-out only when explicitly "0") + background cron + OTA boot health guard
-[ -f /etc/maxnet_auto_update ] || echo "1" > /etc/maxnet_auto_update
+# Default auto-update OFF (opt-in only when explicitly "1") + background cron + OTA boot health guard
+[ -f /etc/maxnet_auto_update ] || echo "0" > /etc/maxnet_auto_update
 mkdir -p /etc/crontabs
 grep -q '/usr/bin/maxnet_auto_update.sh' /etc/crontabs/root 2>/dev/null || \
     echo '15 */6 * * * /usr/bin/maxnet_auto_update.sh >/dev/null 2>&1' >> /etc/crontabs/root
 [ -x /etc/init.d/cron ] && /etc/init.d/cron enable 2>/dev/null && /etc/init.d/cron restart 2>/dev/null || true
 [ -x /etc/init.d/maxnet_ota_guard ] && /etc/init.d/maxnet_ota_guard enable 2>/dev/null || true
+
+# Default Home View mode & user_configured flag (standardize section type 'settings' to match system_settings CGI & mesh.go)
+uci -q set system.maxnet_settings='settings' 2>/dev/null || true
+if [ -z "$(uci -q get system.maxnet_settings.main_page_mode)" ]; then
+    uci -q set system.maxnet_settings.main_page_mode='custom' 2>/dev/null || true
+fi
+if [ -z "$(uci -q get system.maxnet_settings.user_configured)" ]; then
+    uci -q set system.maxnet_settings.user_configured='0' 2>/dev/null || true
+fi
+uci -q commit system 2>/dev/null || true
+
+# Enable multi-hotspot auto-failover service for Repeater / WISP modes
+[ -x /etc/init.d/maxnet-hotspot-failover ] && /etc/init.d/maxnet-hotspot-failover enable 2>/dev/null || true
 
 exit 0

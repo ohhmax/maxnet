@@ -1,5 +1,10 @@
 #!/bin/sh
 # ==============================================================================
+# MAXNET Router OS — pkg_discovery
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# ==============================================================================
 # MAXNET UNIVERSAL OPENWRT PACKAGE & SERVICE DISCOVERY ENGINE
 # Dynamically inspects APK / OPKG metadata, /etc/init.d, procd/ubus, UCI/config,
 # and netifd VPN interfaces using /etc/maxnet_pkg_registry.json capabilities.

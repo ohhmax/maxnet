@@ -1,0 +1,145 @@
+<!-- MAXNET Router OS — Panel: acc-webhooks | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- WEBHOOKS & ALERT FORWARDING SETTING PANEL -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-webhooks">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-webhooks')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#0ea5e9;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+              </div>
+              <span class="acc-main-title">Webhooks</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge emerald" id="webhookStatusBadge">ONLINE</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <!-- MASTER TOGGLE -->
+              <div class="setting-section-header">Master Forwarding Control</div>
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Webhook Alerts Forwarding</span>
+                  <span class="setting-label-sub" id="dispWebhookMasterSub">Forward system alerts and event notifications externally</span>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="webhookMasterToggle" checked onchange="saveWebhooksConfig()">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- TELEGRAM INTEGRATION -->
+              <div class="setting-section-divider"></div>
+              <div class="setting-section-header">Telegram Bot Forwarding</div>
+
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Telegram Alerts</span>
+                  <span class="setting-label-sub" id="dispTgStatusSub">Forward alerts directly to your Telegram chat or channel</span>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="tgEnableToggle" onchange="saveWebhooksConfig()">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('webhook_tg_token')">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Telegram Bot Token</span>
+                  <span class="setting-label-sub" id="disp_webhook_tg_token">Click to configure Bot Token from @BotFather</span>
+                </div>
+                <div class="setting-arrow-col">
+                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+
+              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('webhook_tg_chat_id')">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Telegram Chat ID</span>
+                  <span class="setting-label-sub" id="disp_webhook_tg_chat_id">Click to configure Chat or Channel ID</span>
+                </div>
+                <div class="setting-control-col" style="display:flex; align-items:center; gap:8px;">
+                  <button type="button" class="round-action-btn" title="Send Test Telegram Alert" onclick="event.stopPropagation(); testWebhookProvider('telegram', this)">
+                    <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                  </button>
+                  <div class="setting-arrow-col">
+                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </div>
+              </div>
+
+              <!-- DISCORD INTEGRATION -->
+              <div class="setting-section-divider"></div>
+              <div class="setting-section-header">Discord Webhook Forwarding</div>
+
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Discord Alerts</span>
+                  <span class="setting-label-sub" id="dispDiscordStatusSub">Post router event embeds into a Discord text channel</span>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="discordEnableToggle" onchange="saveWebhooksConfig()">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('webhook_discord_url')">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Discord Webhook URL</span>
+                  <span class="setting-label-sub" id="disp_webhook_discord_url">Click to configure https://discord.com/api/webhooks/...</span>
+                </div>
+                <div class="setting-control-col" style="display:flex; align-items:center; gap:8px;">
+                  <button type="button" class="round-action-btn" title="Send Test Discord Alert" onclick="event.stopPropagation(); testWebhookProvider('discord', this)">
+                    <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                  </button>
+                  <div class="setting-arrow-col">
+                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </div>
+              </div>
+
+              <!-- NTFY.SH INTEGRATION -->
+              <div class="setting-section-divider"></div>
+              <div class="setting-section-header">ntfy.sh Push Notifications</div>
+
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">ntfy.sh Mobile Push</span>
+                  <span class="setting-label-sub" id="dispNtfyStatusSub">Simple, open HTTP push alerts to Android / iOS devices</span>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="ntfyEnableToggle" onchange="saveWebhooksConfig()">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('webhook_ntfy_url')">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">ntfy Topic URL</span>
+                  <span class="setting-label-sub" id="disp_webhook_ntfy_url">https://ntfy.sh/maxnet-alerts</span>
+                </div>
+                <div class="setting-control-col" style="display:flex; align-items:center; gap:8px;">
+                  <button type="button" class="round-action-btn" title="Send Test ntfy Alert" onclick="event.stopPropagation(); testWebhookProvider('ntfy', this)">
+                    <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                  </button>
+                  <div class="setting-arrow-col">
+                    <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </div>
+              </div>
+
+              <div style="font-size:10.5px; line-height:1.45; color:var(--text-dim); opacity:0.65; padding:10px 2px 2px;">
+                Configure your Telegram, Discord, or ntfy.sh destinations here. Choose which events trigger System Alerts or Webhooks inside <strong>Event Triggers</strong>.
+              </div>
+            </div>
+          </div>
+        </div>
+

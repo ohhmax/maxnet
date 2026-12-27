@@ -1,3 +1,7 @@
+// MAXNET Router OS — trash
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -84,12 +88,14 @@ func loadTrashEntriesLocked(root string) []trashEntry {
 		return nil
 	}
 	var list []trashEntry
-	_ = json.Unmarshal(data, &list)
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil
+	}
 	tdir := trashDirForRoot(root)
 	var active []trashEntry
 	changed := false
 	for _, it := range list {
-		if it.ID == "" || it.TrashName == "" || strings.Contains(it.TrashName, "/") || strings.Contains(it.TrashName, "..") {
+		if it.ID == "" || it.TrashName == "" || it.TrashName == "." || strings.Contains(it.TrashName, "/") || strings.Contains(it.TrashName, "..") {
 			changed = true
 			continue
 		}
@@ -197,7 +203,7 @@ func handleFileTrashList(w http.ResponseWriter, r *http.Request) {
 		writeZipJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if !authorizeDufsOrSessionRequest(r) {
+	if !authorizeNonGuestStorageRequest(r) {
 		writeZipJSONError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
@@ -269,7 +275,7 @@ func handleFileTrashMove(w http.ResponseWriter, r *http.Request) {
 		writeZipJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if !authorizeDufsOrSessionRequest(r) {
+	if !authorizeShareWriteRequest(r, true) {
 		writeZipJSONError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
@@ -350,7 +356,11 @@ func handleFileTrashMove(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		var rawID [6]byte
-		_, _ = rand.Read(rawID[:])
+		if _, rErr := rand.Read(rawID[:]); rErr != nil {
+			failed++
+			lastErr = "Failed to generate Recycle Bin item ID"
+			continue
+		}
 		id := hex.EncodeToString(rawID[:])
 		base := sanitizeHeaderFilename(filepath.Base(normRel))
 		if base == "" {
@@ -420,7 +430,7 @@ func handleFileTrashRestore(w http.ResponseWriter, r *http.Request) {
 		writeZipJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if !authorizeDufsOrSessionRequest(r) {
+	if !authorizeShareWriteRequest(r, false) {
 		writeZipJSONError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
@@ -539,7 +549,7 @@ func handleFileTrashPurge(w http.ResponseWriter, r *http.Request) {
 		writeZipJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if !authorizeDufsOrSessionRequest(r) {
+	if !authorizeShareWriteRequest(r, true) {
 		writeZipJSONError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}

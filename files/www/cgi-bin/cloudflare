@@ -1,0 +1,657 @@
+#!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — Cloudflare Tunnel CGI Controller
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+
+if [ -r /www/cgi-bin/lib/auth_check.sh ]; then
+    . /www/cgi-bin/lib/auth_check.sh
+elif [ -r "$(dirname "$0")/lib/auth_check.sh" ]; then
+    . "$(dirname "$0")/lib/auth_check.sh"
+else
+    exit 1
+fi
+require_auth
+
+if [ "${REQUEST_METHOD:-GET}" = "OPTIONS" ]; then
+    printf '%s\r\n' 'Content-Type: application/json' 'Cache-Control: no-cache, no-store, must-revalidate' ''
+    exit 0
+fi
+
+CONF_FILE="${CF_CONF_FILE:-/etc/maxnet_cloudflared.json}"
+TOKEN_FILE="${CF_TOKEN_FILE:-/etc/cloudflared/token}"
+CF_INIT="${CF_INIT_SCRIPT:-/etc/init.d/cloudflared}"
+CF_UCI_FILE="${CF_UCI_FILE:-/etc/config/cloudflared}"
+QUICK_PID_FILE="${CF_QUICK_PID_FILE:-/tmp/cf_quick.pid}"
+TOKEN_PID_FILE="${CF_TOKEN_PID_FILE:-/tmp/cf_token.pid}"
+QUICK_LOG_FILE="${CF_QUICK_LOG_FILE:-/tmp/cf_quick.log}"
+TOKEN_LOG_FILE="${CF_TOKEN_LOG_FILE:-/var/log/cloudflared.log}"
+VER_CACHE="${CF_VER_CACHE:-/tmp/cf_version.cache}"
+
+find_cf_bin() {
+    if [ -n "${CF_BIN_OVERRIDE:-}" ]; then
+        [ -x "$CF_BIN_OVERRIDE" ] && printf '%s' "$CF_BIN_OVERRIDE"
+        return 0
+    fi
+    if [ -x /usr/bin/cloudflared ]; then
+        printf '%s' '/usr/bin/cloudflared'
+    else
+        command -v cloudflared 2>/dev/null || true
+    fi
+}
+
+CF_BIN=$(find_cf_bin)
+CF_INSTALLED=false
+[ -n "$CF_BIN" ] && [ -x "$CF_BIN" ] && CF_INSTALLED=true
+
+json_err() {
+    jq -cn --arg msg "$1" '{status:"error",message:$msg}'
+    exit 0
+}
+
+POST_DATA="${POST_DATA:-}"
+if [ -z "$POST_DATA" ] && [ "${REQUEST_METHOD:-GET}" = "POST" ]; then
+    POST_DATA=$(read_post_body 65536 2>/dev/null || true)
+    if [ -z "$POST_DATA" ] && [ -n "${CONTENT_LENGTH:-}" ]; then
+        case "$CONTENT_LENGTH" in
+            ''|*[!0-9]*) ;;
+            *) [ "$CONTENT_LENGTH" -gt 65536 ] 2>/dev/null && {
+                printf "Status: 413 Payload Too Large\r\nContent-Type: application/json\r\nCache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
+                json_err "Request payload too large"
+            } ;;
+        esac
+    fi
+fi
+
+ACTION=$(printf '%s' "${QUERY_STRING:-}" | tr '&' '\n' | sed -n 's/^action=//p' | head -n 1)
+if [ -z "$ACTION" ] && [ -n "$POST_DATA" ]; then
+    ACTION=$(printf '%s' "$POST_DATA" | jq -r '.action // empty' 2>/dev/null || true)
+fi
+[ -z "$ACTION" ] && ACTION="status"
+
+atomic_write_secret() {
+    _dest="$1"
+    _content="$2"
+    _dir=$(dirname "$_dest")
+    [ -d "$_dir" ] || mkdir -p "$_dir" 2>/dev/null || return 1
+    _tmp="${_dir}/.$(basename "$_dest").tmp.$$"
+    _uold=$(umask)
+    umask 077
+    if printf '%s' "$_content" > "$_tmp" 2>/dev/null; then
+        chmod 600 "$_tmp" 2>/dev/null || true
+        mv -f "$_tmp" "$_dest" 2>/dev/null || { rm -f "$_tmp"; umask "$_uold"; return 1; }
+        umask "$_uold"
+        return 0
+    fi
+    rm -f "$_tmp" 2>/dev/null || true
+    umask "$_uold"
+    return 1
+}
+
+init_conf() {
+    if [ ! -s "$CONF_FILE" ] || ! jq -e 'type == "object"' "$CONF_FILE" >/dev/null 2>&1; then
+        _ab=false
+        ls /etc/rc.d/S*cloudflared >/dev/null 2>&1 && _ab=true
+        _def=$(jq -cn --argjson ab "$_ab" '{
+            enabled: false,
+            auto_boot: $ab,
+            mode: "token",
+            protocol: "auto",
+            edge_ip_version: "",
+            token: "",
+            quick_target: "https://127.0.0.1:443"
+        }')
+        atomic_write_secret "$CONF_FILE" "$_def" || true
+    fi
+}
+
+is_valid_cf_token() {
+    _t="$1"
+    [ -n "$_t" ] || return 1
+    [ "${#_t}" -ge 40 ] && [ "${#_t}" -le 4096 ] || return 1
+    case "$_t" in
+        *[!A-Za-z0-9+/=._-]*) return 1 ;;
+    esac
+    return 0
+}
+
+parse_token_meta() {
+    # Sets globals: TOK_VALID (true/false), TOK_ACC (32-hex or ""), TOK_TUN (uuid or "")
+    TOK_VALID=false
+    TOK_ACC=""
+    TOK_TUN=""
+    _tok="$1"
+    is_valid_cf_token "$_tok" || return 0
+    if command -v openssl >/dev/null 2>&1; then
+        _dec=$(printf '%s' "$_tok" | tr '_-' '/+' | {
+            IFS= read -r _b64
+            _rem=$(( ${#_b64} % 4 ))
+            [ "$_rem" -eq 2 ] && _b64="${_b64}=="
+            [ "$_rem" -eq 3 ] && _b64="${_b64}="
+            printf '%s' "$_b64"
+        } | openssl base64 -d -A 2>/dev/null || true)
+        if [ -n "$_dec" ] && printf '%s' "$_dec" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            _a=$(printf '%s' "$_dec" | jq -r '.a // empty' 2>/dev/null || true)
+            _u=$(printf '%s' "$_dec" | jq -r '.t // empty' 2>/dev/null || true)
+            if printf '%s' "$_a" | grep -Eq '^[0-9a-fA-F]{32}$' && \
+               printf '%s' "$_u" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
+                TOK_VALID=true
+                TOK_ACC="$_a"
+                TOK_TUN="$_u"
+            fi
+        fi
+    fi
+}
+
+is_valid_quick_target() {
+    _u="$1"
+    _nl=$(printf '\nX'); _nl="${_nl%X}"
+    _cr=$(printf '\r')
+    case "$_u" in
+        ''|*"$_nl"*|*"$_cr"*|*' '*|*'	'*|*\'*|*\"*|*\;*|*\|*|*\`*|*\$*) return 1 ;;
+        http://*|https://*) ;;
+        *) return 1 ;;
+    esac
+    [ "${#_u}" -le 256 ] || return 1
+    _rest="${_u#http://}"
+    _rest="${_rest#https://}"
+    _hp="${_rest%%/*}"
+    _hp="${_hp%%\?*}"
+    _hp="${_hp%%#*}"
+    case "$_hp" in
+        *@*) return 1 ;;
+        \[*\]:*) _host="${_hp%%]:*}]"; _host="${_host#[}"; _host="${_host%]}"; _port="${_hp##*]:}" ;;
+        \[*\]) _host="${_hp#[}"; _host="${_host%]}"; _port="" ;;
+        *:*) _host="${_hp%:*}"; _port="${_hp##*:}" ;;
+        *) _host="$_hp"; _port="" ;;
+    esac
+    [ -n "$_host" ] || return 1
+    if [ -n "$_port" ]; then
+        case "$_port" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$_port" -ge 1 ] && [ "$_port" -le 65535 ] || return 1
+    fi
+    _hlc=$(printf '%s' "$_host" | tr 'A-Z' 'a-z')
+    printf '%s' "$_hlc" | grep -Eq '^[a-z0-9._:-]+$' || return 1
+    # Reject bare integer/hex/octal/shorthand IPv4 encodings (e.g. 2130706433, 127.1, 0177.0.0.1, 0x7f000001)
+    if printf '%s' "$_hlc" | grep -Eq '^[0-9a-fx.]+$'; then
+        if printf '%s' "$_hlc" | grep -Eq '^[0-9]+$|^0[0-9x]|\.(0[0-9]|0x)'; then
+            return 1
+        fi
+        if printf '%s' "$_hlc" | grep -Eq '^[0-9.]+$'; then
+            _oct_ok=$(printf '%s' "$_hlc" | awk -F. 'NF==4 && $1<=255 && $2<=255 && $3<=255 && $4<=255 {print 1}')
+            [ "$_oct_ok" = "1" ] || return 1
+        fi
+    fi
+    _is_local_target=0
+    _lan_ip=""
+    if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
+        type get_runtime_lan_ip >/dev/null 2>&1 || . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+        _lan_ip=$(get_runtime_lan_ip 2>/dev/null || true)
+    fi
+    case "$_hlc" in
+        169.254.*|0.*|0.0.0.0) return 1 ;;
+        127.*|localhost|*.localhost) _is_local_target=1 ;;
+        *:*)
+            _v6_cls=$(printf '%s\n' "$_hlc" | awk '
+                function expand(s,   a, b, l, r, nl, nr, i, n, tail, oct, out) {
+                    if (s == "" || s ~ /[^0-9a-f:.]/ || index(s, ":::") > 0) return ""
+                    if (index(s, "::") > 0) {
+                        i = index(s, "::"); l = substr(s, 1, i - 1); r = substr(s, i + 2)
+                        if (index(r, "::") > 0) return ""
+                        nl = (l == "") ? 0 : split(l, a, ":")
+                        nr = (r == "") ? 0 : split(r, b, ":")
+                    } else { nl = split(s, a, ":"); nr = 0 }
+                    n = 0; for (i = 1; i <= nl; i++) out[++n] = a[i]
+                    if (nr > 0 && index(b[nr], ".") > 0) {
+                        tail = b[nr]; nr--
+                        if (split(tail, oct, ".") != 4) return ""
+                        for (i = 1; i <= 4; i++) if (oct[i] !~ /^[0-9]+$/ || oct[i] + 0 > 255) return ""
+                        b[++nr] = sprintf("%04x", oct[1] * 256 + oct[2]); b[++nr] = sprintf("%04x", oct[3] * 256 + oct[4])
+                    } else if (nr == 0 && n > 0 && index(out[n], ".") > 0) {
+                        tail = out[n]; n--
+                        if (split(tail, oct, ".") != 4) return ""
+                        for (i = 1; i <= 4; i++) if (oct[i] !~ /^[0-9]+$/ || oct[i] + 0 > 255) return ""
+                        out[++n] = sprintf("%04x", oct[1] * 256 + oct[2]); out[++n] = sprintf("%04x", oct[3] * 256 + oct[4])
+                    }
+                    if (index(s, "::") > 0) { if (n + nr >= 8) return ""; while (n + nr < 8) out[++n] = "0000" }
+                    for (i = 1; i <= nr; i++) out[++n] = b[i]
+                    if (n != 8) return ""
+                    res = ""
+                    for (i = 1; i <= 8; i++) {
+                        if (length(out[i]) < 1 || length(out[i]) > 4 || out[i] ~ /[^0-9a-f]/) return ""
+                        while (length(out[i]) < 4) out[i] = "0" out[i]
+                        res = (i == 1) ? out[i] : res ":" out[i]
+                    }
+                    return res
+                }
+                {
+                    e = expand($0)
+                    if (e == "" || e ~ /^0000:0000:0000:0000:0000:0000:0000:0000$/ || e ~ /^0000:0000:0000:0000:0000:ffff:00/ || e ~ /^0000:0000:0000:0000:0000:ffff:a9fe:/ || e ~ /^fe[89ab]/) { print "block"; exit }
+                    if (e ~ /^0000:0000:0000:0000:0000:0000:/ || e ~ /^0000:0000:0000:0000:0000:ffff:7f/) { print "local"; exit }
+                    print "ok"
+                }
+            ')
+            [ "$_v6_cls" = "block" ] && return 1
+            [ "$_v6_cls" = "local" ] && _is_local_target=1
+            ;;
+    esac
+    [ -n "$_lan_ip" ] && [ "$_hlc" = "$(printf '%s' "$_lan_ip" | tr 'A-Z' 'a-z')" ] && _is_local_target=1
+    if [ "$_is_local_target" -eq 1 ]; then
+        case "$_port" in
+            7681|7682|8080|5001|5037|15600|5354) return 1 ;;
+        esac
+        _dp=$(jq -r '.port // 5000' /etc/dufs.json 2>/dev/null || echo 5000)
+        case "$_dp" in ''|*[!0-9]*) _dp=5000 ;; esac
+        [ "$_port" = "$((_dp + 1))" ] && return 1
+    fi
+    return 0
+}
+
+pid_is_cloudflared() {
+    _p="$1"
+    case "$_p" in ''|*[!0-9]*) return 1 ;; esac
+    [ -r "/proc/$_p/cmdline" ] || return 1
+    _cmd=$(tr '\0' ' ' < "/proc/$_p/cmdline" 2>/dev/null || true)
+    case "$_cmd" in
+        *cloudflared*) return 0 ;;
+    esac
+    return 1
+}
+
+get_active_pid() {
+    _pf="$1"
+    if [ -r "$_pf" ]; then
+        _p=$(tr -dc '0-9' < "$_pf" 2>/dev/null || true)
+        if pid_is_cloudflared "$_p"; then
+            printf '%s' "$_p"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+stop_pid_file() {
+    _pf="$1"
+    if [ -r "$_pf" ]; then
+        _p=$(tr -dc '0-9' < "$_pf" 2>/dev/null || true)
+        if pid_is_cloudflared "$_p"; then
+            kill "$_p" 2>/dev/null || true
+            _w=0
+            while [ "$_w" -lt 10 ]; do
+                pid_is_cloudflared "$_p" || break
+                sleep 0.2 2>/dev/null || sleep 1
+                _w=$((_w + 1))
+            done
+            pid_is_cloudflared "$_p" && kill -9 "$_p" 2>/dev/null || true
+        fi
+        rm -f "$_pf" 2>/dev/null || true
+    fi
+}
+
+stop_all_cf() {
+    stop_pid_file "$QUICK_PID_FILE"
+    stop_pid_file "$TOKEN_PID_FILE"
+    [ -x "$CF_INIT" ] && "$CF_INIT" stop >/dev/null 2>&1 || true
+}
+
+sync_cf_uci() {
+    _proto="$1"
+    _eip="$2"
+    [ -f "$CF_UCI_FILE" ] || return 0
+    command -v uci >/dev/null 2>&1 || return 0
+    # Keep token out of UCI so init.d never puts --token on argv
+    uci -q set cloudflared.config.enabled='0' >/dev/null 2>&1 || true
+    uci -q set cloudflared.config.token='' >/dev/null 2>&1 || true
+    uci -q set cloudflared.config.protocol="$_proto" >/dev/null 2>&1 || true
+    uci -q set cloudflared.config.edge_ip_version="$_eip" >/dev/null 2>&1 || true
+    uci -q set cloudflared.config.logfile="$TOKEN_LOG_FILE" >/dev/null 2>&1 || true
+    uci -q commit cloudflared >/dev/null 2>&1 || true
+}
+
+start_cf_from_conf() {
+    [ "$CF_INSTALLED" = "true" ] || return 1
+    _mode=$(jq -r '.mode // "token"' "$CONF_FILE" 2>/dev/null || echo "token")
+    _proto=$(jq -r '.protocol // "auto"' "$CONF_FILE" 2>/dev/null || echo "auto")
+    _eip=$(jq -r '.edge_ip_version // ""' "$CONF_FILE" 2>/dev/null || echo "")
+    _qtarget=$(jq -r '.quick_target // "https://127.0.0.1:443"' "$CONF_FILE" 2>/dev/null || echo "https://127.0.0.1:443")
+    _tok=$(jq -r '.token // ""' "$CONF_FILE" 2>/dev/null || echo "")
+
+    stop_all_cf
+    sync_cf_uci "$_proto" "$_eip"
+
+    set -- tunnel --no-autoupdate --loglevel warn
+    case "$_proto" in quic|http2|auto) set -- "$@" --protocol "$_proto" ;; esac
+    case "$_eip" in 4|6) set -- "$@" --edge-ip-version "$_eip" ;; esac
+
+    if [ "$_mode" = "quick" ]; then
+        is_valid_quick_target "$_qtarget" || _qtarget="https://127.0.0.1:443"
+        case "$_qtarget" in
+            https://127.0.0.1*|https://localhost*|https://\[::1\]*)
+                set -- "$@" --no-tls-verify
+                ;;
+        esac
+        _uold=$(umask)
+        umask 077
+        : > "$QUICK_LOG_FILE" 2>/dev/null || true
+        chmod 600 "$QUICK_LOG_FILE" 2>/dev/null || true
+        umask "$_uold"
+        GOGC=25 GOMEMLIMIT=24MiB "$CF_BIN" "$@" --url "$_qtarget" </dev/null >>"$QUICK_LOG_FILE" 2>&1 &
+        _npid=$!
+        printf '%s\n' "$_npid" > "$QUICK_PID_FILE" 2>/dev/null || true
+        return 0
+    fi
+
+    # Token mode: pass via 0600 token file (never argv or logs)
+    if is_valid_cf_token "$_tok"; then
+        atomic_write_secret "$TOKEN_FILE" "$_tok" || return 1
+        _ldir=$(dirname "$TOKEN_LOG_FILE")
+        [ -d "$_ldir" ] || mkdir -p "$_ldir" 2>/dev/null || true
+        _uold=$(umask)
+        umask 077
+        : > "$TOKEN_LOG_FILE" 2>/dev/null || true
+        chmod 600 "$TOKEN_LOG_FILE" 2>/dev/null || true
+        umask "$_uold"
+        GOGC=25 GOMEMLIMIT=24MiB "$CF_BIN" "$@" --logfile "$TOKEN_LOG_FILE" run --token-file "$TOKEN_FILE" </dev/null >/dev/null 2>&1 &
+        _npid=$!
+        printf '%s\n' "$_npid" > "$TOKEN_PID_FILE" 2>/dev/null || true
+        return 0
+    fi
+
+    # Fallback: locally-managed config.yml via init.d when present without token
+    if [ -s /etc/cloudflared/config.yml ] && grep -Eq '^[[:space:]]*tunnel:' /etc/cloudflared/config.yml 2>/dev/null && [ -x "$CF_INIT" ]; then
+        uci -q set cloudflared.config.enabled='1' >/dev/null 2>&1 || true
+        uci -q commit cloudflared >/dev/null 2>&1 || true
+        "$CF_INIT" start >/dev/null 2>&1 || return 1
+        return 0
+    fi
+    return 2
+}
+
+get_cf_version() {
+    [ "$CF_INSTALLED" = "true" ] || { printf ''; return 0; }
+    if [ -s "$VER_CACHE" ]; then
+        cat "$VER_CACHE" 2>/dev/null || true
+        return 0
+    fi
+    _v=$("$CF_BIN" --version 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+/){print $i; exit}}' || true)
+    [ -n "$_v" ] && printf '%s' "$_v" > "$VER_CACHE" 2>/dev/null || true
+    printf '%s' "$_v"
+}
+
+emit_status() {
+    init_conf
+    _enabled=$(jq -r 'if .enabled == true then "true" else "false" end' "$CONF_FILE" 2>/dev/null || echo false)
+    _mode=$(jq -r '.mode // "token"' "$CONF_FILE" 2>/dev/null || echo token)
+    [ "$_mode" = "quick" ] || _mode="token"
+    _proto=$(jq -r '.protocol // "auto"' "$CONF_FILE" 2>/dev/null || echo auto)
+    case "$_proto" in auto|quic|http2) ;; *) _proto="auto" ;; esac
+    _eip=$(jq -r '.edge_ip_version // ""' "$CONF_FILE" 2>/dev/null || echo "")
+    case "$_eip" in 4|6|"") ;; *) _eip="" ;; esac
+    _qtarget=$(jq -r '.quick_target // "https://127.0.0.1:443"' "$CONF_FILE" 2>/dev/null || echo "https://127.0.0.1:443")
+    _tok=$(jq -r '.token // ""' "$CONF_FILE" 2>/dev/null || echo "")
+    _ab_cfg=$(jq -r 'if has("auto_boot") then (if .auto_boot == true then "true" else "false" end) else "" end' "$CONF_FILE" 2>/dev/null || echo "")
+    if [ -n "$_ab_cfg" ]; then
+        _auto_boot="$_ab_cfg"
+    elif ls /etc/rc.d/S*cloudflared >/dev/null 2>&1; then
+        _auto_boot=true
+    else
+        _auto_boot=false
+    fi
+
+    _has_token=false
+    _tok_hint=""
+    TOK_VALID=false
+    TOK_ACC=""
+    TOK_TUN=""
+    if [ -n "$_tok" ]; then
+        _has_token=true
+        _tok_hint="${#_tok} chars"
+        parse_token_meta "$_tok"
+    fi
+
+    _running=false
+    _quick_running=false
+    _pid=0
+    if [ "$CF_INSTALLED" = "true" ]; then
+        _qp=$(get_active_pid "$QUICK_PID_FILE" || true)
+        _tp=$(get_active_pid "$TOKEN_PID_FILE" || true)
+        if [ -n "$_qp" ]; then
+            _running=true
+            _quick_running=true
+            _pid="$_qp"
+        elif [ -n "$_tp" ]; then
+            _running=true
+            _pid="$_tp"
+        elif command -v pgrep >/dev/null 2>&1; then
+            _gp=$(pgrep -f "$CF_BIN" 2>/dev/null | head -n 1 || true)
+            if pid_is_cloudflared "$_gp"; then
+                _running=true
+                _pid="$_gp"
+            fi
+        fi
+    fi
+
+    _log_src="$TOKEN_LOG_FILE"
+    [ "$_mode" = "quick" ] && _log_src="$QUICK_LOG_FILE"
+    _quick_url=""
+    _conn=false
+    _edge_cnt=0
+    _act_proto=""
+    _edge_locs=""
+    _act_ip=""
+    _last_err=""
+
+    if [ -r "$QUICK_LOG_FILE" ] && [ "$_mode" = "quick" ]; then
+        _quick_url=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' "$QUICK_LOG_FILE" 2>/dev/null | tail -n 1 || true)
+    fi
+
+    if [ -r "$_log_src" ]; then
+        _tail=$(tail -n 80 "$_log_src" 2>/dev/null || true)
+        _reg_lines=$(printf '%s\n' "$_tail" | grep 'Registered tunnel connection' || true)
+        if [ -n "$_reg_lines" ] && [ "$_running" = "true" ]; then
+            _conn=true
+            _edge_cnt=$(printf '%s\n' "$_reg_lines" | sed -n 's/.*connIndex=\([0-9]*\).*/\1/p' | sort -u | wc -l | tr -dc '0-9')
+            [ "${_edge_cnt:-0}" -eq 0 ] && _edge_cnt=1
+            _act_proto=$(printf '%s\n' "$_reg_lines" | tail -n 1 | sed -n 's/.*protocol=\([a-zA-Z0-9]*\).*/\1/p' || true)
+            _edge_locs=$(printf '%s\n' "$_reg_lines" | sed -n 's/.*location=\([a-zA-Z0-9]*\).*/\1/p' | sort -u | awk 'NR>1{printf ","}{printf "%s",$0}' 2>/dev/null || true)
+            _act_ip=$(printf '%s\n' "$_reg_lines" | tail -n 1 | sed -n 's/.*ip=\([0-9a-fA-F.:]*\).*/\1/p' || true)
+        fi
+        if [ "$_conn" != "true" ]; then
+            _last_err=$(printf '%s\n' "$_tail" | grep -iE ' ERR |error=' | tail -n 1 | sed -E 's/(token|eyJ)[A-Za-z0-9+/=._-]+/[REDACTED]/g; s/.*"message":"([^"]*)".*/\1/' | cut -c 1-160 || true)
+        fi
+    fi
+
+    [ "$_mode" = "quick" ] && [ "$_conn" = "true" ] && [ -z "$_quick_url" ] && _conn=false
+
+    _ver=$(get_cf_version)
+
+    jq -cn \
+        --argjson installed "$CF_INSTALLED" \
+        --argjson running "$_running" \
+        --argjson quick_running "$_quick_running" \
+        --argjson enabled "$_enabled" \
+        --argjson auto_boot "$_auto_boot" \
+        --arg mode "$_mode" \
+        --arg protocol "$_proto" \
+        --arg edge_ip_version "$_eip" \
+        --argjson has_token "$_has_token" \
+        --argjson token_valid "$TOK_VALID" \
+        --arg token_hint "$_tok_hint" \
+        --arg account_id "$TOK_ACC" \
+        --arg tunnel_id "$TOK_TUN" \
+        --argjson tunnel_connected "$_conn" \
+        --argjson edge_count "${_edge_cnt:-0}" \
+        --arg active_protocol "$_act_proto" \
+        --arg edge_locations "$_edge_locs" \
+        --arg active_ip "$_act_ip" \
+        --arg last_error "$_last_err" \
+        --arg quick_target "$_qtarget" \
+        --arg quick_url "$_quick_url" \
+        --arg version "$_ver" \
+        --argjson pid "${_pid:-0}" \
+        '{
+            status: "ok",
+            installed: $installed,
+            running: $running,
+            quick_running: $quick_running,
+            enabled: $enabled,
+            auto_boot: $auto_boot,
+            mode: $mode,
+            protocol: $protocol,
+            edge_ip_version: $edge_ip_version,
+            has_token: $has_token,
+            token_valid: $token_valid,
+            token_hint: $token_hint,
+            account_id: $account_id,
+            tunnel_id: $tunnel_id,
+            tunnel_connected: $tunnel_connected,
+            edge_count: $edge_count,
+            active_protocol: $active_protocol,
+            edge_locations: $edge_locations,
+            active_ip: $active_ip,
+            last_error: $last_error,
+            quick_target: $quick_target,
+            quick_url: $quick_url,
+            version: $version,
+            pid: $pid
+        }'
+}
+
+case "$ACTION" in
+    save|control|auto_boot) require_post_method ;;
+esac
+printf '%s\r\n' 'Content-Type: application/json' 'Cache-Control: no-cache, no-store, must-revalidate' ''
+
+case "$ACTION" in
+    status)
+        emit_status
+        ;;
+
+    save)
+        require_post_method
+        init_conf
+        [ -n "$POST_DATA" ] && printf '%s' "$POST_DATA" | jq -e 'type == "object"' >/dev/null 2>&1 || json_err "Invalid JSON payload"
+
+        _cur_en=$(jq -r 'if .enabled == true then "true" else "false" end' "$CONF_FILE" 2>/dev/null || echo false)
+        _cur_mode=$(jq -r '.mode // "token"' "$CONF_FILE" 2>/dev/null || echo token)
+        _cur_proto=$(jq -r '.protocol // "auto"' "$CONF_FILE" 2>/dev/null || echo auto)
+        _cur_eip=$(jq -r '.edge_ip_version // ""' "$CONF_FILE" 2>/dev/null || echo "")
+        _cur_qt=$(jq -r '.quick_target // "https://127.0.0.1:443"' "$CONF_FILE" 2>/dev/null || echo "https://127.0.0.1:443")
+        _cur_tok=$(jq -r '.token // ""' "$CONF_FILE" 2>/dev/null || echo "")
+        _cur_ab=$(jq -r 'if .auto_boot == true then "true" else "false" end' "$CONF_FILE" 2>/dev/null || echo false)
+
+        _new_en=$(printf '%s' "$POST_DATA" | jq -r --arg d "$_cur_en" 'if has("enabled") then (if .enabled == true or .enabled == 1 or .enabled == "1" then "true" else "false" end) else $d end' 2>/dev/null)
+        _new_mode=$(printf '%s' "$POST_DATA" | jq -r --arg d "$_cur_mode" 'if has("mode") then (.mode | tostring) else $d end' 2>/dev/null)
+        _new_proto=$(printf '%s' "$POST_DATA" | jq -r --arg d "$_cur_proto" 'if has("protocol") then (.protocol | tostring) else $d end' 2>/dev/null)
+        _new_eip=$(printf '%s' "$POST_DATA" | jq -r --arg d "$_cur_eip" 'if has("edge_ip_version") then (.edge_ip_version | tostring) else $d end' 2>/dev/null)
+        _new_qt=$(printf '%s' "$POST_DATA" | jq -r --arg d "$_cur_qt" 'if has("quick_target") then (.quick_target | tostring) else $d end' 2>/dev/null)
+        _clr_tok=$(printf '%s' "$POST_DATA" | jq -r 'if .clear_token == true then "true" else "false" end' 2>/dev/null)
+        _has_new_tok=$(printf '%s' "$POST_DATA" | jq -r 'if has("token") and (.token | type == "string") and ((.token | length) > 0) then "true" else "false" end' 2>/dev/null)
+
+        case "$_new_mode" in token|quick) ;; *) json_err "Mode must be token or quick" ;; esac
+        case "$_new_proto" in auto|quic|http2) ;; *) json_err "Protocol must be auto, quic, or http2" ;; esac
+        case "$_new_eip" in ""|4|6|auto) [ "$_new_eip" = "auto" ] && _new_eip="" ;; *) json_err "Edge IP version must be auto, 4, or 6" ;; esac
+        is_valid_quick_target "$_new_qt" || json_err "Invalid quick tunnel target URL"
+
+        _tok_present=false
+        [ -n "$_cur_tok" ] && _tok_present=true
+        [ "$_clr_tok" = "true" ] && _tok_present=false
+        if [ "$_has_new_tok" = "true" ]; then
+            _cand=$(printf '%s' "$POST_DATA" | jq -r '.token' 2>/dev/null || true)
+            is_valid_cf_token "$_cand" || json_err "Invalid Cloudflare tunnel token format"
+            _tok_present=true
+        fi
+        if [ "$_new_en" = "true" ] && [ "$_new_mode" = "token" ] && [ "$_tok_present" != "true" ]; then
+            if [ ! -s /etc/cloudflared/config.yml ] || ! grep -Eq '^[[:space:]]*tunnel:' /etc/cloudflared/config.yml 2>/dev/null; then
+                json_err "Save a valid Cloudflare tunnel token before enabling"
+            fi
+        fi
+
+        if [ "$_clr_tok" = "true" ]; then
+            _next_json=$(jq -c \
+                --argjson enabled "$_new_en" \
+                --argjson auto_boot "$_cur_ab" \
+                --arg mode "$_new_mode" \
+                --arg protocol "$_new_proto" \
+                --arg edge_ip_version "$_new_eip" \
+                --arg quick_target "$_new_qt" \
+                '{enabled:$enabled,auto_boot:$auto_boot,mode:$mode,protocol:$protocol,edge_ip_version:$edge_ip_version,token:"",quick_target:$quick_target}' "$CONF_FILE" 2>/dev/null || true)
+            rm -f "$TOKEN_FILE" 2>/dev/null || true
+        elif [ "$_has_new_tok" = "true" ]; then
+            _cand=$(printf '%s' "$POST_DATA" | jq -r '.token' 2>/dev/null || true)
+            is_valid_cf_token "$_cand" || json_err "Invalid Cloudflare tunnel token format"
+            _next_json=$(printf '%s' "$_cand" | jq -Rsc \
+                --argjson enabled "$_new_en" \
+                --argjson auto_boot "$_cur_ab" \
+                --arg mode "$_new_mode" \
+                --arg protocol "$_new_proto" \
+                --arg edge_ip_version "$_new_eip" \
+                --arg quick_target "$_new_qt" \
+                '{enabled:$enabled,auto_boot:$auto_boot,mode:$mode,protocol:$protocol,edge_ip_version:$edge_ip_version,token:.,quick_target:$quick_target}' 2>/dev/null || true)
+        else
+            _next_json=$(jq -c \
+                --argjson enabled "$_new_en" \
+                --argjson auto_boot "$_cur_ab" \
+                --arg mode "$_new_mode" \
+                --arg protocol "$_new_proto" \
+                --arg edge_ip_version "$_new_eip" \
+                --arg quick_target "$_new_qt" \
+                '{enabled:$enabled,auto_boot:$auto_boot,mode:$mode,protocol:$protocol,edge_ip_version:$edge_ip_version,token:(.token // ""),quick_target:$quick_target}' "$CONF_FILE" 2>/dev/null || true)
+        fi
+        [ -n "$_next_json" ] && atomic_write_secret "$CONF_FILE" "$_next_json" || json_err "Failed to save Cloudflare configuration"
+        sync_cf_uci "$_new_proto" "$_new_eip"
+
+        if [ "$CF_INSTALLED" = "true" ]; then
+            if [ "$_new_en" = "true" ]; then
+                start_cf_from_conf || json_err "Failed to start cloudflared service"
+            else
+                stop_all_cf
+            fi
+        fi
+        emit_status
+        ;;
+
+    control)
+        require_post_method
+        init_conf
+        [ -n "$POST_DATA" ] && printf '%s' "$POST_DATA" | jq -e 'type == "object"' >/dev/null 2>&1 || json_err "Invalid JSON payload"
+        _op=$(printf '%s' "$POST_DATA" | jq -r '.op // "restart"' 2>/dev/null)
+        case "$_op" in start|stop|restart) ;; *) json_err "Control op must be start, stop, or restart" ;; esac
+        [ "$CF_INSTALLED" = "true" ] || json_err "cloudflared is not installed"
+
+        if [ "$_op" = "stop" ]; then
+            _next_json=$(jq -c '.enabled = false' "$CONF_FILE" 2>/dev/null || true)
+            [ -n "$_next_json" ] && atomic_write_secret "$CONF_FILE" "$_next_json" || true
+            stop_all_cf
+        else
+            start_cf_from_conf || json_err "Failed to start cloudflared (check token or mode)"
+            _next_json=$(jq -c '.enabled = true' "$CONF_FILE" 2>/dev/null || true)
+            [ -n "$_next_json" ] && atomic_write_secret "$CONF_FILE" "$_next_json" || true
+        fi
+        emit_status
+        ;;
+
+    auto_boot)
+        require_post_method
+        init_conf
+        _ab_raw=$(printf '%s' "$POST_DATA" | jq -r 'if has("enabled") then (.enabled | tostring) else "" end' 2>/dev/null)
+        if [ "$_ab_raw" = "true" ] || [ "$_ab_raw" = "1" ]; then
+            _ab_val=true
+        elif [ "$_ab_raw" = "false" ] || [ "$_ab_raw" = "0" ]; then
+            _ab_val=false
+        else
+            json_err "enabled boolean required"
+        fi
+        # Always keep upstream init.d disabled so it never duplicates or puts --token on argv;
+        # rc.local starts cloudflared safely from /etc/maxnet_cloudflared.json when enabled && auto_boot.
+        [ -x "$CF_INIT" ] && "$CF_INIT" disable >/dev/null 2>&1 || true
+        _next_json=$(jq -c --argjson ab "$_ab_val" '.auto_boot = $ab' "$CONF_FILE" 2>/dev/null || true)
+        [ -n "$_next_json" ] && atomic_write_secret "$CONF_FILE" "$_next_json" || true
+        jq -cn --argjson auto_boot "$_ab_val" '{status:"ok",auto_boot:$auto_boot}'
+        ;;
+
+    *)
+        json_err "Unknown cloudflare action"
+        ;;
+esac

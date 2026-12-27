@@ -11,6 +11,36 @@ import re
 import sys
 
 DEVICE_BLOCKS = {
+    "jiorouter_ax6000-jidu6101": """
+define Device/jiorouter_ax6000-jidu6101
+  DEVICE_VENDOR := JioRouter
+  DEVICE_MODEL := AX6000
+  DEVICE_VARIANT := JIDU6101
+  DEVICE_DTS := mt7986a-jiorouter-ax6000-jidu6101
+  DEVICE_DTS_DIR := ../dts
+  DEVICE_PACKAGES := kmod-usb3 kmod-mt7915e kmod-mt7986-firmware mt7986-wo-firmware
+  UBINIZE_OPTS := -E 5
+  UBOOTENV_IN_UBI :=
+  KERNEL_IN_UBI := 1
+  BLOCKSIZE := 128k
+  PAGESIZE := 2048
+  IMAGES += factory.ubi
+  IMAGE/factory.ubi := append-ubi
+  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
+  SUPPORTED_DEVICES := jiorouter,ax6000-jidu6101 jio,jidu6101
+endef
+TARGET_DEVICES += jiorouter_ax6000-jidu6101
+""".strip(),
+    "jiorouter_ax6000-jidu6j01": """
+define Device/jiorouter_ax6000-jidu6j01
+  $(call Device/jiorouter_ax6000-jidu6101)
+  DEVICE_VARIANT := JIDU6J01
+  DEVICE_DTS := mt7986a-jiorouter-ax6000-jidu6j01
+  DEVICE_DTS_DIR := ../dts
+  SUPPORTED_DEVICES := jiorouter,ax6000-jidu6j01 jiorouter,ax6000-jidu6601 jio,jidu6601 jiorouter,ax6000-jidu6701 jio,jidu6701 jiorouter,ax6000-jidu6201 jio,jidu6201
+endef
+TARGET_DEVICES += jiorouter_ax6000-jidu6j01
+""".strip(),
     "jiorouter_ax6000-jidu6801": """
 define Device/jiorouter_ax6000-jidu6801
   $(call Device/jiorouter_ax6000-jidu6101)
@@ -30,23 +60,6 @@ define Device/jiorouter_ax6000-jidu6401
   SUPPORTED_DEVICES := jiorouter,ax6000-jidu6401 jio,jidu6401
 endef
 TARGET_DEVICES += jiorouter_ax6000-jidu6401
-""".strip(),
-    "jiorouter_ax6000-jidu6101": """
-define Device/jiorouter_ax6000-jidu6101
-  DEVICE_VENDOR := JioRouter
-  DEVICE_MODEL := AX6000
-  DEVICE_VARIANT := JIDU6101
-  DEVICE_DTS := mt7986a-jiorouter-ax6000-jidu6101
-  DEVICE_DTS_DIR := ../dts
-  DEVICE_PACKAGES := kmod-usb3 kmod-mt7915e kmod-mt7986-firmware mt7986-wo-firmware
-  UBINIZE_OPTS := -E 5
-  UBOOTENV_IN_UBI := 1
-  BLOCKSIZE := 128k
-  PAGESIZE := 2048
-  IMAGE/sysupgrade.bin := sysupgrade-tar | append-metadata
-  SUPPORTED_DEVICES := jiorouter,ax6000-jidu6101 jio,jidu6101
-endef
-TARGET_DEVICES += jiorouter_ax6000-jidu6101
 """.strip(),
 }
 
@@ -90,30 +103,100 @@ def _update_file(path: Path, transform) -> bool:
     return True
 
 
+def _upsert_supported_devices(content: str, dev_id: str, required_token: str, supported_line: str) -> str:
+    """Update SUPPORTED_DEVICES strictly inside define Device/<dev_id> ... endef."""
+    pattern = re.compile(rf"(define Device/{re.escape(dev_id)}\b[^\n]*\n)(.*?)(\nendef\b)", re.DOTALL)
+
+    def repl(match):
+        header, body, footer = match.group(1), match.group(2), match.group(3)
+        if required_token in body:
+            return match.group(0)
+        if re.search(r"^[ \t]*SUPPORTED_DEVICES\s*:?=[^\n]*$", body, flags=re.MULTILINE):
+            new_body = re.sub(
+                r"^[ \t]*SUPPORTED_DEVICES\s*:?=[^\n]*$",
+                f"  {supported_line}",
+                body,
+                count=1,
+                flags=re.MULTILINE,
+            )
+        else:
+            new_body = f"{body.rstrip()}\n  {supported_line}"
+        return f"{header}{new_body}{footer}"
+
+    return pattern.sub(repl, content, count=1)
+
+
+def _strip_make_comments(text: str) -> str:
+    return "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+
+
+def _ensure_factory_ubi(content: str, dev_id: str) -> str:
+    """Ensure MTK NAND device block emits factory.ubi alongside sysupgrade.bin and initramfs.itb."""
+    pattern = re.compile(rf"(define Device/{re.escape(dev_id)}\b[^\n]*\n)(.*?)(\nendef\b)", re.DOTALL)
+
+    def repl(match):
+        header, body, footer = match.group(1), match.group(2), match.group(3)
+        code = _strip_make_comments(body)
+        # Skip blocks inheriting jidu6101 (already defines KERNEL_IN_UBI, factory.ubi, and clears UBOOTENV_IN_UBI)
+        if dev_id != "jiorouter_ax6000-jidu6101" and "$(call Device/jiorouter_ax6000-jidu6101)" in code:
+            return match.group(0)
+
+        new_body = body
+        # Upstream sets UBOOTENV_IN_UBI := 1 (creates ubootenv/ubootenv2 instead of u-boot-env expected by platform.sh)
+        if re.search(r"^[ \t]*UBOOTENV_IN_UBI\s*:?=[ \t]*1\b", new_body, flags=re.MULTILINE):
+            new_body = re.sub(
+                r"^[ \t]*UBOOTENV_IN_UBI\s*:?=[ \t]*1[^\n]*$",
+                "  UBOOTENV_IN_UBI :=",
+                new_body,
+                flags=re.MULTILINE,
+            )
+
+        code = _strip_make_comments(new_body)
+        add_lines = []
+        if not re.search(r"^[ \t]*UBOOTENV_IN_UBI\s*:?=", code, flags=re.MULTILINE):
+            add_lines.append("  UBOOTENV_IN_UBI :=")
+        if not re.search(r"^[ \t]*KERNEL_IN_UBI\s*:?=[ \t]*1\b", code, flags=re.MULTILINE):
+            add_lines.append("  KERNEL_IN_UBI := 1")
+        if not re.search(r"^[ \t]*IMAGES\s*\+?:?=.*\bfactory\.ubi\b", code, flags=re.MULTILINE):
+            add_lines.append("  IMAGES += factory.ubi")
+        if not re.search(r"^[ \t]*IMAGE/factory\.ubi\s*:?=", code, flags=re.MULTILINE):
+            add_lines.append("  IMAGE/factory.ubi := append-ubi")
+        if add_lines:
+            new_body = f"{new_body.rstrip()}\n" + "\n".join(add_lines)
+        return f"{header}{new_body}{footer}"
+
+    return pattern.sub(repl, content, count=1)
+
+
 def patch_filogic_mk(mk_path: Path) -> bool:
     def transform(content: str) -> str:
-        # Ensure jidu6j01 lists 6601/6701/6201 aliases cleanly without grabbing 6401/6801
-        if "jiorouter,ax6000-jidu6601" not in content and "define Device/jiorouter_ax6000-jidu6j01" in content:
-            content = re.sub(
-                r"(define Device/jiorouter_ax6000-jidu6j01[\s\S]*?)(IMAGE/sysupgrade\.bin :=[^\n]*)",
-                lambda m: f"{m.group(1)}{JIDU6J01_SUPPORTED}\n  {m.group(2)}",
+        # Ensure jidu6j01 lists 6601/6701/6201 aliases strictly within its own Device block
+        if "define Device/jiorouter_ax6000-jidu6j01" in content:
+            content = _upsert_supported_devices(
                 content,
-                count=1,
+                "jiorouter_ax6000-jidu6j01",
+                "jiorouter,ax6000-jidu6601",
+                JIDU6J01_SUPPORTED,
             )
 
-        # Ensure 6101 supports jio,jidu6101 if already defined upstream
-        if "define Device/jiorouter_ax6000-jidu6101" in content and "jio,jidu6101" not in content:
-            content = re.sub(
-                r"(define Device/jiorouter_ax6000-jidu6101[\s\S]*?)(IMAGE/sysupgrade\.bin :=[^\n]*)",
-                r"\1SUPPORTED_DEVICES := jiorouter,ax6000-jidu6101 jio,jidu6101\n  \2",
+        # Ensure 6101 supports jio,jidu6101 strictly within its own Device block
+        if "define Device/jiorouter_ax6000-jidu6101" in content:
+            content = _upsert_supported_devices(
                 content,
-                count=1,
+                "jiorouter_ax6000-jidu6101",
+                "jio,jidu6101",
+                "SUPPORTED_DEVICES := jiorouter,ax6000-jidu6101 jio,jidu6101",
             )
 
-        # Append each missing Device profile independently (upstream already defines jidu6101)
+        # Append each missing Device profile independently (upstream already defines jidu6101/jidu6j01)
         for dev_id, block in DEVICE_BLOCKS.items():
-            if f"define Device/{dev_id}" not in content:
+            if not re.search(rf"^define Device/{re.escape(dev_id)}(?:\s|$)", content, flags=re.MULTILINE):
                 content = content.rstrip() + "\n\n" + block + "\n"
+
+        # Guarantee factory.ubi generation on all Filogic JioRouter profiles (upstream or appended)
+        for dev_id in DEVICE_BLOCKS:
+            if re.search(rf"^define Device/{re.escape(dev_id)}(?:\s|$)", content, flags=re.MULTILINE):
+                content = _ensure_factory_ubi(content, dev_id)
         return content
 
     return _update_file(mk_path, transform)

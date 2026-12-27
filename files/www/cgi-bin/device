@@ -1,13 +1,14 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — device
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 require_auth
-
-echo "Content-Type: application/json"
-echo "Cache-Control: no-cache, no-store, must-revalidate"
-echo ""
 
 if [ "$REQUEST_METHOD" = "POST" ]; then
     POST_DATA=$(read_post_body 65536 2>/dev/null || printf '%s' "${POST_DATA:-}")
@@ -17,6 +18,16 @@ ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && [ -n "$POST_DATA" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 [ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | sed -n 's/.*"action"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
 [ -z "$ACTION" ] && ACTION="telemetry"
+
+case "$ACTION" in
+    import_keys|security_set|firewall_set|dufs_set|reboot|wake|sleep|lock|torch|volume|settings_tether|airplane|wireless_adb|sms_delete|app_action)
+        require_post_method
+        ;;
+esac
+
+echo "Content-Type: application/json"
+echo "Cache-Control: no-cache, no-store, must-revalidate"
+echo ""
 
 CMD_ARG=$(echo "$QUERY_STRING" | sed -n 's/^.*cmd=\([^&]*\).*$/\1/p')
 [ -z "$CMD_ARG" ] && CMD_ARG=$(echo "$POST_DATA" | sed -n 's/.*"cmd"[ ]*:[ ]*"\([^"]*\)".*/\1/p')
@@ -98,7 +109,12 @@ ensure_uhttpd_tls_cert() {
         return 0
     fi
 
+    local _host_l
+    _host_l=$(cat /proc/sys/kernel/hostname 2>/dev/null | tr -cd 'a-zA-Z0-9-' | tr 'A-Z' 'a-z' || echo "")
     san_list="DNS:maxnet.lan,DNS:maxnet.local,IP:${lan_ip}"
+    if [ -n "$_host_l" ] && [ "$_host_l" != "maxnet" ]; then
+        san_list="${san_list},DNS:${_host_l}.lan,DNS:${_host_l}.local"
+    fi
 
     rm -f "${crt}.tmp" "${key}.tmp"
     if command -v openssl >/dev/null 2>&1; then
@@ -294,7 +310,10 @@ emit_dufs_state_json() {
             auth_url_v6="$url_v6"
         fi
     fi
-    local funnel_url="" funnel_active=false
+    local funnel_url="" funnel_active=false ts_ip="" cf_url="" cf_target="" storage_ipv6_allow=true
+    if [ -S /var/run/tailscale/tailscaled.sock ]; then
+        ts_ip=$(curl -s --max-time 1 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null | jq -r '.Self.TailscaleIPs[0] // ""' 2>/dev/null || echo "")
+    fi
     if [ -s /etc/tailscale_funnel.json ] && [ -r /usr/lib/maxnet/tailscale_funnel.sh ]; then
         . /usr/lib/maxnet/tailscale_funnel.sh 2>/dev/null || true
         local f_json
@@ -302,6 +321,21 @@ emit_dufs_state_json() {
         funnel_active=$(printf '%s' "$f_json" | jq -r '.active // false' 2>/dev/null || echo false)
         [ "$funnel_active" = "true" ] && funnel_url=$(printf '%s' "$f_json" | jq -r '.public_url // ""' 2>/dev/null || echo "")
     fi
+    if [ -s /etc/maxnet_cloudflared.json ] && [ -r /tmp/cf_quick.log ]; then
+        local cf_mode
+        cf_mode=$(jq -r '.mode // "token"' /etc/maxnet_cloudflared.json 2>/dev/null || echo "token")
+        if [ "$cf_mode" = "quick" ] && [ -r /tmp/cf_quick.pid ]; then
+            local cf_pid
+            cf_pid=$(cat /tmp/cf_quick.pid 2>/dev/null || echo "")
+            if [ -n "$cf_pid" ] && kill -0 "$cf_pid" 2>/dev/null; then
+                cf_target=$(jq -r '.quick_target // ""' /etc/maxnet_cloudflared.json 2>/dev/null || echo "")
+                cf_url=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/cf_quick.log 2>/dev/null | head -n 1 || true)
+            fi
+        fi
+    fi
+    [ "$(uci -q get firewall.maxnet_storage_v6.enabled || echo 1)" = "0" ] && storage_ipv6_allow=false
+    local host_addrs="[]"
+    host_addrs=$( { ip -o -4 addr show scope global 2>/dev/null; ip -o -6 addr show scope global 2>/dev/null; } | awk '{ if ($3 == "inet" || $3 == "inet6") { split($4, a, "/"); if (a[1] !~ /^fe80:/ && $0 !~ /deprecated/) print $2 "|" $3 "|" $4 "|" a[1]; } }' | jq -Rsc 'split("\n") | map(select(length>0) | split("|") | {iface:.[0], family:(if .[1]=="inet6" then "ipv6" else "ipv4" end), cidr:.[2], ip:.[3]})' 2>/dev/null || echo '[]' )
     jq -cn \
         --argjson enabled "$enabled_val" \
         --argjson running "$running_val" \
@@ -320,8 +354,13 @@ emit_dufs_state_json() {
         --arg quick_login_url "$quick_url" \
         --arg quick_login_url_v6 "$quick_url_v6" \
         --arg quick_token "$q_tok" \
+        --arg tailscale_ip "$ts_ip" \
         --arg funnel_url "$funnel_url" \
         --argjson funnel_active "$funnel_active" \
+        --arg cf_quick_url "$cf_url" \
+        --arg cf_quick_target "$cf_target" \
+        --argjson allow_storage_ipv6 "$storage_ipv6_allow" \
+        --argjson host_addrs "${host_addrs:-[]}" \
         --argjson drives "${drives_json:-[]}" \
         --argjson allow_upload "$allow_up" \
         --argjson allow_delete "$allow_del" \
@@ -331,7 +370,7 @@ emit_dufs_state_json() {
         --argjson has_auth "$has_auth" \
         --argjson allow_open "$allow_open" \
         --arg message "$msg" \
-        '{status:"ok",enabled:$enabled,running:$running,port:$port,path:$path,mount_path:$eff_path,custom_path:$custom_path,is_system_path:$is_system_path,mounted:$mounted,share_ip:$share_ip,share_ipv6:$share_ipv6,url:$url,url_v6:$url_v6,auth_url:$auth_url,auth_url_v6:$auth_url_v6,quick_login_url:$quick_login_url,quick_login_url_v6:$quick_login_url_v6,quick_token:$quick_token,funnel_url:$funnel_url,funnel_active:$funnel_active,drives:$drives,allow_upload:$allow_upload,allow_delete:$allow_delete,user:$user,pass:$pass,default_key:$default_key,has_auth:$has_auth,allow_open:$allow_open} + (if $message != "" then {message:$message} else {} end)'
+        '{status:"ok",enabled:$enabled,running:$running,port:$port,path:$path,mount_path:$eff_path,custom_path:$custom_path,is_system_path:$is_system_path,mounted:$mounted,share_ip:$share_ip,share_ipv6:$share_ipv6,url:$url,url_v6:$url_v6,auth_url:$auth_url,auth_url_v6:$auth_url_v6,quick_login_url:$quick_login_url,quick_login_url_v6:$quick_login_url_v6,quick_token:$quick_token,tailscale_ip:$tailscale_ip,funnel_url:$funnel_url,funnel_active:$funnel_active,cf_quick_url:$cf_quick_url,cf_quick_target:$cf_quick_target,allow_storage_ipv6:$allow_storage_ipv6,host_addrs:$host_addrs,drives:$drives,allow_upload:$allow_upload,allow_delete:$allow_delete,user:$user,pass:$pass,default_key:$default_key,has_auth:$has_auth,allow_open:$allow_open} + (if $message != "" then {message:$message} else {} end)'
 }
 
 # ==================== ACTION: ADB KEY MANAGEMENT (IMPORT / EXPORT) ====================
@@ -375,16 +414,20 @@ if [ "$ACTION" = "import_keys" ]; then
 
     IN_KEY=""
     IN_PUB=""
+    IN_FMT=""
     if [ -n "$POST_DATA" ]; then
+        IN_FMT=$(echo "$POST_DATA" | jq -r '.format // empty' 2>/dev/null)
         IN_KEY=$(echo "$POST_DATA" | jq -r '.adbkey // empty' 2>/dev/null)
         IN_PUB=$(echo "$POST_DATA" | jq -r '.adbkey_pub // empty' 2>/dev/null)
-        if [ -z "$IN_KEY" ] && echo "$POST_DATA" | grep -q 'PRIVATE KEY'; then
-            IN_KEY="$POST_DATA"
-        fi
+    fi
+
+    if [ -n "$IN_FMT" ] && [ "$IN_FMT" != "adbmax" ]; then
+        echo '{"status": "error", "message": "Only .adbmax backup packages are supported"}'
+        exit 0
     fi
 
     if [ -z "$IN_KEY" ]; then
-        echo '{"status": "error", "message": "Missing ADB private key content"}'
+        echo '{"status": "error", "message": "Missing .adbmax ADB private key content"}'
         exit 0
     fi
 
@@ -392,9 +435,22 @@ if [ "$ACTION" = "import_keys" ]; then
         echo '{"status": "error", "message": "Invalid ADB key format: Private key must contain -----BEGIN RSA PRIVATE KEY----- or -----BEGIN PRIVATE KEY-----"}'
         exit 0
     fi
-
-    printf "%s\n" "$IN_KEY" > /root/.android/adbkey
+    _tmp_adbk="/tmp/.adbkey_chk_$$"
+    _um_ak=$(umask); umask 077
+    printf "%s\n" "$IN_KEY" > "$_tmp_adbk"
+    chmod 600 "$_tmp_adbk" 2>/dev/null || true
+    if command -v openssl >/dev/null 2>&1; then
+        if ! openssl pkey -in "$_tmp_adbk" -check -noout >/dev/null 2>&1; then
+            rm -f "$_tmp_adbk"
+            umask "$_um_ak"
+            echo '{"status": "error", "message": "Invalid or corrupted ADB private key"}'
+            exit 0
+        fi
+    fi
+    mkdir -p /root/.android
+    mv -f "$_tmp_adbk" /root/.android/adbkey
     chmod 600 /root/.android/adbkey
+    umask "$_um_ak"
 
     if [ -n "$IN_PUB" ]; then
         printf "%s\n" "$IN_PUB" > /root/.android/adbkey.pub
@@ -404,7 +460,7 @@ if [ "$ACTION" = "import_keys" ]; then
     export HOME=/root
     export ADB_VENDOR_KEYS=/root/.android
     adb kill-server >/dev/null 2>&1
-    adb -a nodaemon server >/dev/null 2>&1 &
+    adb nodaemon server >/dev/null 2>&1 &
     sleep 1
 
     NEW_DEVS=$(adb devices 2>/dev/null | tail -n +2 | tr '\t' ' ' | grep -v '^$')
@@ -412,7 +468,13 @@ if [ "$ACTION" = "import_keys" ]; then
     UNAUTH_COUNT=$(adb devices 2>/dev/null | awk '$2=="unauthorized"{print $1}' | grep -v '^$' | wc -l)
     TOTAL_COUNT=$(adb devices 2>/dev/null | tail -n +2 | tr '\t' ' ' | grep -v '^$' | wc -l)
 
-    echo "{\"status\": \"ok\", \"working_devices\": $WORKING_COUNT, \"unauthorized_devices\": $UNAUTH_COUNT, \"total_devices\": $TOTAL_COUNT, \"message\": \"ADB keys imported successfully. $WORKING_COUNT device(s) now authorized and working.\", \"adb_devices\": \"$NEW_DEVS\"}"
+    jq -cn \
+        --argjson working_devices "${WORKING_COUNT:-0}" \
+        --argjson unauthorized_devices "${UNAUTH_COUNT:-0}" \
+        --argjson total_devices "${TOTAL_COUNT:-0}" \
+        --arg message "ADB keys imported successfully. $WORKING_COUNT device(s) now authorized and working." \
+        --arg adb_devices "$NEW_DEVS" \
+        '{status:"ok",working_devices:$working_devices,unauthorized_devices:$unauthorized_devices,total_devices:$total_devices,message:$message,adb_devices:$adb_devices}'
     exit 0
 fi
 
@@ -425,6 +487,7 @@ if [ "$ACTION" = "security" ] || [ "$ACTION" = "security_get" ]; then
         SYN_EN=$(uci get firewall.@defaults[0].syn_flood 2>/dev/null || echo 1)
         [ "$SYN_EN" = "1" ] && SYN_DEFAULT=true || SYN_DEFAULT=false
 
+        _uold=$(umask); umask 077
         cat << EOF > "$SEC_FILE"
 {
   "status": "ok",
@@ -436,6 +499,8 @@ if [ "$ACTION" = "security" ] || [ "$ACTION" = "security_get" ]; then
   "force_https": true
 }
 EOF
+        chmod 600 "$SEC_FILE" 2>/dev/null || true
+        umask "$_uold"
     fi
     LIVE_HTTPS=false
     CFG_HTTPS=$(jq -r 'if has("force_https") then (.force_https | tostring) else "true" end' "$SEC_FILE" 2>/dev/null)
@@ -469,7 +534,12 @@ fi
 if [ "$ACTION" = "security_set" ]; then
     require_post_method
     SEC_FILE="/etc/maxnet_security.json"
-    [ -f "$SEC_FILE" ] || echo '{"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":true}' > "$SEC_FILE"
+    if [ ! -f "$SEC_FILE" ]; then
+        _uold=$(umask); umask 077
+        echo '{"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":true}' > "$SEC_FILE"
+        chmod 600 "$SEC_FILE" 2>/dev/null || true
+        umask "$_uold"
+    fi
     SSH_EN=$(echo "$POST_DATA" | jq -r 'if has("ssh_enable") then (.ssh_enable | tostring) else empty end' 2>/dev/null)
     SESS_TO=$(echo "$POST_DATA" | jq -r 'if has("session_timeout") then (.session_timeout | tostring) else empty end' 2>/dev/null)
     SYN_FL=$(echo "$POST_DATA" | jq -r 'if has("syn_flood") then (.syn_flood | tostring) else empty end' 2>/dev/null)
@@ -494,7 +564,8 @@ if [ "$ACTION" = "security_set" ]; then
                     uci -q delete "dropbear.${db_sec}.Interface"
                     uci -q delete "dropbear.${db_sec}.DirectInterface"
                 else
-                    uci -q set "dropbear.${db_sec}.Interface=lan"
+                    uci -q delete "dropbear.${db_sec}.Interface"
+                    uci -q set "dropbear.${db_sec}.DirectInterface=lan"
                 fi
             done
             uci commit dropbear 2>/dev/null
@@ -566,13 +637,19 @@ if [ "$ACTION" = "security_set" ]; then
         fi
     fi
 
-    CLEAN_SEC_PATCH=$(echo "$POST_DATA" | jq 'del(.https_listening, .ssh_listening, .ssh_configured, .ssh_mismatch, .ssh_port, .ssh_bind_ips, .status)' 2>/dev/null)
+    CLEAN_SEC_PATCH=$(echo "$POST_DATA" | jq '{ssh_enable, session_timeout, syn_flood, wan_ping_drop, brute_force, force_https} | with_entries(select(.value != null and (.value | type == "boolean")))' 2>/dev/null)
     [ -n "$CLEAN_SEC_PATCH" ] || CLEAN_SEC_PATCH="{}"
     MERGED_SEC=$(echo "$CLEAN_SEC_PATCH" | jq -s '.[0] * .[1] + {"status": "ok"}' "$SEC_FILE" - 2>/dev/null)
-    [ -n "$MERGED_SEC" ] && echo "$MERGED_SEC" > "$SEC_FILE"
+    if [ -n "$MERGED_SEC" ]; then
+        _um_sec=$(umask); umask 077
+        printf '%s\n' "$MERGED_SEC" > "${SEC_FILE}.tmp.$$" && chmod 600 "${SEC_FILE}.tmp.$$" 2>/dev/null && mv -f "${SEC_FILE}.tmp.$$" "$SEC_FILE" || rm -f "${SEC_FILE}.tmp.$$"
+        umask "$_um_sec"
+    fi
 
     if [ -n "$HTTPS_ROLLBACK" ]; then
-        jq '. + {"force_https": false}' "$SEC_FILE" > "${SEC_FILE}.tmp" 2>/dev/null && mv -f "${SEC_FILE}.tmp" "$SEC_FILE"
+        _um_rb=$(umask); umask 077
+        jq '. + {"force_https": false}' "$SEC_FILE" > "${SEC_FILE}.tmp.$$" 2>/dev/null && chmod 600 "${SEC_FILE}.tmp.$$" 2>/dev/null && mv -f "${SEC_FILE}.tmp.$$" "$SEC_FILE" || rm -f "${SEC_FILE}.tmp.$$"
+        umask "$_um_rb"
         jq -cn --arg msg "$HTTPS_ROLLBACK" '{status:"error",force_https:false,message:$msg}'
         exit 0
     fi
@@ -626,9 +703,10 @@ emit_firewall_state_json() {
     fwd6_r="maxnet_global_v6_fwd"
     uci -q get "firewall.${fwd6_r}" >/dev/null 2>&1 || fwd6_r=$(fw_find_rule_by_name "Allow-Global-IPv6-Forward")
     if [ -n "$fwd6_r" ] && uci -q get "firewall.${fwd6_r}" >/dev/null 2>&1; then
-        fwd6_en=$(uci -q get "firewall.${fwd6_r}.enabled" 2>/dev/null || echo 1)
+        # Default disabled ('0') unless explicitly enabled by user (MAX-FW-001)
+        fwd6_en=$(uci -q get "firewall.${fwd6_r}.enabled" 2>/dev/null || echo 0)
         fwd6_tgt=$(uci -q get "firewall.${fwd6_r}.target" 2>/dev/null || echo ACCEPT)
-        [ "$fwd6_en" != "0" ] && [ "$fwd6_tgt" = "ACCEPT" ] && v6_inb=true || v6_inb=false
+        [ "$fwd6_en" = "1" ] && [ "$fwd6_tgt" = "ACCEPT" ] && v6_inb=true || v6_inb=false
     else
         v6_inb=false
     fi
@@ -642,7 +720,7 @@ emit_firewall_state_json() {
 
     st6_r="maxnet_storage_v6"
     uci -q get "firewall.${st6_r}" >/dev/null 2>&1 || st6_r=$(fw_find_rule_by_name "Allow-Storage-IPv6")
-    if [ -n "$st6_r" ] && uci -q get "firewall.${st6_r}" >/dev/null 2>&1 && [ "$(uci -q get "firewall.${st6_r}.enabled" 2>/dev/null || echo 1)" = "1" ] && [ "$(uci -q get "firewall.${st6_r}.target" 2>/dev/null)" = "ACCEPT" ]; then
+    if [ -n "$st6_r" ] && uci -q get "firewall.${st6_r}" >/dev/null 2>&1 && [ "$(uci -q get "firewall.${st6_r}.enabled" 2>/dev/null || echo 0)" = "1" ] && [ "$(uci -q get "firewall.${st6_r}.target" 2>/dev/null)" = "ACCEPT" ]; then
         st6_on=true
     else
         st6_on=false
@@ -708,7 +786,12 @@ if [ "$ACTION" = "firewall_set" ]; then
     require_post_method
     WZ=$(fw_find_wan_zone)
     SEC_FILE="/etc/maxnet_security.json"
-    [ -f "$SEC_FILE" ] || echo '{"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":true}' > "$SEC_FILE"
+    if [ ! -f "$SEC_FILE" ]; then
+        _uold=$(umask); umask 077
+        echo '{"status":"ok","ssh_enable":true,"session_timeout":true,"syn_flood":true,"wan_ping_drop":false,"brute_force":true,"force_https":true}' > "$SEC_FILE"
+        chmod 600 "$SEC_FILE" 2>/dev/null || true
+        umask "$_uold"
+    fi
 
     SPI_VAL=$(echo "$POST_DATA" | jq -r 'if has("spi_firewall") then (.spi_firewall | tostring) else empty end' 2>/dev/null)
     SYN_VAL=$(echo "$POST_DATA" | jq -r 'if has("syn_flood") then (.syn_flood | tostring) else empty end' 2>/dev/null)
@@ -730,7 +813,9 @@ if [ "$ACTION" = "firewall_set" ]; then
 
     if [ -n "$SYN_VAL" ]; then
         [ "$SYN_VAL" = "true" ] && uci -q set firewall.@defaults[0].syn_flood='1' || uci -q set firewall.@defaults[0].syn_flood='0'
-        jq --argjson v "$([ "$SYN_VAL" = "true" ] && echo true || echo false)" '. + {syn_flood:$v}' "$SEC_FILE" > "${SEC_FILE}.tmp" 2>/dev/null && mv -f "${SEC_FILE}.tmp" "$SEC_FILE" || true
+        _uold=$(umask); umask 077
+        jq --argjson v "$([ "$SYN_VAL" = "true" ] && echo true || echo false)" '. + {syn_flood:$v}' "$SEC_FILE" > "${SEC_FILE}.tmp.$$" 2>/dev/null && chmod 600 "${SEC_FILE}.tmp.$$" 2>/dev/null && mv -f "${SEC_FILE}.tmp.$$" "$SEC_FILE" || rm -f "${SEC_FILE}.tmp.$$"
+        umask "$_uold"
     fi
 
     if [ -n "$PING_VAL" ]; then
@@ -738,7 +823,9 @@ if [ "$ACTION" = "firewall_set" ]; then
         if [ -n "$PING_R" ]; then
             [ "$PING_VAL" = "true" ] && uci -q set "firewall.${PING_R}.target=DROP" || uci -q set "firewall.${PING_R}.target=ACCEPT"
         fi
-        jq --argjson v "$([ "$PING_VAL" = "true" ] && echo true || echo false)" '. + {wan_ping_drop:$v}' "$SEC_FILE" > "${SEC_FILE}.tmp" 2>/dev/null && mv -f "${SEC_FILE}.tmp" "$SEC_FILE" || true
+        _uold=$(umask); umask 077
+        jq --argjson v "$([ "$PING_VAL" = "true" ] && echo true || echo false)" '. + {wan_ping_drop:$v}' "$SEC_FILE" > "${SEC_FILE}.tmp.$$" 2>/dev/null && chmod 600 "${SEC_FILE}.tmp.$$" 2>/dev/null && mv -f "${SEC_FILE}.tmp.$$" "$SEC_FILE" || rm -f "${SEC_FILE}.tmp.$$"
+        umask "$_uold"
     fi
 
     if [ -n "$BF_VAL" ]; then
@@ -758,7 +845,9 @@ if [ "$ACTION" = "firewall_set" ]; then
             BF_R=$(fw_find_rule_by_name "Anti-Bruteforce-SSH")
             [ -n "$BF_R" ] && uci -q delete "firewall.${BF_R}"
         fi
-        jq --argjson v "$([ "$BF_VAL" = "true" ] && echo true || echo false)" '. + {brute_force:$v}' "$SEC_FILE" > "${SEC_FILE}.tmp" 2>/dev/null && mv -f "${SEC_FILE}.tmp" "$SEC_FILE" || true
+        _uold=$(umask); umask 077
+        jq --argjson v "$([ "$BF_VAL" = "true" ] && echo true || echo false)" '. + {brute_force:$v}' "$SEC_FILE" > "${SEC_FILE}.tmp.$$" 2>/dev/null && chmod 600 "${SEC_FILE}.tmp.$$" 2>/dev/null && mv -f "${SEC_FILE}.tmp.$$" "$SEC_FILE" || rm -f "${SEC_FILE}.tmp.$$"
+        umask "$_uold"
     fi
 
     if [ -n "$P2P_VAL" ]; then
@@ -788,6 +877,7 @@ if [ "$ACTION" = "firewall_set" ]; then
         uci -q set "firewall.${FWD6_R}.dest_ip=2000::/3"
         uci -q set "firewall.${FWD6_R}.family=ipv6"
         uci -q set "firewall.${FWD6_R}.target=ACCEPT"
+        # Default disabled ('0') unless user explicitly enables (MAX-FW-001)
         [ "$INB6_VAL" = "true" ] && uci -q set "firewall.${FWD6_R}.enabled=1" || uci -q set "firewall.${FWD6_R}.enabled=0"
     fi
 
@@ -811,19 +901,107 @@ if [ "$ACTION" = "firewall_set" ]; then
         [ "$ST6_VAL" = "true" ] && uci -q set firewall.maxnet_storage_v6.enabled='1' || uci -q set firewall.maxnet_storage_v6.enabled='0'
     fi
 
+    FW_MSG="Firewall setting applied."
     if [ -n "$FLOW_VAL" ]; then
-        [ "$FLOW_VAL" = "true" ] && uci -q set firewall.@defaults[0].flow_offloading='1' || uci -q set firewall.@defaults[0].flow_offloading='0'
+        OP_MODE_CUR=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+        if [ "$FLOW_VAL" = "true" ] && [ "$OP_MODE_CUR" = "repeater" ]; then
+            uci -q set firewall.@defaults[0].flow_offloading='0'
+            uci -q set firewall.@defaults[0].flow_offloading_hw='0'
+            FW_MSG="Flow offloading cannot be enabled in repeater mode; kept disabled."
+        elif [ "$FLOW_VAL" = "true" ]; then
+            uci -q set firewall.@defaults[0].flow_offloading='1'
+        else
+            uci -q set firewall.@defaults[0].flow_offloading='0'
+        fi
     fi
 
     uci commit firewall 2>/dev/null || true
     /etc/init.d/firewall reload >/dev/null 2>&1 || true
-    emit_firewall_state_json "Firewall setting applied."
+    emit_firewall_state_json "$FW_MSG"
     exit 0
 fi
 
 # ==================== ACTION: DUFS (GET / SET) ====================
 if [ "$ACTION" = "dufs_get" ]; then
     emit_dufs_state_json
+    exit 0
+fi
+
+if [ "$ACTION" = "dufs_probe" ]; then
+    conf="/etc/dufs.json"
+    port=$(jq -r '.port // 5000' "$conf" 2>/dev/null || echo 5000)
+    case "$port" in ''|*[!0-9]*) port=5000 ;; esac
+    dufs_up=false
+    pgrep -x dufs >/dev/null 2>&1 && dufs_up=true
+    scheme="http"
+    cfg_https=$(jq -r 'if has("force_https") then (.force_https | tostring) else "true" end' /etc/maxnet_security.json 2>/dev/null || echo "true")
+    [ "$cfg_https" = "true" ] && [ -s /etc/uhttpd.crt ] && [ -s /etc/uhttpd.key ] && scheme="https"
+
+    rt_ip6=$(type get_runtime_public_ipv6 >/dev/null 2>&1 && get_runtime_public_ipv6 || true)
+    ipv6_ok=false
+    ipv6_reason="No global IPv6"
+    if [ -n "$rt_ip6" ]; then
+        fw6=$(uci -q get firewall.maxnet_storage_v6.enabled || echo "1")
+        if [ "$dufs_up" != "true" ]; then
+            ipv6_reason="Service stopped"
+        elif [ "$fw6" = "0" ]; then
+            ipv6_reason="Firewall port closed"
+        elif ping -6 -c 1 -W 2 2606:4700:4700::1111 >/dev/null 2>&1 || ping -6 -c 1 -W 2 2001:4860:4860::8888 >/dev/null 2>&1; then
+            code6=$(curl -kso /dev/null --max-time 2 -w '%{http_code}' "${scheme}://[${rt_ip6}]:${port}/files/info" 2>/dev/null || echo "000")
+            if [ "$code6" = "200" ] || [ "$code6" = "401" ] || [ "$code6" = "302" ] || [ "$code6" = "403" ]; then
+                ipv6_ok=true
+                ipv6_reason="Reachable"
+            else
+                ipv6_reason="Port ${port} unreachable"
+            fi
+        else
+            ipv6_reason="No IPv6 upstream"
+        fi
+    fi
+
+    funnel_ok=false
+    funnel_http="000"
+    funnel_url=""
+    if [ -s /etc/tailscale_funnel.json ] && [ -r /usr/lib/maxnet/tailscale_funnel.sh ]; then
+        . /usr/lib/maxnet/tailscale_funnel.sh 2>/dev/null || true
+        f_json=$(emit_tailscale_funnel_active_only 2>/dev/null || echo '{}')
+        f_act=$(printf '%s' "$f_json" | jq -r '.active // false' 2>/dev/null || echo false)
+        [ "$f_act" = "true" ] && funnel_url=$(printf '%s' "$f_json" | jq -r '.public_url // ""' 2>/dev/null || echo "")
+    fi
+    if [ -n "$funnel_url" ] && [ "$dufs_up" = "true" ]; then
+        funnel_http=$(curl -kso /dev/null --max-time 4 -w '%{http_code}' "${funnel_url%/}/files/info" 2>/dev/null || echo "000")
+        case "$funnel_http" in
+            200|302|401|403) funnel_ok=true ;;
+        esac
+    fi
+
+    cf_ok=false
+    cf_http="000"
+    cf_url=""
+    if [ -s /etc/maxnet_cloudflared.json ] && [ -r /tmp/cf_quick.log ]; then
+        cf_mode=$(jq -r '.mode // "token"' /etc/maxnet_cloudflared.json 2>/dev/null || echo "token")
+        if [ "$cf_mode" = "quick" ] && [ -r /tmp/cf_quick.pid ]; then
+            cf_pid=$(cat /tmp/cf_quick.pid 2>/dev/null || echo "")
+            if [ -n "$cf_pid" ] && kill -0 "$cf_pid" 2>/dev/null; then
+                cf_url=$(grep -Eo 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/cf_quick.log 2>/dev/null | head -n 1 || true)
+            fi
+        fi
+    fi
+    if [ -n "$cf_url" ]; then
+        cf_http=$(curl -kso /dev/null --max-time 4 -w '%{http_code}' "${cf_url%/}/" 2>/dev/null || echo "000")
+        case "$cf_http" in
+            200|302|401|403) cf_ok=true ;;
+        esac
+    fi
+
+    jq -cn \
+        --argjson ipv6_ok "$ipv6_ok" \
+        --arg ipv6_reason "$ipv6_reason" \
+        --argjson funnel_ok "$funnel_ok" \
+        --arg funnel_http "$funnel_http" \
+        --argjson cf_ok "$cf_ok" \
+        --arg cf_http "$cf_http" \
+        '{status:"ok",ipv6_ok:$ipv6_ok,ipv6_reason:$ipv6_reason,funnel_ok:$funnel_ok,funnel_http:$funnel_http,cf_ok:$cf_ok,cf_http:$cf_http}'
     exit 0
 fi
 
@@ -845,44 +1023,88 @@ if [ "$ACTION" = "dufs_set" ]; then
             echo '{"status":"error","message":"Choose a Storage Port between 1024-65535 (excluding reserved router ports 7681, 7682, 8080, 15600, and SSH port)"}'; exit 0
         fi
     fi
-    PATCH_DATA=$(echo "$POST_DATA" | jq 'del(.auth_action, .action) | if (.user == null or .user == "") then del(.user) else . end | if (.pass == null or .pass == "") then del(.pass) else . end' 2>/dev/null)
+    PATCH_DATA=$(echo "$POST_DATA" | jq '
+      {enabled, port, allow_upload, allow_delete, allow_open, allow_symlink, user, pass, auth_mode, custom_path, force_local, rotate_quick_token, webdav_enabled, ftp_enabled}
+      | with_entries(select(.value != null))
+      | if (.user == "") then del(.user) else . end
+      | if (.pass == "") then del(.pass) else . end
+    ' 2>/dev/null)
     [ -n "$PATCH_DATA" ] || PATCH_DATA="{}"
 
-    MERGED=$(printf '%s' "$PATCH_DATA" | jq -s '.[0] * .[1] + {"status":"ok"}' "$CONF_FILE" - 2>/dev/null)
-    [ -n "$MERGED" ] && echo "$MERGED" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+    dufs_write_conf() {
+        local _um _t="${CONF_FILE}.tmp.$$"
+        _um=$(umask)
+        umask 077
+        if "$@" > "$_t" 2>/dev/null && [ -s "$_t" ]; then
+            chmod 600 "$_t" 2>/dev/null || true
+            mv -f "$_t" "$CONF_FILE"
+            umask "$_um"
+            return 0
+        fi
+        rm -f "$_t" 2>/dev/null || true
+        umask "$_um"
+        return 1
+    }
 
+    VALIDATED_REQ_PATH=""
     if echo "$POST_DATA" | jq -e 'has("path")' >/dev/null 2>&1; then
         REQ_PATH=$(echo "$POST_DATA" | jq -r '.path // "/mnt/storage"' 2>/dev/null)
         REQ_PATH=$(printf '%s' "$REQ_PATH" | sed 's:/*$::')
         [ -z "$REQ_PATH" ] && REQ_PATH="/"
         case "$REQ_PATH" in
+            */..|*/../*|../*|..|*'
+'*)
+                echo '{"status":"error","message":"Path traversal is not allowed"}'; exit 0 ;;
             /mnt/pendrive) REQ_PATH="/mnt/storage" ;;
             /mnt/storage|/mnt/storage/*) ;;
             *) echo '{"status":"error","message":"Only USB storage paths (/mnt/storage or /mnt/storage/<dev>) are allowed"}'; exit 0 ;;
         esac
+        # Reject symlinks along path BEFORE mkdir -p to stop symlink escape (MAX-SEC-017)
+        if [ -L "$REQ_PATH" ]; then
+            echo '{"status":"error","message":"Symlink storage paths are not allowed"}'; exit 0
+        fi
+        _chk_p="$REQ_PATH"
+        while [ ! -e "$_chk_p" ] && [ "$_chk_p" != "/" ] && [ "$_chk_p" != "." ]; do
+            _chk_p=$(dirname "$_chk_p")
+        done
+        if command -v readlink >/dev/null 2>&1 && [ -e "$_chk_p" ]; then
+            REAL_REQ=$(readlink -f "$_chk_p" 2>/dev/null || echo "")
+            case "$REAL_REQ" in
+                /mnt/storage|/mnt/storage/*) ;;
+                *) echo '{"status":"error","message":"Resolved path must stay inside /mnt/storage"}'; exit 0 ;;
+            esac
+            [ "$_chk_p" = "$REQ_PATH" ] && REQ_PATH="$REAL_REQ"
+        fi
         if [ ! -d "$REQ_PATH" ]; then
-            mkdir -p "$REQ_PATH" 2>/dev/null || true
+            mkdir -p -- "$REQ_PATH" 2>/dev/null || true
         fi
         if [ ! -d "$REQ_PATH" ]; then
             echo '{"status":"error","message":"Selected USB folder does not exist"}'; exit 0
         fi
-        if [ "$REQ_PATH" = "/mnt/storage" ]; then
-            jq --arg p "$REQ_PATH" '. + {"path":$p,"custom_path":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+        VALIDATED_REQ_PATH="$REQ_PATH"
+    fi
+
+    MERGED=$(printf '%s' "$PATCH_DATA" | jq -s '.[0] * .[1] + {"status":"ok"}' "$CONF_FILE" - 2>/dev/null)
+    [ -n "$MERGED" ] && dufs_write_conf printf '%s\n' "$MERGED"
+
+    if [ -n "$VALIDATED_REQ_PATH" ]; then
+        if [ "$VALIDATED_REQ_PATH" = "/mnt/storage" ]; then
+            dufs_write_conf jq --arg p "$VALIDATED_REQ_PATH" '. + {"path":$p,"custom_path":false}' "$CONF_FILE"
         else
-            jq --arg p "$REQ_PATH" '. + {"path":$p,"custom_path":true,"force_local":true}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+            dufs_write_conf jq --arg p "$VALIDATED_REQ_PATH" '. + {"path":$p,"custom_path":true,"force_local":true}' "$CONF_FILE"
         fi
     fi
 
     if [ "$AUTH_ACT" = "clear" ] || [ "$AUTH_ACT" = "open" ]; then
         type sync_storage_guest >/dev/null 2>&1 && sync_storage_guest true || {
-            jq '. + {"allow_open":true}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+            dufs_write_conf jq '. + {"allow_open":true}' "$CONF_FILE"
         }
     elif [ "$AUTH_ACT" = "reset_default" ]; then
         DEF_KEY=$(type get_or_init_storage_key >/dev/null 2>&1 && get_or_init_storage_key || echo "")
         [ -n "$DEF_KEY" ] && {
             type sync_storage_credentials >/dev/null 2>&1 && sync_storage_credentials "maxnet" "$DEF_KEY" 0 1 || {
                 NEW_QT=$(head -c 16 /dev/urandom 2>/dev/null | hexdump -v -e '/1 "%02x"' 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-')
-                jq --arg p "$DEF_KEY" --arg qt "$NEW_QT" '. + {"user":"maxnet","pass":$p,"quick_token":$qt,"has_auth":true,"allow_open":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+                dufs_write_conf jq --arg p "$DEF_KEY" --arg qt "$NEW_QT" '. + {"user":"maxnet","pass":$p,"quick_token":$qt,"has_auth":true,"allow_open":false}' "$CONF_FILE"
             }
         }
     elif [ "$AUTH_ACT" = "set" ] || echo "$POST_DATA" | jq -e '((.pass // "") | length) > 0' >/dev/null 2>&1; then
@@ -895,7 +1117,7 @@ if [ "$ACTION" = "dufs_set" ]; then
         fi
         type sync_storage_credentials >/dev/null 2>&1 && sync_storage_credentials "$NEW_U" "$NEW_P" 1 1 || {
             NEW_QT=$(head -c 16 /dev/urandom 2>/dev/null | hexdump -v -e '/1 "%02x"' 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-')
-            jq --arg u "$NEW_U" --arg p "$NEW_P" --arg qt "$NEW_QT" '. + {"user":$u,"pass":$p,"quick_token":$qt,"has_auth":true,"allow_open":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+            dufs_write_conf jq --arg u "$NEW_U" --arg p "$NEW_P" --arg qt "$NEW_QT" '. + {"user":$u,"pass":$p,"quick_token":$qt,"has_auth":true,"allow_open":false}' "$CONF_FILE"
         }
     elif echo "$POST_DATA" | jq -e 'has("allow_open")' >/dev/null 2>&1; then
         REQ_OPEN=$(echo "$POST_DATA" | jq -r 'if .allow_open == true then "true" else "false" end' 2>/dev/null)
@@ -909,9 +1131,9 @@ if [ "$ACTION" = "dufs_set" ]; then
     if echo "$POST_DATA" | jq -e 'has("enabled")' >/dev/null 2>&1; then
         REQ_EN=$(echo "$POST_DATA" | jq -r '.enabled' 2>/dev/null)
         if [ "$REQ_EN" = "false" ]; then
-            jq '. + {"manual_disabled":true}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+            dufs_write_conf jq '. + {"manual_disabled":true}' "$CONF_FILE"
         elif [ "$REQ_EN" = "true" ]; then
-            jq '. + {"manual_disabled":false}' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
+            dufs_write_conf jq '. + {"manual_disabled":false}' "$CONF_FILE"
         fi
     fi
 
@@ -921,14 +1143,14 @@ if [ "$ACTION" = "dufs_set" ]; then
     if [ -n "$U_CHECK" ] && [ -n "$P_CHECK" ]; then
         HAS_AUTH=true
     fi
-    jq '. + {"has_auth": $ha}' --argjson ha "$HAS_AUTH" "$CONF_FILE" > "$CONF_FILE.tmp" && mv "$CONF_FILE.tmp" "$CONF_FILE"
+    dufs_write_conf jq '. + {"has_auth": $ha}' --argjson ha "$HAS_AUTH" "$CONF_FILE"
     chmod 600 "$CONF_FILE" 2>/dev/null || true
 
     ENABLED=$(jq -r '.enabled // false' "$CONF_FILE" 2>/dev/null)
     if [ "$ENABLED" = "true" ]; then
         MOUNT_FOUND=$(dufs_active_mount)
         if [ -z "$MOUNT_FOUND" ]; then
-            jq '. + {"force_local": true}' "$CONF_FILE" > "$CONF_FILE.tmp" && mv "$CONF_FILE.tmp" "$CONF_FILE"
+            dufs_write_conf jq '. + {"force_local": true}' "$CONF_FILE"
         fi
         /etc/init.d/dufs enable >/dev/null 2>&1
         /etc/init.d/dufs restart >/dev/null 2>&1 || /etc/init.d/dufs start >/dev/null 2>&1
@@ -966,6 +1188,55 @@ if [ "$ACTION" = "devices" ]; then
             DEVS_LIVE=$(cat /tmp/usb_devices.json 2>/dev/null)
         else
             DEVS_LIVE=$(jq -c '[.[] | select(((.device_type // "") == "phone" or (.device_type // "") == "android" or .has_adb == true or .adb_enabled == true or ((.adb_status // "none") != "none") or .has_tethering == true) or ((.device_type // "") != "storage" and (.device_type // "") != "pendrive" and (.device_type // "") != "ssd" and .has_storage != true and .mounted != true))]' /tmp/usb_devices.json 2>/dev/null)
+        fi
+        if [ -n "$DEVS_LIVE" ] && [ "$DEVS_LIVE" != "[]" ]; then
+            TSTATE_JSON='{}'
+            [ -s /tmp/usb_tether_state.json ] && TSTATE_JSON=$(cat /tmp/usb_tether_state.json 2>/dev/null || echo '{}')
+            printf '%s' "$TSTATE_JSON" | jq -e 'type == "object"' >/dev/null 2>&1 || TSTATE_JSON='{}'
+            V4_IFACES=$(ip -o -4 addr show scope global 2>/dev/null | awk '{print $2}' | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))' 2>/dev/null || echo '[]')
+            V6_IFACES=$(ip -o -6 addr show scope global 2>/dev/null | awk '$0 !~ /deprecated/ {print $2}' | sort -u | jq -Rsc 'split("\n") | map(select(length > 0))' 2>/dev/null || echo '[]')
+            ENRICHED=$(jq -cn --argjson devs "$DEVS_LIVE" --argjson ts "$TSTATE_JSON" --argjson v4i "$V4_IFACES" --argjson v6i "$V6_IFACES" '
+                $devs | map(
+                    (.net_interface // "") as $ifn |
+                    (.serial // "") as $ser |
+                    ((($ts.serial // "") != "" and ($ts.serial // "") == $ser) or (($ts.tether_iface // "") != "" and ($ts.tether_iface // "") == $ifn)) as $tmatch |
+                    (if $ifn != "" then (($v4i | index($ifn)) != null) else false end) as $live4 |
+                    (if $ifn != "" then (($v6i | index($ifn)) != null) else false end) as $live6 |
+                    (if ($tmatch and (($ts.v4_up // 0) == 1)) or $live4 or (.has_ipv4 == true) or ((.dhcp_ip // "") != "") then true else false end) as $has4 |
+                    (if ($tmatch and (($ts.v6_up // 0) == 1)) or $live6 or (.has_ipv6 == true) then true else false end) as $has6 |
+                    (if (.has_internet == true) or ($tmatch and (($ts.gw_ok // 0) == 1)) then true else false end) as $hasInet |
+                    . + {
+                        has_ipv4: $has4,
+                        has_ipv6: $has6,
+                        has_internet: $hasInet,
+                        online: ((.status // "online") != "offline" and (.adb_status // "") != "offline")
+                    }
+                )
+            ' 2>/dev/null || printf '')
+            [ -n "$ENRICHED" ] && DEVS_LIVE="$ENRICHED"
+            # Cache real hardware brand & model number once per authorized ADB device (zero repeated overhead)
+            if command -v adb >/dev/null 2>&1; then
+                _META_SERS=$(printf '%s' "$DEVS_LIVE" | jq -r '.[] | select((.adb_status // "") == "device" and (.serial // "") != "") | .serial' 2>/dev/null || true)
+                for _ms in $_META_SERS; do
+                    _safe_ms=$(printf '%s' "$_ms" | tr -cd 'A-Za-z0-9._:-')
+                    case "$_safe_ms" in ''|-*) continue ;; esac
+                    _cf="/tmp/adb_hwmeta_${_safe_ms}.txt"
+                    if [ ! -s "$_cf" ]; then
+                        _hw=$(timeout 2 adb -s "$_safe_ms" shell 'printf "%s|%s\n" "$(getprop ro.product.brand)" "$(getprop ro.product.model)"' 2>/dev/null | tr -d '\r' | head -n 1)
+                        case "$_hw" in
+                            *\|*) [ "$_hw" != "|" ] && printf '%s\n' "$_hw" > "$_cf" ;;
+                        esac
+                    fi
+                    if [ -s "$_cf" ]; then
+                        _hwb=$(cut -d'|' -f1 "$_cf")
+                        _hwm=$(cut -d'|' -f2 "$_cf")
+                        _UPD=$(jq -cn --argjson devs "$DEVS_LIVE" --arg s "$_ms" --arg b "$_hwb" --arg m "$_hwm" '
+                            $devs | map(if (.serial // "") == $s then . + {hw_brand:$b, hw_model:$m} else . end)
+                        ' 2>/dev/null || printf '')
+                        [ -n "$_UPD" ] && DEVS_LIVE="$_UPD"
+                    fi
+                done
+            fi
         fi
         if [ -n "$DEVS_LIVE" ]; then
             echo "{\"status\": \"ok\", \"devices\": ${DEVS_LIVE}}"
@@ -1040,8 +1311,22 @@ if [ "$ACTION" = "devices" ]; then
         fi
         [ -z "$batt_pct" ] && batt_json="null" || batt_json="$batt_pct"
 
-        item=$(printf '{"serial":"%s","model":"%s","raw_model":"%s","manufacturer":"%s","speed_mbps":%d,"port":%d,"slot":%d,"virtual_ip":"%s","adb_connect":"%s:5555","net_interface":"%s","adb_enabled":%s,"adb_status":"%s","is_wan":%s,"battery_pct":%s}' \
-            "$ser" "$friendly_model" "$prod" "$mfg" "$spd" "$port" "$SLOT_FALLBACK" "$virt_ip" "$virt_ip" "$nif" "$adb_ok" "$adb_st" "$is_wan" "$batt_json")
+        item=$(jq -cn \
+            --arg serial "$ser" \
+            --arg model "$friendly_model" \
+            --arg raw_model "$prod" \
+            --arg manufacturer "$mfg" \
+            --argjson speed_mbps "${spd:-0}" \
+            --argjson port "${port:-1}" \
+            --argjson slot "${SLOT_FALLBACK:-1}" \
+            --arg virtual_ip "$virt_ip" \
+            --arg adb_connect "${virt_ip}:5555" \
+            --arg net_interface "$nif" \
+            --argjson adb_enabled "$adb_ok" \
+            --arg adb_status "$adb_st" \
+            --argjson is_wan "$is_wan" \
+            --argjson battery_pct "$batt_json" \
+            '{serial:$serial,model:$model,raw_model:$raw_model,manufacturer:$manufacturer,speed_mbps:$speed_mbps,port:$port,slot:$slot,virtual_ip:$virtual_ip,adb_connect:$adb_connect,net_interface:$net_interface,adb_enabled:$adb_enabled,adb_status:$adb_status,is_wan:$is_wan,battery_pct:$battery_pct}')
         [ $COUNT -gt 0 ] && DEVS_LIST="$DEVS_LIST,"
         DEVS_LIST="$DEVS_LIST$item"
         COUNT=$((COUNT + 1))
@@ -1189,20 +1474,27 @@ if [ "$ACTION" = "settings_tether" ]; then
             case "$CUR_FUN" in
                 *rndis*|*ncm*) ;;
                 *)
-                    timeout 8 adb -s "$TARGET_SERIAL" shell 'settings put global tether_supported true >/dev/null 2>&1 || true; svc usb setFunctions rndis,adb >/dev/null 2>&1 || true' >/dev/null 2>&1 || true
+                    _t_proto=$(uci -q get usb_wan.global.tether_proto || echo "ncm")
+                    _t_fn="rndis"
+                    if [ -r /lib/functions/maxnet_usb_tether.sh ]; then
+                        . /lib/functions/maxnet_usb_tether.sh
+                        _tdump=$(timeout 5 adb -s "$TARGET_SERIAL" shell "dumpsys tethering 2>/dev/null | head -n 80" 2>/dev/null)
+                        usb_tether_detect_adb_profile "$TARGET_SERIAL" "$_tdump" "$_t_proto"
+                        _t_fn="$_UT_TARGET_PROTO"
+                        [ "$_t_fn" = "ncm" ] && usb_tether_prepare_android_ncm "$TARGET_SERIAL" "$_UT_NCM_PROFILE" >/dev/null 2>&1 || true
+                    fi
+                    timeout 8 adb -s "$TARGET_SERIAL" shell "settings put global tether_supported true >/dev/null 2>&1 || true; svc usb setFunctions ${_t_fn} >/dev/null 2>&1 || true" >/dev/null 2>&1 || true
                     CUR_FUN=$(timeout 3 adb -s "$TARGET_SERIAL" shell svc usb getFunctions 2>/dev/null | tr -d '\r\n ')
-                    case "$CUR_FUN" in
-                        *rndis*|*ncm*) ;;
-                        *) timeout 6 adb -s "$TARGET_SERIAL" shell svc usb setFunctions rndis >/dev/null 2>&1 || true
-                           CUR_FUN=$(timeout 3 adb -s "$TARGET_SERIAL" shell svc usb getFunctions 2>/dev/null | tr -d '\r\n ') ;;
-                    esac
+                    if [ "$_t_fn" = "ncm" ] && command -v usb_tether_verify_host_ncm >/dev/null 2>&1; then
+                        sleep 2
+                        if ! usb_tether_verify_host_ncm "$TARGET_SERIAL"; then
+                            usb_tether_rollback_to_rndis "$TARGET_SERIAL" "${CUR_FUN:-adb}" >/dev/null 2>&1 || true
+                            CUR_FUN=$(timeout 3 adb -s "$TARGET_SERIAL" shell svc usb getFunctions 2>/dev/null | tr -d '\r\n ')
+                        fi
+                    fi
                     ;;
             esac
-            _safe_ser=$(printf '%s' "$TARGET_SERIAL" | tr -cd 'A-Za-z0-9._-')
-            [ -n "$_safe_ser" ] && rm -f "/tmp/adb_tcpip_chk_${_safe_ser}" 2>/dev/null || true
-            cur_tp=$(timeout 3 adb -s "$TARGET_SERIAL" shell getprop service.adb.tcp.port 2>/dev/null | tr -d '\r\n ')
-            [ "$cur_tp" = "5555" ] || timeout 3 adb -s "$TARGET_SERIAL" tcpip 5555 >/dev/null 2>&1 || true
-            (sleep 2; ifup wan_usb >/dev/null 2>&1 || true) >/dev/null 2>&1 &
+            (sleep 2; ifup wan_usb >/dev/null 2>&1 || true; ifup wan_usb6 >/dev/null 2>&1 || true) >/dev/null 2>&1 &
             jq -cn --arg f "${CUR_FUN:-rndis}" --arg vip "$DEV_VIP" \
                 '{status:"ok", tethered:true, adb_enabled:true, usb_functions:$f, virtual_ip:$vip, adb_connect:($vip + ":5555"), message:"USB Tethering enabled (ADB remains active)"}'
             exit 0
@@ -1218,12 +1510,8 @@ if [ "$ACTION" = "settings_tether" ]; then
                     CUR_FUN=$(timeout 3 adb -s "$TARGET_SERIAL" shell svc usb getFunctions 2>/dev/null | tr -d '\r\n ')
                     ;;
             esac
-            _safe_ser=$(printf '%s' "$TARGET_SERIAL" | tr -cd 'A-Za-z0-9._-')
-            [ -n "$_safe_ser" ] && rm -f "/tmp/adb_tcpip_chk_${_safe_ser}" 2>/dev/null || true
-            cur_tp=$(timeout 3 adb -s "$TARGET_SERIAL" shell getprop service.adb.tcp.port 2>/dev/null | tr -d '\r\n ')
-            [ "$cur_tp" = "5555" ] || timeout 3 adb -s "$TARGET_SERIAL" tcpip 5555 >/dev/null 2>&1 || true
             jq -cn --arg f "${CUR_FUN:-adb}" --arg vip "$DEV_VIP" \
-                '{status:"ok", tethered:false, adb_enabled:true, usb_functions:$f, virtual_ip:$vip, adb_connect:($vip + ":5555"), message:("USB Tethering disabled — ADB stays online at " + $vip + ":5555")}'
+                '{status:"ok", tethered:false, adb_enabled:true, usb_functions:$f, virtual_ip:$vip, adb_connect:($vip + ":5555"), message:("USB Tethering disabled - ADB stays online at " + $vip + ":5555")}'
             exit 0
             ;;
         *)
@@ -1240,8 +1528,7 @@ if [ "$ACTION" = "ping" ]; then
         exit 0
     fi
     OUT=$(timeout 8 adb -s "$TARGET_SERIAL" shell 'ping -c 3 -W 2 8.8.8.8' 2>&1)
-    OUT_JSON=$(echo "$OUT" | jq -Rs .)
-    echo "{\"status\": \"ok\", \"output\": $OUT_JSON}"
+    jq -cn --arg output "$OUT" '{status:"ok",output:$output}'
     exit 0
 fi
 
@@ -1263,31 +1550,58 @@ if [ "$ACTION" = "sms" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    SMS_JSON=$(timeout 6 adb -s "$TARGET_SERIAL" shell 'content query --uri content://sms --projection _id:address:date:type:body' 2>/dev/null | head -n 100 | awk '
-    BEGIN { print "["; first=1 }
-    /^Row:/ {
+    SMS_JSON=$(timeout 8 adb -s "$TARGET_SERIAL" shell 'content query --uri content://sms --projection _id:address:date:type:body --sort "date DESC"' 2>/dev/null | awk '
+    function jesc(s) {
+      gsub(/\r/, "", s);
+      gsub(/\\/, "\\\\\\\\", s);
+      gsub(/\"/, "\\\"", s);
+      gsub(/\t/, "\\\\t", s);
+      gsub(/\n/, "\\\\n", s);
+      return s;
+    }
+    function flush() {
+      if (!has_row) return;
+      if (count >= 100) return;
+      if (!first) print ",";
+      first = 0;
+      count++;
+      printf "{\"id\":\"%s\",\"address\":\"%s\",\"date\":\"%s\",\"type\":\"%s\",\"body\":\"%s\"}", jesc(id), jesc(addr), jesc(dt), jesc(type), jesc(body);
+    }
+    BEGIN { print "["; first=1; has_row=0; count=0 }
+    {
+      sub(/\r$/, "");
+    }
+    /^Row: [0-9]+ / {
+      flush();
+      if (count >= 100) { has_row=0; exit; }
       line = $0;
-      sub(/^Row: [0-9]* /, "", line);
+      sub(/^Row: [0-9]+ /, "", line);
       id = ""; addr = ""; dt = ""; type = ""; body = "";
       if (match(line, /_id=[^,]+/)) id = substr(line, RSTART+4, RLENGTH-4);
-      if (match(line, /address=[^,]+/)) addr = substr(line, RSTART+8, RLENGTH-8);
-      if (match(line, /date=[^,]+/)) dt = substr(line, RSTART+5, RLENGTH-5);
-      if (match(line, /type=[^,]+/)) type = substr(line, RSTART+5, RLENGTH-5);
+      if (match(line, /address=.*, date=/)) {
+        addr = substr(line, RSTART+8, RLENGTH-15);
+      } else if (match(line, /address=[^,]+/)) {
+        addr = substr(line, RSTART+8, RLENGTH-8);
+      }
+      if (match(line, /date=[0-9]+/)) dt = substr(line, RSTART+5, RLENGTH-5);
+      if (match(line, /type=[0-9]+/)) type = substr(line, RSTART+5, RLENGTH-5);
       pos = index(line, "body=");
       if (pos > 0) body = substr(line, pos + 5);
-      gsub(/\\/, "\\\\", body);
-      gsub(/\"/, "\\\"", body);
-      gsub(/\r/, "", body);
-      gsub(/\n/, "\\n", body);
-      gsub(/\"/, "\\\"", addr);
-      if (!first) print ",";
-      first=0;
-      printf "{\"id\":\"%s\",\"address\":\"%s\",\"date\":\"%s\",\"type\":\"%s\",\"body\":\"%s\"}", id, addr, dt, type, body;
+      has_row = 1;
+      next;
     }
-    END { print "\n]" }
+    has_row == 1 {
+      body = body "\n" $0;
+    }
+    END {
+      flush();
+      print "\n]";
+    }
     ')
-    [ -z "$SMS_JSON" ] && SMS_JSON="[]"
-    echo "{\"status\": \"ok\", \"serial\": \"$TARGET_SERIAL\", \"messages\": $SMS_JSON}"
+    if [ -z "$SMS_JSON" ] || ! printf '%s' "$SMS_JSON" | jq -e 'type == "array"' >/dev/null 2>&1; then
+        SMS_JSON="[]"
+    fi
+    jq -cn --arg serial "$TARGET_SERIAL" --argjson messages "$SMS_JSON" '{status:"ok",serial:$serial,messages:$messages}'
     exit 0
 fi
 
@@ -1320,8 +1634,7 @@ if [ "$ACTION" = "call_logs" ] || [ "$ACTION" = "calls" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    CALLS_JSON=$(timeout 6 adb -s "$TARGET_SERIAL" shell 'content query --uri content://call_log/calls --projection _id:number:name:date:duration:type' 2>/dev/null | head -n 100 | awk '
-    BEGIN { print "["; first=1 }
+    CALLS_JSON=$(timeout 6 adb -s "$TARGET_SERIAL" shell 'content query --uri content://call_log/calls --projection _id:number:name:date:duration:type' 2>/dev/null | tr -d '\r' | head -n 100 | awk '
     /^Row:/ {
       line = $0;
       sub(/^Row: [0-9]* /, "", line);
@@ -1332,18 +1645,11 @@ if [ "$ACTION" = "call_logs" ] || [ "$ACTION" = "calls" ]; then
       if (match(line, /date=[^,]+/)) dt = substr(line, RSTART+5, RLENGTH-5);
       if (match(line, /duration=[^,]+/)) dur = substr(line, RSTART+9, RLENGTH-9);
       if (match(line, /type=[^,]+/)) type = substr(line, RSTART+5, RLENGTH-5);
-      gsub(/\\/, "\\\\", name);
-      gsub(/\"/, "\\\"", name);
-      gsub(/\\/, "\\\\", num);
-      gsub(/\"/, "\\\"", num);
-      if (!first) print ",";
-      first=0;
-      printf "{\"id\":\"%s\",\"number\":\"%s\",\"name\":\"%s\",\"date\":\"%s\",\"duration\":\"%s\",\"type\":\"%s\"}", id, num, name, dt, dur, type;
-    }
-    END { print "\n]" }
-    ')
+      gsub(/\t/, " ", name); gsub(/\t/, " ", num);
+      printf "%s\t%s\t%s\t%s\t%s\t%s\n", id, num, name, dt, dur, type;
+    }' | jq -Rn '[inputs | split("\t") | select(length>=6) | {id:.[0],number:.[1],name:.[2],date:.[3],duration:.[4],type:.[5]}]' 2>/dev/null)
     [ -z "$CALLS_JSON" ] && CALLS_JSON="[]"
-    echo "{\"status\": \"ok\", \"serial\": \"$TARGET_SERIAL\", \"call_logs\": $CALLS_JSON, \"calls\": $CALLS_JSON}"
+    jq -cn --arg serial "$TARGET_SERIAL" --argjson call_logs "$CALLS_JSON" '{status:"ok",serial:$serial,call_logs:$call_logs,calls:$call_logs}'
     exit 0
 fi
 
@@ -1352,8 +1658,7 @@ if [ "$ACTION" = "contacts" ]; then
         echo '{"status": "error", "message": "ADB not available for this device"}'
         exit 0
     fi
-    CONTACTS_JSON=$(timeout 6 adb -s "$TARGET_SERIAL" shell 'content query --uri content://contacts/phones --projection _id:display_name:number:type' 2>/dev/null | head -n 150 | awk '
-    BEGIN { print "["; first=1 }
+    CONTACTS_JSON=$(timeout 6 adb -s "$TARGET_SERIAL" shell 'content query --uri content://contacts/phones --projection _id:display_name:number:type' 2>/dev/null | tr -d '\r' | head -n 150 | awk '
     /^Row:/ {
       line = $0;
       sub(/^Row: [0-9]* /, "", line);
@@ -1362,18 +1667,145 @@ if [ "$ACTION" = "contacts" ]; then
       if (match(line, /display_name=[^,]+/)) name = substr(line, RSTART+13, RLENGTH-13);
       if (match(line, /number=[^,]+/)) num = substr(line, RSTART+7, RLENGTH-7);
       if (match(line, /type=[^,]+/)) type = substr(line, RSTART+5, RLENGTH-5);
-      gsub(/\\/, "\\\\", name);
-      gsub(/\"/, "\\\"", name);
-      gsub(/\\/, "\\\\", num);
-      gsub(/\"/, "\\\"", num);
-      if (!first) print ",";
-      first=0;
-      printf "{\"id\":\"%s\",\"name\":\"%s\",\"number\":\"%s\",\"type\":\"%s\"}", id, name, num, type;
-    }
-    END { print "\n]" }
-    ')
+      gsub(/\t/, " ", name); gsub(/\t/, " ", num);
+      printf "%s\t%s\t%s\t%s\n", id, name, num, type;
+    }' | jq -Rn '[inputs | split("\t") | select(length>=4) | {id:.[0],name:.[1],number:.[2],type:.[3]}]' 2>/dev/null)
     [ -z "$CONTACTS_JSON" ] && CONTACTS_JSON="[]"
-    echo "{\"status\": \"ok\", \"serial\": \"$TARGET_SERIAL\", \"contacts\": $CONTACTS_JSON}"
+    jq -cn --arg serial "$TARGET_SERIAL" --argjson contacts "$CONTACTS_JSON" '{status:"ok",serial:$serial,contacts:$contacts}'
+    exit 0
+fi
+
+if [ "$ACTION" = "sms_delete" ]; then
+    require_post_method
+    if [ "$TARGET_HAS_ADB" != "true" ]; then
+        echo '{"status": "error", "message": "ADB not available for this device"}'
+        exit 0
+    fi
+    SMS_ID=$(echo "$QUERY_STRING" | sed -n 's/^.*id=\([^&]*\).*$/\1/p')
+    [ -z "$SMS_ID" ] && SMS_ID=$(echo "$POST_DATA" | jq -r '.id // empty' 2>/dev/null)
+    SMS_ID=$(printf '%s' "$SMS_ID" | tr -cd '0-9')
+    if [ -z "$SMS_ID" ]; then
+        echo '{"status": "error", "message": "Invalid SMS id"}'
+        exit 0
+    fi
+    DEL_OUT=$(timeout 6 adb -s "$TARGET_SERIAL" shell "content delete --uri content://sms --where \"_id=${SMS_ID}\"" 2>&1)
+    if [ $? -eq 0 ] && ! printf '%s' "$DEL_OUT" | grep -qiE 'error|exception|security'; then
+        jq -cn --arg id "$SMS_ID" '{status:"ok",id:$id,message:"Message deleted"}'
+    else
+        jq -cn --arg id "$SMS_ID" --arg o "$DEL_OUT" '{status:"error",id:$id,message:("Delete failed (Android restricts default SMS app deletes): " + $o)}'
+    fi
+    exit 0
+fi
+
+if [ "$ACTION" = "apps" ]; then
+    if [ "$TARGET_HAS_ADB" != "true" ]; then
+        echo '{"status": "error", "message": "ADB not available for this device"}'
+        exit 0
+    fi
+    APP_FILTER=$(echo "$QUERY_STRING" | sed -n 's/^.*filter=\([^&]*\).*$/\1/p')
+    PM_FLAG="-3"
+    [ "$APP_FILTER" = "system" ] && PM_FLAG="-s"
+    [ "$APP_FILTER" = "all" ] && PM_FLAG=""
+    APPS_JSON=$(timeout 8 adb -s "$TARGET_SERIAL" shell "pm list packages $PM_FLAG" 2>/dev/null | tr -d '\r' | sed 's/^package://' | grep -E '^[a-zA-Z0-9._]+$' | sort | head -n 300 | jq -R . | jq -cs .)
+    [ -z "$APPS_JSON" ] && APPS_JSON="[]"
+    jq -cn --arg serial "$TARGET_SERIAL" --arg filter "${APP_FILTER:-user}" --argjson apps "$APPS_JSON" '{status:"ok",serial:$serial,filter:$filter,apps:$apps}'
+    exit 0
+fi
+
+if [ "$ACTION" = "app_action" ]; then
+    require_post_method
+    if [ "$TARGET_HAS_ADB" != "true" ]; then
+        echo '{"status": "error", "message": "ADB not available for this device"}'
+        exit 0
+    fi
+    PKG=$(echo "$POST_DATA" | jq -r '.pkg // empty' 2>/dev/null)
+    OP=$(echo "$POST_DATA" | jq -r '.op // empty' 2>/dev/null)
+    _pkg_nl=$(printf '\nX'); _pkg_nl="${_pkg_nl%X}"
+    _pkg_cr=$(printf '\r')
+    case "$PKG" in
+        ''|*"$_pkg_nl"*|*"$_pkg_cr"*)
+            echo '{"status": "error", "message": "Invalid package name"}'
+            exit 0
+            ;;
+    esac
+    if ! printf '%s' "$PKG" | grep -Eq '^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$'; then
+        echo '{"status": "error", "message": "Invalid package name"}'
+        exit 0
+    fi
+    case "$OP" in
+        start)
+            OUT=$(timeout 8 adb -s "$TARGET_SERIAL" shell "monkey -p '$PKG' -c android.intent.category.LAUNCHER 1" 2>&1)
+            RET=$?
+            MSG="Launched $PKG"
+            ;;
+        stop)
+            OUT=$(timeout 6 adb -s "$TARGET_SERIAL" shell "am force-stop '$PKG'" 2>&1)
+            RET=$?
+            MSG="Stopped $PKG"
+            ;;
+        clear)
+            OUT=$(timeout 8 adb -s "$TARGET_SERIAL" shell "pm clear '$PKG'" 2>&1)
+            RET=$?
+            MSG="Cleared data for $PKG"
+            ;;
+        uninstall)
+            OUT=$(timeout 12 adb -s "$TARGET_SERIAL" shell "pm uninstall '$PKG'" 2>&1)
+            RET=$?
+            MSG="Uninstalled $PKG"
+            ;;
+        info)
+            OUT=$(timeout 8 adb -s "$TARGET_SERIAL" shell "dumpsys package '$PKG' | grep -m 12 -E 'versionName=|versionCode=|firstInstallTime=|lastUpdateTime=|codePath=|userId='" 2>&1 | tr -d '\r')
+            RET=0
+            MSG="Info loaded"
+            ;;
+        *)
+            echo '{"status": "error", "message": "Unsupported app action"}'
+            exit 0
+            ;;
+    esac
+    if [ "$RET" -eq 0 ]; then
+        jq -cn --arg pkg "$PKG" --arg op "$OP" --arg msg "$MSG" --arg out "$OUT" '{status:"ok",pkg:$pkg,op:$op,message:$msg,output:$out}'
+    else
+        jq -cn --arg pkg "$PKG" --arg op "$OP" --arg out "$OUT" '{status:"error",pkg:$pkg,op:$op,message:("Failed: " + $out),output:$out}'
+    fi
+    exit 0
+fi
+
+if [ "$ACTION" = "file_list" ]; then
+    if [ "$TARGET_HAS_ADB" != "true" ]; then
+        echo '{"status": "error", "message": "ADB not available for this device"}'
+        exit 0
+    fi
+    RAW_PATH=$(echo "$QUERY_STRING" | sed -n 's/^.*path=\([^&]*\).*$/\1/p')
+    # URL decode minimal common characters safely
+    DECODED_PATH=$(printf '%s' "$RAW_PATH" | sed 's/%2F/\//gi; s/%20/ /g; s/%2D/-/gi; s/%5F/_/gi; s/%2E/./gi')
+    [ -z "$DECODED_PATH" ] && DECODED_PATH="/sdcard/Download"
+    # Restrict to safe storage roots & reject traversal/shell metachars
+    case "$DECODED_PATH" in
+        /sdcard|/sdcard/*|/storage/emulated/0|/storage/emulated/0/*) ;;
+        *) DECODED_PATH="/sdcard/Download" ;;
+    esac
+    case "$DECODED_PATH" in
+        *..*) DECODED_PATH="/sdcard/Download" ;;
+    esac
+    SAFE_PATH=$(printf '%s' "$DECODED_PATH" | tr -cd 'a-zA-Z0-9/._ -')
+    FILES_JSON=$(timeout 6 adb -s "$TARGET_SERIAL" shell "ls -lA '${SAFE_PATH%/}/' 2>/dev/null | head -n 120" 2>/dev/null | tr -d '\r' | awk '
+      NR>0 && $1 ~ /^[-dl]/ {
+        is_dir = (substr($1,1,1) == "d") ? "true" : "false";
+        sz = $5;
+        if (sz !~ /^[0-9]+$/) sz = "0";
+        name = "";
+        for (i=8; i<=NF; i++) {
+          if (i>8) name = name " ";
+          name = name $i;
+        }
+        if (name == "" || name == "." || name == "..") next;
+        sub(/ -> .*/, "", name);
+        gsub(/\t/, " ", name);
+        printf "%s\t%s\t%s\n", name, is_dir, sz;
+      }' | jq -Rn '[inputs | split("\t") | select(length>=3) | {name:.[0],is_dir:(.[1]=="true"),size:(.[2]|tonumber)}]' 2>/dev/null)
+    [ -z "$FILES_JSON" ] && FILES_JSON="[]"
+    jq -cn --arg ser "$TARGET_SERIAL" --arg p "$SAFE_PATH" --argjson files "$FILES_JSON" '{status:"ok",serial:$ser,path:$p,files:$files}'
     exit 0
 fi
 
@@ -1397,7 +1829,7 @@ if [ "$ACTION" = "screenshot" ]; then
         fi
         rm -f "$SC_TMP"
         if [ -n "$B64" ]; then
-            echo "{\"status\": \"ok\", \"serial\": \"$TARGET_SERIAL\", \"image_base64\": \"data:image/png;base64,$B64\"}"
+            jq -cn --arg serial "$TARGET_SERIAL" --arg image_base64 "data:image/png;base64,$B64" '{status:"ok",serial:$serial,image_base64:$image_base64}'
         else
             echo '{"status": "error", "message": "Failed to encode screenshot"}'
         fi
@@ -1513,7 +1945,7 @@ JSON
 fi
 
 # Case 2: Device connected and ADB is ACTIVE
-RAW=$(adb -s "$TARGET_SERIAL" shell '
+RAW=$(timeout 5 adb -s "$TARGET_SERIAL" shell '
 echo "===PROPS==="
 getprop ro.product.model
 getprop ro.product.brand
@@ -1532,6 +1964,9 @@ echo "===POWER==="
 dumpsys power 2>/dev/null | grep -m 1 "mWakefulness="
 echo "===UPTIME==="
 cat /proc/uptime 2>/dev/null
+echo "===LOAD==="
+cat /proc/loadavg 2>/dev/null
+nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo 2>/dev/null || echo 1
 echo "===RADIO==="
 dumpsys telephony.registry 2>/dev/null | grep -m 1 "mSignalStrength="
 dumpsys telephony.registry 2>/dev/null | grep -m 1 "CellIdentity"
@@ -1639,9 +2074,15 @@ else
     UPTIME_FMT="${UP_H}h ${UP_M}m"
 fi
 
-SIM_STATE=$(adb -s "$TARGET_SERIAL" shell getprop gsm.sim.state 2>/dev/null | tr -d '\r\n')
-NET_TYPE=$(adb -s "$TARGET_SERIAL" shell getprop gsm.network.type 2>/dev/null | tr -d '\r\n' | awk -F, '{print $1}')
-OP_NAME=$(adb -s "$TARGET_SERIAL" shell getprop gsm.operator.alpha 2>/dev/null | tr -d '\r\n' | awk -F, '{print $1}')
+LOAD_1M=$(echo "$RAW" | sed -n '/===LOAD===/{n;p;}' | awk '{print $1; exit}')
+CPU_CORES=$(echo "$RAW" | sed -n '/===LOAD===/{n;n;p;}' | tr -cd '0-9')
+[ -z "$LOAD_1M" ] && LOAD_1M="0"
+[ -z "$CPU_CORES" ] || [ "$CPU_CORES" -lt 1 ] 2>/dev/null && CPU_CORES=4
+CPU_PCT=$(awk -v l="$LOAD_1M" -v c="$CPU_CORES" 'BEGIN { p=int((l/c)*100); if (p<0) p=0; if (p>100) p=100; print p }')
+
+SIM_STATE=$(timeout 4 adb -s "$TARGET_SERIAL" shell getprop gsm.sim.state 2>/dev/null | tr -d '\r\n')
+NET_TYPE=$(timeout 4 adb -s "$TARGET_SERIAL" shell getprop gsm.network.type 2>/dev/null | tr -d '\r\n' | awk -F, '{print $1}')
+OP_NAME=$(timeout 4 adb -s "$TARGET_SERIAL" shell getprop gsm.operator.alpha 2>/dev/null | tr -d '\r\n' | awk -F, '{print $1}')
 
 if echo "$SIM_STATE" | grep -qE "LOADED|READY"; then
     HAS_SIM=true
@@ -1783,6 +2224,11 @@ cat << JSON
     "used_mb": ${RAM_USED:-0},
     "avail_mb": ${RAM_AVAIL:-0},
     "used_pct": ${RAM_PCT:-0}
+  },
+  "cpu": {
+    "load_1m": "${LOAD_1M}",
+    "cores": ${CPU_CORES},
+    "pct": ${CPU_PCT:-0}
   },
   "storage": {
     "total": "${STOR_TOT:---}",

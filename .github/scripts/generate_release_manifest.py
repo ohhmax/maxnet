@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Generates unified manifest.json and standard binaries (sysupgrade.bin & factory.ubi/bin)
-for all Jio router models. Completely eliminates obsolete/broken .itb initramfs packaging.
+"""Generates unified manifest.json and verified canonical binaries (.bin, .itb, .ubi)
+for all 13 JioRouter AX6000 models (6 Qualcomm IPQ95xx + 7 MediaTek MT7986A).
 """
 import os
 import sys
@@ -19,10 +19,11 @@ DEVICE_REGISTRY = {
         "canonical_name": "maxnet-jidu6811-sysupgrade.bin",
         "canonical_initramfs": "maxnet-jidu6811-initramfs.itb",
         "canonical_factory": "maxnet-jidu6811-factory.ubi",
-        "pattern": r"(jidu6j11[-_]6811|jio[-_]jidu6811|[-_]6811).*sysupgrade",
-        "initramfs_pattern": r"(jidu6j11[-_]6811|jio[-_]jidu6811|[-_]6811).*initramfs",
-        "factory_pattern": r"(jidu6j11[-_]6811|jio[-_]jidu6811|[-_]6811).*factory\.ubi",
-        "factory_required": True
+        "pattern": r"(jidu6j11[-_]6811|jio[-_]jidu6811|[-_]6811).*sysupgrade.*\.bin$",
+        "initramfs_pattern": r"(jidu6j11[-_]6811|jio[-_]jidu6811|[-_]6811).*initramfs.*\.(itb|bin)$",
+        "factory_pattern": r"(jidu6j11[-_]6811|jio[-_]jidu6811|[-_]6811).*factory\.ubi$",
+        "factory_required": True,
+        "initramfs_required": True
     },
     "jiorouter,ax6000-jidu6j11-6911": {
         "model": "JioRouter AX6000 JIDU6J11-6911",
@@ -32,10 +33,25 @@ DEVICE_REGISTRY = {
         "canonical_name": "maxnet-jidu6911-sysupgrade.bin",
         "canonical_initramfs": "maxnet-jidu6911-initramfs.itb",
         "canonical_factory": "maxnet-jidu6911-factory.ubi",
-        "pattern": r"(jidu6j11[-_]6911|jio[-_]jidu6911|[-_]6911).*sysupgrade",
-        "initramfs_pattern": r"(jidu6j11[-_]6911|jio[-_]jidu6911|[-_]6911).*initramfs",
-        "factory_pattern": r"(jidu6j11[-_]6911|jio[-_]jidu6911|[-_]6911).*factory\.ubi",
-        "factory_required": True
+        "pattern": r"(jidu6j11[-_]6911|jio[-_]jidu6911|[-_]6911).*sysupgrade.*\.bin$",
+        "initramfs_pattern": r"(jidu6j11[-_]6911|jio[-_]jidu6911|[-_]6911).*initramfs.*\.(itb|bin)$",
+        "factory_pattern": r"(jidu6j11[-_]6911|jio[-_]jidu6911|[-_]6911).*factory\.ubi$",
+        "factory_required": True,
+        "initramfs_required": True
+    },
+    "jiorouter,ax6000-jidu6j11-6711": {
+        "model": "JioRouter AX6000 JIDU6J11-6711",
+        "aliases": ["jio,jidu6711", "jio_jidu6711", "JIDU6711", "jidu6711"],
+        "target": "qualcommbe/ipq95xx",
+        "soc": "Qualcomm IPQ9574",
+        "canonical_name": "maxnet-jidu6711-sysupgrade.bin",
+        "canonical_initramfs": "maxnet-jidu6711-initramfs.itb",
+        "canonical_factory": "maxnet-jidu6711-factory.ubi",
+        "pattern": r"(jidu6j11[-_]6711|jio[-_]jidu6711|[-_]6711).*sysupgrade.*\.bin$",
+        "initramfs_pattern": r"(jidu6j11[-_]6711|jio[-_]jidu6711|[-_]6711).*initramfs.*\.(itb|bin)$",
+        "factory_pattern": r"(jidu6j11[-_]6711|jio[-_]jidu6711|[-_]6711).*factory\.ubi$",
+        "factory_required": True,
+        "initramfs_required": True
     },
     "jiorouter,ax6000-jidu6j11-6611": {
         "model": "JioRouter AX6000 JIDU6J11-6611",
@@ -45,10 +61,11 @@ DEVICE_REGISTRY = {
         "canonical_name": "maxnet-jidu6611-sysupgrade.bin",
         "canonical_initramfs": "maxnet-jidu6611-initramfs.itb",
         "canonical_factory": "maxnet-jidu6611-factory.ubi",
-        "pattern": r"(jidu6j11[-_]6611|jio[-_]jidu6611|[-_]6611).*sysupgrade",
-        "initramfs_pattern": r"(jidu6j11[-_]6611|jio[-_]jidu6611|[-_]6611).*initramfs",
-        "factory_pattern": r"(jidu6j11[-_]6611|jio[-_]jidu6611|[-_]6611).*factory\.ubi",
-        "factory_required": True
+        "pattern": r"(jidu6j11[-_]6611|jio[-_]jidu6611|[-_]6611).*sysupgrade.*\.bin$",
+        "initramfs_pattern": r"(jidu6j11[-_]6611|jio[-_]jidu6611|[-_]6611).*initramfs.*\.(itb|bin)$",
+        "factory_pattern": r"(jidu6j11[-_]6611|jio[-_]jidu6611|[-_]6611).*factory\.ubi$",
+        "factory_required": True,
+        "initramfs_required": True
     },
     "jiorouter,ax6000-jidu6j11-6411": {
         "model": "JioRouter AX6000 JIDU6J11-6411",
@@ -58,10 +75,11 @@ DEVICE_REGISTRY = {
         "canonical_name": "maxnet-jidu6411-sysupgrade.bin",
         "canonical_initramfs": "maxnet-jidu6411-initramfs.itb",
         "canonical_factory": "maxnet-jidu6411-factory.ubi",
-        "pattern": r"(jidu6j11[-_]6411|jio[-_]jidu6411|[-_]6411).*sysupgrade",
-        "initramfs_pattern": r"(jidu6j11[-_]6411|jio[-_]jidu6411|[-_]6411).*initramfs",
-        "factory_pattern": r"(jidu6j11[-_]6411|jio[-_]jidu6411|[-_]6411).*factory\.ubi",
-        "factory_required": True
+        "pattern": r"(jidu6j11[-_]6411|jio[-_]jidu6411|[-_]6411).*sysupgrade.*\.bin$",
+        "initramfs_pattern": r"(jidu6j11[-_]6411|jio[-_]jidu6411|[-_]6411).*initramfs.*\.(itb|bin)$",
+        "factory_pattern": r"(jidu6j11[-_]6411|jio[-_]jidu6411|[-_]6411).*factory\.ubi$",
+        "factory_required": True,
+        "initramfs_required": True
     },
     "jiorouter,ax6000-jidu6j11-6111": {
         "model": "JioRouter AX6000 JIDU6J11-6111",
@@ -71,10 +89,11 @@ DEVICE_REGISTRY = {
         "canonical_name": "maxnet-jidu6111-sysupgrade.bin",
         "canonical_initramfs": "maxnet-jidu6111-initramfs.itb",
         "canonical_factory": "maxnet-jidu6111-factory.ubi",
-        "pattern": r"(jidu6j11[-_]6111|jio[-_]jidu6111|[-_]6111).*sysupgrade",
-        "initramfs_pattern": r"(jidu6j11[-_]6111|jio[-_]jidu6111|[-_]6111).*initramfs",
-        "factory_pattern": r"(jidu6j11[-_]6111|jio[-_]jidu6111|[-_]6111).*factory\.ubi",
-        "factory_required": True
+        "pattern": r"(jidu6j11[-_]6111|jio[-_]jidu6111|[-_]6111).*sysupgrade.*\.bin$",
+        "initramfs_pattern": r"(jidu6j11[-_]6111|jio[-_]jidu6111|[-_]6111).*initramfs.*\.(itb|bin)$",
+        "factory_pattern": r"(jidu6j11[-_]6111|jio[-_]jidu6111|[-_]6111).*factory\.ubi$",
+        "factory_required": True,
+        "initramfs_required": True
     },
     # MediaTek Family (mediatek/filogic)
     "jiorouter,ax6000-jidu6j01": {
@@ -89,11 +108,12 @@ DEVICE_REGISTRY = {
         "soc": "MediaTek MT7986A",
         "canonical_name": "maxnet-jidu6j01-sysupgrade.bin",
         "canonical_initramfs": "maxnet-jidu6j01-initramfs.itb",
-        "canonical_factory": "maxnet-jidu6j01-factory.bin",
-        "pattern": r"(jidu6j01|[-_]6j01).*sysupgrade",
-        "initramfs_pattern": r"(jidu6j01|[-_]6j01).*initramfs",
-        "factory_pattern": r"(jidu6j01|[-_]6j01).*factory\.bin",
-        "factory_required": False
+        "canonical_factory": "maxnet-jidu6j01-factory.ubi",
+        "pattern": r"(jidu6j01|[-_]6j01).*sysupgrade.*\.bin$",
+        "initramfs_pattern": r"(jidu6j01|[-_]6j01).*initramfs.*\.(itb|bin)$",
+        "factory_pattern": r"(jidu6j01|[-_]6j01).*factory\.ubi$",
+        "factory_required": True,
+        "initramfs_required": True
     },
     "jiorouter,ax6000-jidu6801": {
         "model": "JioRouter AX6000 JIDU6801",
@@ -102,11 +122,12 @@ DEVICE_REGISTRY = {
         "soc": "MediaTek MT7986A",
         "canonical_name": "maxnet-jidu6801-sysupgrade.bin",
         "canonical_initramfs": "maxnet-jidu6801-initramfs.itb",
-        "canonical_factory": "maxnet-jidu6801-factory.bin",
-        "pattern": r"(jidu6801|[-_]6801).*sysupgrade",
-        "initramfs_pattern": r"(jidu6801|[-_]6801).*initramfs",
-        "factory_pattern": r"(jidu6801|[-_]6801).*factory\.bin",
-        "factory_required": False
+        "canonical_factory": "maxnet-jidu6801-factory.ubi",
+        "pattern": r"(jidu6801|[-_]6801).*sysupgrade.*\.bin$",
+        "initramfs_pattern": r"(jidu6801|[-_]6801).*initramfs.*\.(itb|bin)$",
+        "factory_pattern": r"(jidu6801|[-_]6801).*factory\.ubi$",
+        "factory_required": True,
+        "initramfs_required": True
     },
     "jiorouter,ax6000-jidu6401": {
         "model": "JioRouter AX6000 JIDU6401",
@@ -115,11 +136,12 @@ DEVICE_REGISTRY = {
         "soc": "MediaTek MT7986A",
         "canonical_name": "maxnet-jidu6401-sysupgrade.bin",
         "canonical_initramfs": "maxnet-jidu6401-initramfs.itb",
-        "canonical_factory": "maxnet-jidu6401-factory.bin",
-        "pattern": r"(jidu6401|[-_]6401).*sysupgrade",
-        "initramfs_pattern": r"(jidu6401|[-_]6401).*initramfs",
-        "factory_pattern": r"(jidu6401|[-_]6401).*factory\.bin",
-        "factory_required": False
+        "canonical_factory": "maxnet-jidu6401-factory.ubi",
+        "pattern": r"(jidu6401|[-_]6401).*sysupgrade.*\.bin$",
+        "initramfs_pattern": r"(jidu6401|[-_]6401).*initramfs.*\.(itb|bin)$",
+        "factory_pattern": r"(jidu6401|[-_]6401).*factory\.ubi$",
+        "factory_required": True,
+        "initramfs_required": True
     },
     "jiorouter,ax6000-jidu6101": {
         "model": "JioRouter AX6000 JIDU6101",
@@ -128,11 +150,12 @@ DEVICE_REGISTRY = {
         "soc": "MediaTek MT7986A",
         "canonical_name": "maxnet-jidu6101-sysupgrade.bin",
         "canonical_initramfs": "maxnet-jidu6101-initramfs.itb",
-        "canonical_factory": "maxnet-jidu6101-factory.bin",
-        "pattern": r"(jidu6101|[-_]6101).*sysupgrade",
-        "initramfs_pattern": r"(jidu6101|[-_]6101).*initramfs",
-        "factory_pattern": r"(jidu6101|[-_]6101).*factory\.bin",
-        "factory_required": False
+        "canonical_factory": "maxnet-jidu6101-factory.ubi",
+        "pattern": r"(jidu6101|[-_]6101).*sysupgrade.*\.bin$",
+        "initramfs_pattern": r"(jidu6101|[-_]6101).*initramfs.*\.(itb|bin)$",
+        "factory_pattern": r"(jidu6101|[-_]6101).*factory\.ubi$",
+        "factory_required": True,
+        "initramfs_required": True
     }
 }
 
@@ -154,6 +177,9 @@ def main():
     target_filter = (sys.argv[4].strip().lower() if len(sys.argv) > 4 else "all") or "all"
 
     os.makedirs(out_dir, exist_ok=True)
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", tag_name):
+        print(f"Error: invalid release tag name: {tag_name}", file=sys.stderr)
+        sys.exit(1)
 
     repo_url = os.environ.get("GITHUB_REPOSITORY", "ohhmax/maxnet")
     base_download_url = f"https://github.com/{repo_url}/releases/download/{tag_name}"
@@ -161,7 +187,7 @@ def main():
     manifest_devices = {}
     sums_lines = []
 
-    # Discovered files across all architecture harvest outputs
+    # Discovered files across all architecture harvest outputs (sort once)
     discovered_files = []
     for bin_dir in bin_dirs:
         for root, _, files in os.walk(bin_dir):
@@ -169,11 +195,34 @@ def main():
                 fpath = os.path.join(root, fname)
                 if os.path.isfile(fpath):
                     discovered_files.append((fpath, fname))
+    discovered_files.sort(key=lambda item: item[1])
+
+    processed_count = 0
+    selected_entries = []
+    FIT_MAGIC = b"\xd0\x0d\xfe\xed"
+    UBI_MAGIC = b"UBI#"
+    MIN_SYS_BYTES = 10 * 1024 * 1024
+    MIN_ITB_BYTES = 4 * 1024 * 1024
+    MIN_FAC_BYTES = 10 * 1024 * 1024
+
+    def verify_image(path, min_bytes, label, magic=None):
+        sz = os.path.getsize(path)
+        if sz < min_bytes:
+            print(f"Error: {label} image {path} is too small ({sz} bytes < {min_bytes})", file=sys.stderr)
+            sys.exit(1)
+        if magic is not None:
+            with open(path, "rb") as fh:
+                head = fh.read(len(magic))
+            if head != magic:
+                print(f"Error: {label} magic mismatch in {path} (got {head!r}, expected {magic!r})", file=sys.stderr)
+                sys.exit(1)
 
     # Process each registered device model
     for board_key, dev in DEVICE_REGISTRY.items():
         if target_filter != "all" and not dev["target"].startswith(target_filter):
             continue
+        processed_count += 1
+        selected_entries.append(dev)
         matched_bin = None
         matched_factory = None
         matched_initramfs = None
@@ -181,21 +230,26 @@ def main():
         is_qcom = "qualcomm" in dev["target"]
         arch_filter = "qualcomm" if is_qcom else "mediatek"
 
-        discovered_files.sort(key=lambda item: item[1])
-
         for fpath, fname in discovered_files:
             if arch_filter not in fpath.lower():
                 continue
-            if re.search(dev["pattern"], fname, re.IGNORECASE) and fname.endswith(".bin"):
+            fl = fname.lower()
+            if re.search(dev["pattern"], fname, re.IGNORECASE):
                 # Prefer standalone jio_jidu* profiles when both jio_jidu* and jidu6j11-* exist
-                if matched_bin is None or "jio_jidu" in fname.lower():
+                if matched_bin is None or "jio_jidu" in fl:
                     matched_bin = fpath
             if dev.get("factory_pattern") and re.search(dev["factory_pattern"], fname, re.IGNORECASE):
-                if matched_factory is None or "jio_jidu" in fname.lower():
+                if matched_factory is None or "jio_jidu" in fl:
                     matched_factory = fpath
             if dev.get("initramfs_pattern") and re.search(dev["initramfs_pattern"], fname, re.IGNORECASE):
-                if matched_initramfs is None or "jio_jidu" in fname.lower():
+                if matched_initramfs is None:
                     matched_initramfs = fpath
+                else:
+                    prev_l = os.path.basename(matched_initramfs).lower()
+                    cur_rank = (1 if "jio_jidu" in fl else 0, 1 if fl.endswith(".itb") else 0)
+                    prev_rank = (1 if "jio_jidu" in prev_l else 0, 1 if prev_l.endswith(".itb") else 0)
+                    if cur_rank > prev_rank:
+                        matched_initramfs = fpath
 
         # Do not cross-fallback distinct hardware variants (e.g. 6911 -> 6811) when distinct builds exist.
         if not matched_bin:
@@ -206,7 +260,7 @@ def main():
             )
             sys.exit(1)
 
-        # Fail explicitly if factory image is required (e.g. Qualcomm) and was not built
+        # Fail explicitly if factory image is required and was not built
         if dev.get("factory_required", False):
             if not matched_factory or not os.path.exists(matched_factory):
                 print(
@@ -216,11 +270,21 @@ def main():
                 )
                 sys.exit(1)
 
-        # 1. Copy Sysupgrade Binary
+        # Fail explicitly if initramfs (.itb) is required and was not built
+        if dev.get("initramfs_required", False):
+            if not matched_initramfs or not os.path.exists(matched_initramfs):
+                print(
+                    f"Error: Required initramfs (.itb) image not found for {dev['model']} "
+                    f"(expected pattern: {dev.get('initramfs_pattern')}) in harvested outputs.",
+                    file=sys.stderr
+                )
+                sys.exit(1)
+
+        # 1. Copy Sysupgrade Binary (always overwrite to prevent stale reuse)
+        verify_image(matched_bin, MIN_SYS_BYTES, "sysupgrade.bin")
         target_filename = dev["canonical_name"]
         target_path = os.path.join(out_dir, target_filename)
-        if not os.path.exists(target_path) or os.path.getsize(target_path) == 0:
-            shutil.copy2(matched_bin, target_path)
+        shutil.copy2(matched_bin, target_path)
 
         c_sum = calc_sha256(target_path)
         f_size = os.path.getsize(target_path)
@@ -232,16 +296,18 @@ def main():
             "soc": dev["soc"],
             "filename": target_filename,
             "download_url": f"{base_download_url}/{target_filename}",
+            "sig_filename": f"{target_filename}.sig",
+            "sig_url": f"{base_download_url}/{target_filename}.sig",
             "sha256": c_sum,
             "size": f_size
         }
 
-        # 2. Copy Factory Image only if it actually exists
+        # 2. Copy Factory Image (.ubi, verified UBI# magic)
         if matched_factory and os.path.exists(matched_factory):
+            verify_image(matched_factory, MIN_FAC_BYTES, "factory.ubi", UBI_MAGIC)
             target_factory_name = dev["canonical_factory"]
             target_factory_path = os.path.join(out_dir, target_factory_name)
-            if not os.path.exists(target_factory_path) or os.path.getsize(target_factory_path) == 0:
-                shutil.copy2(matched_factory, target_factory_path)
+            shutil.copy2(matched_factory, target_factory_path)
 
             factory_sum = calc_sha256(target_factory_path)
             factory_size = os.path.getsize(target_factory_path)
@@ -249,15 +315,17 @@ def main():
 
             dev_entry["factory_filename"] = target_factory_name
             dev_entry["factory_download_url"] = f"{base_download_url}/{target_factory_name}"
+            dev_entry["factory_sig_filename"] = f"{target_factory_name}.sig"
+            dev_entry["factory_sig_url"] = f"{base_download_url}/{target_factory_name}.sig"
             dev_entry["factory_sha256"] = factory_sum
             dev_entry["factory_size"] = factory_size
 
-        # 3. Copy Initramfs FIT Image (.itb) only if it actually exists
+        # 3. Copy Initramfs FIT Image (.itb, verified FIT/DTB magic)
         if matched_initramfs and os.path.exists(matched_initramfs):
+            verify_image(matched_initramfs, MIN_ITB_BYTES, "initramfs.itb", FIT_MAGIC)
             target_itb_name = dev["canonical_initramfs"]
             target_itb_path = os.path.join(out_dir, target_itb_name)
-            if not os.path.exists(target_itb_path) or os.path.getsize(target_itb_path) == 0:
-                shutil.copy2(matched_initramfs, target_itb_path)
+            shutil.copy2(matched_initramfs, target_itb_path)
 
             itb_sum = calc_sha256(target_itb_path)
             itb_size = os.path.getsize(target_itb_path)
@@ -265,6 +333,8 @@ def main():
 
             dev_entry["initramfs_filename"] = target_itb_name
             dev_entry["initramfs_download_url"] = f"{base_download_url}/{target_itb_name}"
+            dev_entry["initramfs_sig_filename"] = f"{target_itb_name}.sig"
+            dev_entry["initramfs_sig_url"] = f"{base_download_url}/{target_itb_name}.sig"
             dev_entry["initramfs_sha256"] = itb_sum
             dev_entry["initramfs_size"] = itb_size
 
@@ -272,20 +342,27 @@ def main():
         for alias in dev.get("aliases", []):
             manifest_devices[alias] = dev_entry
 
+    if processed_count == 0:
+        print(f"Error: target_filter '{target_filter}' matched 0 registered devices.", file=sys.stderr)
+        sys.exit(1)
+
     # Check for duplicate SHA-256 across distinct models (copies, not separate builds)
     model_hashes = {}
-    for board_key, dev in DEVICE_REGISTRY.items():
-        c_name = dev["canonical_name"]
-        target_path = os.path.join(out_dir, c_name)
-        if os.path.exists(target_path):
-            sha = calc_sha256(target_path)
-            model_hashes.setdefault(sha, []).append((dev["model"], c_name))
+    for dev in selected_entries:
+        for key in ("canonical_name", "canonical_factory", "canonical_initramfs"):
+            c_name = dev.get(key)
+            if not c_name:
+                continue
+            target_path = os.path.join(out_dir, c_name)
+            if os.path.exists(target_path):
+                sha = calc_sha256(target_path)
+                model_hashes.setdefault((key, sha), []).append((dev["model"], c_name))
 
-    for sha, models in model_hashes.items():
+    for (key, sha), models in model_hashes.items():
         if len(models) > 1:
             model_names = [f"'{m[0]}' ({m[1]})" for m in models]
             print(
-                f"WARNING: Multiple models share identical SHA-256 ({sha}): {', '.join(model_names)}! "
+                f"WARNING: Multiple models share identical {key} SHA-256 ({sha}): {', '.join(model_names)}! "
                 f"They are copies, not separate builds.",
                 file=sys.stderr
             )
@@ -296,6 +373,8 @@ def main():
     manifest = {
         "version": tag_name,
         "tag": tag_name,
+        "sums_url": f"{base_download_url}/sha256sums",
+        "sums_sig_url": f"{base_download_url}/sha256sums.sig",
         "devices": manifest_devices
     }
 

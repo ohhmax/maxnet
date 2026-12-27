@@ -1,0 +1,150 @@
+<!-- MAXNET Router OS — Panel: acc-packages | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+                <!-- 7. PACKAGES & PLUGIN MANAGER -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-packages">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-packages')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#38bdf8;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+              </div>
+              <span class="acc-main-title">Package Manager</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge" id="pkgManagerBadge">0 INSTALLED</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <!-- 1. PACKAGE MANAGER HOME (COLORFUL ICONS + STORAGE OVERVIEW + CLEAR STORE ENTRY) -->
+              <div id="pkgHomeView" style="display:flex; flex-direction:column;">
+                <div class="setting-section-header" style="margin-top:0;">Storage &amp; Overview</div>
+                <div class="mn-surface-group" style="margin-bottom:14px;">
+                  <div class="setting-row-item pkg-expand-row">
+                    <div class="pkg-expand-top">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-violet" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Available Space</span>
+                          <span class="setting-label-sub" id="pkgStorMetaLine">Checking available package space...</span>
+                        </div>
+                      </div>
+                      <span class="card-badge pkg-free-pill" id="pkgStorFreeText">--</span>
+                    </div>
+                    <div class="pkg-progress-track" style="margin-top:10px;">
+                      <div class="pkg-progress-fill" id="pkgStorBarFill" style="width:0%;"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="setting-section-header">Apps &amp; Packages</div>
+                <div class="mn-surface-group" style="margin-bottom:14px;">
+                  <div class="setting-row-item setting-clickable-row" id="pkgRowInstall" onclick="openPkgSubView('install')">
+                    <div class="pkg-home-row-left">
+                      <span class="pkg-color-ico is-emerald" aria-hidden="true">
+                        <svg viewBox="0 0 24 24"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+                      </span>
+                      <div class="setting-label-col">
+                        <div style="display:flex; align-items:center; gap:7px;">
+                          <span class="setting-label-bold">Install New Packages</span>
+                          <span class="pkg-store-badge">STORE</span>
+                        </div>
+                        <span class="setting-label-sub" id="pkgInstallSummarySub">Browse by group &amp; install new apps on router</span>
+                      </div>
+                    </div>
+                    <div class="setting-arrow-col">
+                      <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                    </div>
+                  </div>
+                  <div class="setting-row-item setting-clickable-row" id="pkgRowInstalled" onclick="openPkgSubView('installed')">
+                    <div class="pkg-home-row-left">
+                      <span class="pkg-color-ico is-sky" aria-hidden="true">
+                        <svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+                      </span>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Installed Packages</span>
+                        <span class="setting-label-sub" id="pkgInstalledSummarySub">Browse, inspect or remove installed apps</span>
+                      </div>
+                    </div>
+                    <div class="setting-arrow-col">
+                      <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="setting-section-header">Repository &amp; Upgrades</div>
+                <div class="mn-surface-group">
+                  <div class="setting-row-item setting-clickable-row pkg-expand-row" id="pkgUpdateExpandRow" onclick="runInlinePkgUpdate()">
+                    <div class="pkg-expand-top">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-cyan" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Package Update</span>
+                          <span class="setting-label-sub" id="pkgUpdateSubText">Sync latest package lists from repositories</span>
+                        </div>
+                      </div>
+                      <div class="setting-control-col">
+                        <span class="round-action-btn" id="pkgUpdateIconBtn" aria-hidden="true" style="color:#06b6d4; border-color:rgba(6,182,212,0.32);">
+                          <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                        </span>
+                      </div>
+                    </div>
+                    <div class="pkg-expand-drawer" id="pkgUpdateDrawer" style="display:none;">
+                      <div class="pkg-progress-track">
+                        <div class="pkg-progress-fill" id="pkgUpdateProgressFill" style="width:0%;"></div>
+                      </div>
+                      <div class="pkg-live-line" id="pkgUpdateLiveLine">Preparing repository sync...</div>
+                    </div>
+                  </div>
+
+                  <div class="setting-row-item setting-clickable-row pkg-expand-row" id="pkgUpgradeExpandRow" onclick="runInlinePkgUpgrade()">
+                    <div class="pkg-expand-top">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-amber" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="16 12 12 8 8 12"/><line x1="12" y1="16" x2="12" y2="8"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Package Upgrade</span>
+                          <span class="setting-label-sub" id="pkgUpgradeSubText">Upgrade installed packages to newer versions</span>
+                        </div>
+                      </div>
+                      <div class="setting-control-col">
+                        <span class="round-action-btn" id="pkgUpgradeIconBtn" aria-hidden="true" style="color:#f59e0b; border-color:rgba(245,158,11,0.32);">
+                          <svg viewBox="0 0 24 24"><path d="M12 19V5"/><polyline points="5 12 12 5 19 12"/></svg>
+                        </span>
+                      </div>
+                    </div>
+                    <div class="pkg-expand-drawer" id="pkgUpgradeDrawer" style="display:none;">
+                      <div class="pkg-progress-track">
+                        <div class="pkg-progress-fill" id="pkgUpgradeProgressFill" style="width:0%;"></div>
+                      </div>
+                      <div class="pkg-live-line" id="pkgUpgradeLiveLine">Checking upgradable packages...</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 2. INSTALLED PACKAGES LIST VIEW (GROUPED WITH COLORFUL ICONS) -->
+              <div id="pkgInstalledView" style="display:none; flex-direction:column; gap:12px;">
+                <div id="pkgInstalledListContainer" style="display:flex; flex-direction:column; gap:12px;">
+                  <div class="mn-surface-group"><div class="mn-center-loader" role="status" aria-live="polite"><svg class="maxnet-router-mark mn-loader-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g class="router-m-group"><g fill="none" stroke-linecap="round"><circle class="wifi-dot mono-fill" cx="240" cy="144" r="6"/><path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5"/><path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5"/></g><rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)"/><rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)"/><path class="mono-fill" d="M 102 108 L 150 108 L 240 198 L 330 108 L 378 108 L 378 232 L 332 232 L 332 162 L 240 244 L 148 162 L 148 232 L 102 232 Z"/><rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19"/><circle class="cutout-fill led-1" cx="314" cy="263" r="3"/><circle class="cutout-fill led-2" cx="328" cy="263" r="3"/><circle class="cutout-fill led-pwr" cx="352" cy="263" r="4.5"/></g></svg><span class="mn-loader-text">Loading...</span></div></div>
+                </div>
+              </div>
+
+              <!-- 3. INSTALL NEW PACKAGES STORE VIEW (GROUPED COLORFUL CARDS) -->
+              <div id="pkgInstallView" style="display:none; flex-direction:column; gap:12px;">
+                <div id="pkgListContainer" style="display:flex; flex-direction:column; gap:12px;">
+                  <div class="mn-surface-group"><div class="mn-center-loader" role="status" aria-live="polite"><svg class="maxnet-router-mark mn-loader-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><g class="router-m-group"><g fill="none" stroke-linecap="round"><circle class="wifi-dot mono-fill" cx="240" cy="144" r="6"/><path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5"/><path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5"/></g><rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)"/><rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)"/><path class="mono-fill" d="M 102 108 L 150 108 L 240 198 L 330 108 L 378 108 L 378 232 L 332 232 L 332 162 L 240 244 L 148 162 L 148 232 L 102 232 Z"/><rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19"/><circle class="cutout-fill led-1" cx="314" cy="263" r="3"/><circle class="cutout-fill led-2" cx="328" cy="263" r="3"/><circle class="cutout-fill led-pwr" cx="352" cy="263" r="4.5"/></g></svg><span class="mn-loader-text">Loading...</span></div></div>
+                </div>
+              </div>
+
+              <!-- 4. PACKAGE DEEP DETAIL VIEW (PLAY STORE RING + INFO) -->
+              <div id="pkgDetailView" style="display:none; flex-direction:column;">
+              </div>
+            </div>
+          </div>
+        </div>
+

@@ -1,8 +1,13 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — 20-firewall
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 
 has_zone() {
 	fw4 -q network "$INTERFACE" >/dev/null && return 0
-	eval $(ubus call "network.interface.$INTERFACE" status | jsonfilter -e 'ZONE=@.data.zone')
+	eval $(ubus -t 2 call "network.interface.$INTERFACE" status 2>/dev/null | jsonfilter -e 'ZONE=@.data.zone')
 	fw4 -q zone "$ZONE" >/dev/null
 }
 

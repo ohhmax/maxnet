@@ -1,3 +1,7 @@
+// MAXNET Router OS — disk_mgmt
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -813,6 +817,9 @@ func isWholeExternalDisk(name string) bool {
 
 func validateVolumeLabelForFS(fsType, raw string) (string, error) {
 	clean := strings.TrimSpace(raw)
+	if strings.HasPrefix(clean, "-") {
+		return "", fmt.Errorf("volume name cannot start with '-'")
+	}
 	for _, r := range clean {
 		if r < 32 || r == 127 || r == '/' || r == '\\' || r == '"' || r == '\'' || r == '`' || r == '$' {
 			return "", fmt.Errorf("volume name contains invalid characters")
@@ -950,20 +957,20 @@ func mountPartitionToContainer(devPath, pname, fsType string) (string, error) {
 
 func stopStorageServicesForDiskOp() {
 	if _, err := os.Stat("/etc/init.d/dufs"); err == nil {
-		_ = exec.Command("/etc/init.d/dufs", "stop").Run()
+		_ = runCmdTimeout(10*time.Second, "/etc/init.d/dufs", "stop")
 	}
 	if _, err := os.Stat("/etc/init.d/samba4"); err == nil {
-		_ = exec.Command("/etc/init.d/samba4", "stop").Run()
+		_ = runCmdTimeout(10*time.Second, "/etc/init.d/samba4", "stop")
 	}
 	time.Sleep(350 * time.Millisecond)
 }
 
 func restoreStorageServicesAfterDiskOp() {
 	if _, err := os.Stat("/usr/bin/maxnet_storage_manager.sh"); err == nil {
-		_ = exec.Command("/usr/bin/maxnet_storage_manager.sh", "--update").Run()
+		_ = runCmdTimeout(15*time.Second, "/usr/bin/maxnet_storage_manager.sh", "--update")
 	}
 	if _, err := os.Stat("/etc/init.d/dufs"); err == nil {
-		_ = exec.Command("/etc/init.d/dufs", "restart").Run()
+		_ = runCmdTimeout(10*time.Second, "/etc/init.d/dufs", "restart")
 	}
 }
 
@@ -977,7 +984,7 @@ func handleFileDrives(w http.ResponseWriter, r *http.Request) {
 		writeZipJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if !authorizeDufsOrSessionRequest(r) {
+	if !authorizeNonGuestStorageRequest(r) {
 		writeZipJSONError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
@@ -1007,8 +1014,8 @@ func handleFileDiskRename(w http.ResponseWriter, r *http.Request) {
 		writeZipJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if !authorizeDufsOrSessionRequest(r) {
-		writeZipJSONError(w, http.StatusUnauthorized, "Unauthorized")
+	if !authorizeAdminSessionRequest(r) {
+		writeZipJSONError(w, http.StatusUnauthorized, "Admin session required")
 		return
 	}
 
@@ -1075,23 +1082,33 @@ func handleFileDiskRename(w http.ResponseWriter, r *http.Request) {
 	case "ext2", "ext3", "ext4":
 		if bin := lookPathFunc("e2label"); bin != "" {
 			cmd = exec.CommandContext(ctx, bin, target.DevPath, validLabel)
-		} else {
-			cmd = exec.CommandContext(ctx, lookPathFunc("tune2fs"), "-L", validLabel, target.DevPath)
+		} else if bin := lookPathFunc("tune2fs"); bin != "" {
+			cmd = exec.CommandContext(ctx, bin, "-L", validLabel, target.DevPath)
 		}
 	case "vfat", "fat", "msdos":
 		if bin := lookPathFunc("fatlabel"); bin != "" {
 			cmd = exec.CommandContext(ctx, bin, target.DevPath, validLabel)
-		} else {
-			cmd = exec.CommandContext(ctx, lookPathFunc("dosfslabel"), target.DevPath, validLabel)
+		} else if bin := lookPathFunc("dosfslabel"); bin != "" {
+			cmd = exec.CommandContext(ctx, bin, target.DevPath, validLabel)
 		}
 	case "exfat":
 		if bin := lookPathFunc("exfatlabel"); bin != "" {
 			cmd = exec.CommandContext(ctx, bin, target.DevPath, validLabel)
-		} else {
-			cmd = exec.CommandContext(ctx, lookPathFunc("tune.exfat"), "-L", validLabel, target.DevPath)
+		} else if bin := lookPathFunc("tune.exfat"); bin != "" {
+			cmd = exec.CommandContext(ctx, bin, "-L", validLabel, target.DevPath)
 		}
 	case "ntfs", "ntfs3", "fuseblk":
-		cmd = exec.CommandContext(ctx, lookPathFunc("ntfslabel"), target.DevPath, validLabel)
+		if bin := lookPathFunc("ntfslabel"); bin != "" {
+			cmd = exec.CommandContext(ctx, bin, target.DevPath, validLabel)
+		}
+	}
+	if cmd == nil {
+		if needUnmount && wasMounted {
+			_, _ = mountPartitionToContainer(target.DevPath, devName, fsLow)
+			restoreStorageServicesAfterDiskOp()
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"status": "error", "message": "Rename tool not installed for filesystem " + fsLow})
+		return
 	}
 
 	out, err := cmd.CombinedOutput()
@@ -1100,7 +1117,7 @@ func handleFileDiskRename(w http.ResponseWriter, r *http.Request) {
 		restoreStorageServicesAfterDiskOp()
 	} else {
 		if _, statErr := os.Stat("/usr/bin/maxnet_storage_manager.sh"); statErr == nil {
-			_ = exec.Command("/usr/bin/maxnet_storage_manager.sh", "--update").Run()
+			_ = runCmdTimeout(15*time.Second, "/usr/bin/maxnet_storage_manager.sh", "--update")
 		}
 	}
 
@@ -1142,8 +1159,8 @@ func handleFileDiskFormat(w http.ResponseWriter, r *http.Request) {
 		writeZipJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
-	if !authorizeDufsOrSessionRequest(r) {
-		writeZipJSONError(w, http.StatusUnauthorized, "Unauthorized")
+	if !authorizeAdminSessionRequest(r) {
+		writeZipJSONError(w, http.StatusUnauthorized, "Admin session required")
 		return
 	}
 
@@ -1311,8 +1328,8 @@ func parseDiskDevicePost(w http.ResponseWriter, r *http.Request) (string, bool) 
 		writeZipJSONError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return "", false
 	}
-	if !authorizeDufsOrSessionRequest(r) {
-		writeZipJSONError(w, http.StatusUnauthorized, "Unauthorized")
+	if !authorizeAdminSessionRequest(r) {
+		writeZipJSONError(w, http.StatusUnauthorized, "Admin session required")
 		return "", false
 	}
 	var req struct {

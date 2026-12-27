@@ -1,3 +1,7 @@
+// MAXNET Router OS — terminal
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -22,13 +26,15 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
 )
 
 const (
-	termWSPort = ":7681"
+	termWSPort      = "127.0.0.1:7681"
+	termIdleTimeout = 15 * time.Minute
 	// Linux asm-generic ioctl numbers (identical on amd64 and arm64)
 	ioctlTIOCGPTN   = 0x80045430
 	ioctlTIOCSPTLCK = 0x40045431
@@ -52,10 +58,11 @@ type termAuthMsg struct {
 }
 
 var (
-	certCacheMu   sync.Mutex
-	cachedCert    *tls.Certificate
-	cachedCertMod time.Time
-	cachedKeyMod  time.Time
+	certCacheMu         sync.RWMutex
+	cachedCert          *tls.Certificate
+	cachedCertMod       time.Time
+	cachedKeyMod        time.Time
+	cachedCertCheckedAt time.Time
 )
 
 func generateClockSafeRouterCert(crtPath, keyPath, lanIP string, now time.Time) error {
@@ -82,6 +89,28 @@ func generateClockSafeRouterCert(crtPath, keyPath, lanIP string, now time.Time) 
 	if parsed := net.ParseIP(strings.TrimSpace(lanIP)); parsed != nil {
 		ipSANs = append(ipSANs, parsed)
 	}
+	dnsSANs := []string{"maxnet.lan", "maxnet.local"}
+	addDNS := func(name string) {
+		n := strings.ToLower(strings.TrimSpace(name))
+		if n == "" || !hostRe.MatchString(n) {
+			return
+		}
+		for _, ex := range dnsSANs {
+			if ex == n {
+				return
+			}
+		}
+		dnsSANs = append(dnsSANs, n)
+	}
+	if h := getLocalHostname(); h != "" {
+		addDNS(h + ".lan")
+		addDNS(h + ".local")
+	}
+	if m4 := getLocalMac4(); m4 != "" {
+		addDNS("maxnet-" + m4 + ".lan")
+		addDNS("maxnet-" + m4 + ".local")
+	}
+
 	tpl := x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
@@ -96,7 +125,7 @@ func generateClockSafeRouterCert(crtPath, keyPath, lanIP string, now time.Time) 
 		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
-		DNSNames:              []string{"maxnet.lan", "maxnet.local"},
+		DNSNames:              dnsSANs,
 		IPAddresses:           ipSANs,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, &tpl, &tpl, &key.PublicKey, key)
@@ -161,26 +190,41 @@ func getDynamicCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
 	const crtPath = "/etc/uhttpd.crt"
 	const keyPath = "/etc/uhttpd.key"
 
+	now := time.Now()
+	certCacheMu.RLock()
+	if cachedCert != nil && now.Sub(cachedCertCheckedAt) < 10*time.Second {
+		c := cachedCert
+		certCacheMu.RUnlock()
+		return c, nil
+	}
+	certCacheMu.RUnlock()
+
 	certCacheMu.Lock()
 	defer certCacheMu.Unlock()
 
-	now := time.Now()
+	now = time.Now()
+	if cachedCert != nil && now.Sub(cachedCertCheckedAt) < 10*time.Second {
+		return cachedCert, nil
+	}
 	wantIP := detectRouterLANIPv4()
 	crtInfo, errC := os.Stat(crtPath)
 	keyInfo, errK := os.Stat(keyPath)
 	if errC == nil && errK == nil {
 		if cachedCert != nil && crtInfo.ModTime().Equal(cachedCertMod) && keyInfo.ModTime().Equal(cachedKeyMod) && !certNeedsRefresh(cachedCert, wantIP, now) {
+			cachedCertCheckedAt = now
 			return cachedCert, nil
 		}
 		if cert, err := tls.LoadX509KeyPair(crtPath, keyPath); err == nil && !certNeedsRefresh(&cert, wantIP, now) {
 			cachedCert = &cert
 			cachedCertMod = crtInfo.ModTime()
 			cachedKeyMod = keyInfo.ModTime()
+			cachedCertCheckedAt = now
 			return cachedCert, nil
 		}
 	}
 
 	if err := generateClockSafeRouterCert(crtPath, keyPath, wantIP, now); err != nil && cachedCert != nil {
+		cachedCertCheckedAt = now
 		return cachedCert, nil
 	}
 	cert, err := tls.LoadX509KeyPair(crtPath, keyPath)
@@ -194,12 +238,21 @@ func getDynamicCertificate(_ *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		cachedKeyMod = ki.ModTime()
 	}
 	cachedCert = &cert
+	cachedCertCheckedAt = now
 	return cachedCert, nil
 }
 
 func newDynamicTLSConfig() *tls.Config {
 	return &tls.Config{
+		MinVersion:     tls.VersionTLS12,
 		GetCertificate: getDynamicCertificate,
+		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			if hello != nil && hello.ServerName != "" && hello.Conn != nil && hello.Conn.RemoteAddr() != nil {
+				srcIP := clientHostOnly(hello.Conn.RemoteAddr().String())
+				return daypartMgr.handleTLSClientHello(srcIP, hello.ServerName)
+			}
+			return nil, nil
+		},
 	}
 }
 
@@ -408,6 +461,8 @@ func hasRequestedSubprotocol(headerVal, wanted string) bool {
 	return false
 }
 
+var termPTYSem = make(chan struct{}, 4)
+
 func handleTerminalWebSocket(w http.ResponseWriter, r *http.Request) {
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !isTrustedStorageOrigin(r, origin) {
 		http.Error(w, "Cross-origin WebSocket blocked", http.StatusForbidden)
@@ -424,6 +479,17 @@ func handleTerminalWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reqToken := extractRequestToken(r)
+	if !isTokenValid(reqToken) {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	select {
+	case termPTYSem <- struct{}{}:
+		defer func() { <-termPTYSem }()
+	default:
+		http.Error(w, "Too many terminal sessions", http.StatusTooManyRequests)
+		return
+	}
 
 	h := sha1.New()
 	h.Write([]byte(key + wsGUID))
@@ -458,51 +524,7 @@ func handleTerminalWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var writeMu sync.Mutex
-	reader := bufio.NewReader(conn)
-
-	// Allow token via query/cookie OR via first tty JSON AuthToken frame before spawning a shell.
-	var pendingFrames [][]byte
-	authenticated := isTokenValid(reqToken)
-	if !authenticated {
-		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-		for !authenticated {
-			op, pl, readErr := readWSFrame(reader, 1<<20)
-			if readErr != nil {
-				msg := append([]byte{'0'}, []byte("\r\n\x1b[31m[Unauthorized: router session token missing or expired]\x1b[0m\r\n")...)
-				_ = writeWSBinaryFrame(conn, &writeMu, msg)
-				return
-			}
-			if op == 0x08 {
-				return
-			}
-			if op == 0x09 {
-				writeMu.Lock()
-				_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				_, _ = conn.Write([]byte{0x8A, 0x00})
-				_ = conn.SetWriteDeadline(time.Time{})
-				writeMu.Unlock()
-				continue
-			}
-			kind, _, _, _, authTok := parseTerminalControlMessage(pl)
-			if kind == "auth" {
-				if isTokenValid(authTok) {
-					authenticated = true
-					break
-				}
-				msg := append([]byte{'0'}, []byte("\r\n\x1b[31m[Unauthorized: invalid session token]\x1b[0m\r\n")...)
-				_ = writeWSBinaryFrame(conn, &writeMu, msg)
-				return
-			}
-			pendingFrames = append(pendingFrames, pl)
-			break
-		}
-		_ = conn.SetReadDeadline(time.Time{})
-		if !authenticated {
-			msg := append([]byte{'0'}, []byte("\r\n\x1b[31m[Unauthorized: authentication required]\x1b[0m\r\n")...)
-			_ = writeWSBinaryFrame(conn, &writeMu, msg)
-			return
-		}
-	}
+	reader := bufrw.Reader
 
 	ptmx, slave, err := openPTY()
 	if err != nil {
@@ -541,10 +563,11 @@ func handleTerminalWebSocket(w http.ResponseWriter, r *http.Request) {
 	_ = slave.Close()
 
 	var closeOnce sync.Once
+	var reaped atomic.Bool
 	cleanup := func() {
 		closeOnce.Do(func() {
-			if cmd.Process != nil {
-				_ = cmd.Process.Kill()
+			if cmd.Process != nil && !reaped.Load() {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			}
 			_ = ptmx.Close()
 			_ = conn.Close()
@@ -554,17 +577,9 @@ func handleTerminalWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	go func() {
 		_ = cmd.Wait()
+		reaped.Store(true)
 		cleanup()
 	}()
-
-	for _, pl := range pendingFrames {
-		kind, data, cols, rows, _ := parseTerminalControlMessage(pl)
-		if kind == "input" && len(data) > 0 {
-			_, _ = ptmx.Write(data)
-		} else if kind == "resize" {
-			_ = setPTYSize(ptmx, cols, rows)
-		}
-	}
 
 	doneCh := make(chan struct{})
 	go func() {
@@ -587,10 +602,18 @@ func handleTerminalWebSocket(w http.ResponseWriter, r *http.Request) {
 		cleanup()
 	}()
 
+	lastAuthCheck := time.Now()
 	for {
+		_ = conn.SetReadDeadline(time.Now().Add(termIdleTimeout))
 		op, pl, err := readWSFrame(reader, 1<<20)
 		if err != nil {
 			break
+		}
+		if time.Since(lastAuthCheck) > 30*time.Second {
+			if !isTokenValid(reqToken) {
+				break
+			}
+			lastAuthCheck = time.Now()
 		}
 		if op == 0x08 {
 			break
@@ -628,7 +651,7 @@ func startTerminalServer(tlsCfg *tls.Config) {
 	mux.HandleFunc("/ws", handleTerminalWebSocket)
 	mux.HandleFunc("/", handleTerminalWebSocket)
 
-	ln, err := net.Listen("tcp", termWSPort)
+	ln, err := listenDualStack(termWSPort)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[MAXNET-WSD] Terminal server listen %s failed: %v\n", termWSPort, err)
 		return
@@ -638,6 +661,7 @@ func startTerminalServer(tlsCfg *tls.Config) {
 		Handler:           mux,
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		ErrorLog:          newRateLimitedTLSServerLogger(),
 	}
 	if err := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); err != nil {
 		fmt.Fprintf(os.Stderr, "[MAXNET-WSD] Terminal server stopped: %v\n", err)

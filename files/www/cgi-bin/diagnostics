@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — diagnostics
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
@@ -10,13 +15,40 @@ TOOL=$(echo "$QUERY_STRING" | sed -n 's/^.*tool=\([^&]*\).*$/\1/p')
 [ -z "$TOOL" ] && TOOL="ping"
 
 DIAG_PID_FILE="/tmp/maxnet_diag_active.pids"
+DIAG_PID_LOCK="/tmp/maxnet_diag_active.lock"
 DIAG_MY_PIDS=""
+
+diag_pid_add() {
+    local p="$1"
+    case "$p" in ''|*[!0-9]*) return 0 ;; esac
+    if command -v flock >/dev/null 2>&1; then
+        ( flock -x 9; echo "$p" >> "$DIAG_PID_FILE" ) 9>"$DIAG_PID_LOCK"
+    else
+        echo "$p" >> "$DIAG_PID_FILE"
+    fi
+}
+
+diag_pid_del() {
+    local p="$1" tmp
+    case "$p" in ''|*[!0-9]*) return 0 ;; esac
+    if command -v flock >/dev/null 2>&1; then
+        (
+            flock -x 9
+            [ -f "$DIAG_PID_FILE" ] || exit 0
+            tmp="${DIAG_PID_FILE}.tmp.$$"
+            grep -vxF "$p" "$DIAG_PID_FILE" > "$tmp" 2>/dev/null || : > "$tmp"
+            mv -f "$tmp" "$DIAG_PID_FILE" 2>/dev/null || rm -f "$tmp"
+        ) 9>"$DIAG_PID_LOCK"
+    else
+        [ -f "$DIAG_PID_FILE" ] && sed -i "/^${p}$/d" "$DIAG_PID_FILE" 2>/dev/null || true
+    fi
+}
 
 track_diag_cleanup() {
     local p
     if [ -f "$DIAG_PID_FILE" ] && [ -n "$DIAG_MY_PIDS" ]; then
         for p in $DIAG_MY_PIDS; do
-            sed -i "/^${p}$/d" "$DIAG_PID_FILE" 2>/dev/null || true
+            diag_pid_del "$p"
         done
     fi
 }
@@ -24,38 +56,46 @@ trap track_diag_cleanup EXIT TERM INT
 
 run_tracked_cmd() {
     local out_file="/tmp/maxnet_diag_out.$$"
-    "$@" > "$out_file" 2>&1 &
+    "$@" </dev/null > "$out_file" 2>&1 &
     local cpid=$!
-    echo "$cpid" >> "$DIAG_PID_FILE"
+    diag_pid_add "$cpid"
     DIAG_MY_PIDS="${DIAG_MY_PIDS} ${cpid}"
     wait "$cpid" 2>/dev/null
     local rc=$?
     cat "$out_file" 2>/dev/null
     rm -f "$out_file"
-    sed -i "/^${cpid}$/d" "$DIAG_PID_FILE" 2>/dev/null || true
+    diag_pid_del "$cpid"
     return $rc
 }
 
 kill_diag_children() {
-    local killed=0 pid ch
+    local pid ch pids=""
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$DIAG_PID_LOCK"
+        flock -x 9 || true
+    fi
     if [ -f "$DIAG_PID_FILE" ]; then
-        while IFS= read -r pid; do
-            pid=$(printf '%s' "$pid" | tr -cd '0-9')
-            [ -n "$pid" ] || continue
-            # Also find any direct child processes (e.g. inside timeout/subshell)
-            for st in /proc/[0-9]*/stat; do
-                [ -r "$st" ] || continue
-                ch=$(awk -v p="$pid" '{ sub(/.*\) /, ""); if ($2 == p) print FILENAME }' "$st" 2>/dev/null | tr -cd '0-9')
-                if [ -n "$ch" ]; then
-                    kill -TERM "$ch" 2>/dev/null && killed=$((killed + 1)) || true
-                fi
-            done
-            kill -TERM "$pid" 2>/dev/null && killed=$((killed + 1)) || true
-            sleep 0
-            kill -KILL "$pid" 2>/dev/null || true
-        done < "$DIAG_PID_FILE"
+        pids=$(cat "$DIAG_PID_FILE" 2>/dev/null || true)
         rm -f "$DIAG_PID_FILE"
     fi
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>&-
+    fi
+    for pid in $pids; do
+        pid=$(printf '%s' "$pid" | tr -cd '0-9')
+        [ -n "$pid" ] || continue
+        # Also find any direct child processes (e.g. inside timeout/subshell)
+        for st in /proc/[0-9]*/stat; do
+            [ -r "$st" ] || continue
+            ch=$(awk -v p="$pid" '{ sub(/.*\) /, ""); if ($2 == p) print FILENAME }' "$st" 2>/dev/null | tr -cd '0-9')
+            if [ -n "$ch" ]; then
+                kill -TERM "$ch" 2>/dev/null || true
+            fi
+        done
+        kill -TERM "$pid" 2>/dev/null || true
+        sleep 0.2 2>/dev/null || sleep 1
+        kill -KILL "$pid" 2>/dev/null || true
+    done
     return 0
 }
 
@@ -67,6 +107,10 @@ if [ "$TOOL" = "dmesg_download" ]; then
     dmesg 2>/dev/null || logread 2>/dev/null || echo "No kernel log output available."
     exit 0
 fi
+
+case "$TOOL" in
+    stop|restart_network|flush_cache) require_post_method ;;
+esac
 
 echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
@@ -90,6 +134,8 @@ case "$TOOL" in
     [ -z "$SIZE" ] && SIZE=$(echo "$POST_DATA" | jq -r '.size // 56' 2>/dev/null)
     SIZE=$(echo "$SIZE" | tr -cd '0-9')
     [ -z "$SIZE" ] && SIZE=56
+    [ "$SIZE" -lt 1 ] 2>/dev/null && SIZE=1
+    [ "$SIZE" -gt 1472 ] 2>/dev/null && SIZE=1472
 
     SEQ_NUM=$(echo "$QUERY_STRING" | sed -n 's/^.*seq=\([^&]*\).*$/\1/p')
     [ -z "$SEQ_NUM" ] && SEQ_NUM=$(echo "$POST_DATA" | jq -r '.seq // 1' 2>/dev/null)
@@ -115,21 +161,18 @@ case "$TOOL" in
       TTL="0"
     fi
 
-    OUT_ESC=$(echo "$OUT" | jq -Rs .)
-    cat << JSON
-{
-  "status": "ok",
-  "tool": "ping",
-  "target": "$TARGET",
-  "seq": $SEQ_NUM,
-  "success": $SUCCESS,
-  "ip": "$IP",
-  "time_ms": ${TIME:-0},
-  "ttl": ${TTL:-0},
-  "bytes": ${SIZE:-56},
-  "raw": $OUT_ESC
-}
-JSON
+    case "$TIME" in ''|*[!0-9.]*) TIME=0 ;; esac
+    case "$TTL" in ''|*[!0-9]*) TTL=0 ;; esac
+    jq -cn \
+      --arg target "$TARGET" \
+      --argjson seq "${SEQ_NUM:-1}" \
+      --argjson success "$SUCCESS" \
+      --arg ip "$IP" \
+      --argjson time_ms "${TIME:-0}" \
+      --argjson ttl "${TTL:-0}" \
+      --argjson bytes "${SIZE:-56}" \
+      --arg raw "$OUT" \
+      '{status:"ok",tool:"ping",target:$target,seq:$seq,success:$success,ip:$ip,time_ms:$time_ms,ttl:$ttl,bytes:$bytes,raw:$raw}'
     ;;
 
   route)
@@ -137,6 +180,7 @@ JSON
     [ -z "$MAX_DELAY" ] && MAX_DELAY=$(echo "$POST_DATA" | jq -r '.max_delay // "1.0"' 2>/dev/null)
     MAX_DELAY_INT=$(echo "$MAX_DELAY" | awk '{print int($1)}')
     [ "$MAX_DELAY_INT" -lt 1 ] 2>/dev/null && MAX_DELAY_INT=1
+    [ "$MAX_DELAY_INT" -gt 5 ] 2>/dev/null && MAX_DELAY_INT=5
 
     UDP=$(echo "$QUERY_STRING" | sed -n 's/^.*udp=\([^&]*\).*$/\1/p')
     [ -z "$UDP" ] && UDP=$(echo "$POST_DATA" | jq -r '.udp // false' 2>/dev/null)
@@ -149,12 +193,12 @@ JSON
 
     OUT=$(run_tracked_cmd $TR_BIN $MODE_FLAG -m 15 -w "$MAX_DELAY_INT" -q 1 -- "$TARGET")
 
-    HOPS_JSON=$(echo "$OUT" | awk '
+    HOPS_JSON=$(printf '%s\n' "$OUT" | awk '
       NR > 1 {
         hop = $1;
         if (hop !~ /^[0-9]+$/) next;
         if ($2 == "*") {
-          printf "{\"hop\": %s, \"host\": \"*\", \"ip\": \"*\", \"time_ms\": \"*\"},", hop;
+          printf "%s\t*\t*\t*\n", hop;
         } else {
           host = $2;
           if ($3 ~ /^\(.*\)$/) {
@@ -165,16 +209,13 @@ JSON
             ip = $2;
             time_ms = $3;
           }
-          gsub(/["\\]/, "", host);
-          gsub(/["\\]/, "", ip);
-          gsub(/["\\]/, "", time_ms);
-          printf "{\"hop\": %s, \"host\": \"%s\", \"ip\": \"%s\", \"time_ms\": \"%s\"},", hop, host, ip, time_ms;
+          printf "%s\t%s\t%s\t%s\n", hop, host, ip, time_ms;
         }
       }
-    ' | sed 's/,$//')
+    ' | jq -Rsc 'split("\n") | map(select(length>0) | split("\t") | {hop:((.[0]|tonumber?)//0), host:.[1], ip:.[2], time_ms:(.[3] // "*")})' 2>/dev/null || echo '[]')
 
-    OUT_ESC=$(echo "$OUT" | jq -Rs .)
-    echo "{\"status\": \"ok\", \"tool\": \"route\", \"target\": \"$TARGET\", \"hops\": [${HOPS_JSON}], \"raw\": $OUT_ESC}"
+    jq -cn --arg target "$TARGET" --argjson hops "${HOPS_JSON:-[]}" --arg raw "$OUT" \
+      '{status:"ok",tool:"route",target:$target,hops:$hops,raw:$raw}'
     ;;
 
   ports)
@@ -189,19 +230,23 @@ JSON
     for p in $PORT_LIST; do
       [ -z "$p" ] && continue
       (
-        if echo '' | timeout 1 nc "$TARGET" "$p" >/dev/null 2>&1; then
+        _ptgt="$TARGET"
+        case "$_ptgt" in *:*) _ptgt="[${_ptgt}]" ;; esac
+        _tc=$(curl -sS -o /dev/null --connect-timeout 1 --max-time 1 -w '%{time_connect}' "http://${_ptgt}:${p}/" 2>/dev/null | head -n 1 | tr -cd '0-9.')
+        [ -n "$_tc" ] || _tc=0
+        if awk -v t="$_tc" 'BEGIN { exit !(t + 0 > 0) }'; then
           echo "open" > "$TMP_DIR/$p"
         else
           echo "closed" > "$TMP_DIR/$p"
         fi
-      ) &
+      ) </dev/null >/dev/null 2>&1 &
       cpid=$!
-      echo "$cpid" >> "$DIAG_PID_FILE"
+      diag_pid_add "$cpid"
       DIAG_MY_PIDS="${DIAG_MY_PIDS} ${cpid}"
     done
     wait
 
-    RESULTS=""
+    RESULTS_TSV=""
     for p in $PORT_LIST; do
       [ -z "$p" ] && continue
       st="closed"
@@ -275,12 +320,13 @@ JSON
         51820) svc="WireGuard" ;;
       esac
 
-      RESULTS="${RESULTS}{\"port\": $p, \"service\": \"$svc\", \"status\": \"$st\"},"
+      RESULTS_TSV="${RESULTS_TSV}${p}	${svc}	${st}
+"
     done
     rm -rf "$TMP_DIR"
 
-    RESULTS=$(echo "$RESULTS" | sed 's/,$//')
-    echo "{\"status\": \"ok\", \"tool\": \"ports\", \"target\": \"$TARGET\", \"ports\": [${RESULTS}]}"
+    PORTS_JSON=$(printf '%s' "$RESULTS_TSV" | jq -Rsc 'split("\n") | map(select(length>0) | split("\t") | {port:((.[0]|tonumber?)//0), service:.[1], status:.[2]})' 2>/dev/null || echo '[]')
+    jq -cn --arg target "$TARGET" --argjson ports "$PORTS_JSON" '{status:"ok",tool:"ports",target:$target,ports:$ports}'
     ;;
 
   whois)
@@ -299,6 +345,7 @@ JSON
     else
       IANA_OUT=$(whois_query "whois.iana.org" "$TARGET")
       REF=$(printf '%s\n' "$IANA_OUT" | awk -F: '{k=tolower($1); gsub(/^[ \t]+|[ \t]+$/,"",k)} k ~ /^(refer|whois)$/ {gsub(/^[ \t\r]+|[ \t\r]+$/, "", $2); print $2; exit}')
+      case "$REF" in ''|-*|*[!A-Za-z0-9.-]*) REF="" ;; esac
       if [ -n "$REF" ]; then
         OUT=$(whois_query "$REF" "$TARGET")
         [ -z "$OUT" ] && OUT="$IANA_OUT"
@@ -308,11 +355,17 @@ JSON
     fi
 
     if [ -z "$OUT" ] && command -v curl >/dev/null 2>&1; then
-      if printf '%s' "$TARGET" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]+$'; then
-        OUT=$(curl -fsSL --max-time 6 "https://rdap.org/ip/${TARGET}" 2>/dev/null)
-      else
-        OUT=$(curl -fsSL --max-time 6 "https://rdap.org/domain/${TARGET}" 2>/dev/null)
-      fi
+      case "$TARGET" in
+        *'
+'*) ;;
+        *)
+          if printf '%s' "$TARGET" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]+$'; then
+            OUT=$(curl -fsSL --proto '=https' --proto-redir '=https' --max-time 6 -- "https://rdap.org/ip/${TARGET}" 2>/dev/null)
+          else
+            OUT=$(curl -fsSL --proto '=https' --proto-redir '=https' --max-time 6 -- "https://rdap.org/domain/${TARGET}" 2>/dev/null)
+          fi
+          ;;
+      esac
     fi
     [ -n "$OUT" ] || OUT="WHOIS lookup failed or timed out for ${TARGET}."
 
@@ -402,27 +455,28 @@ ${PART}
         }
         if (r_val != "") {
           gsub(/\r/, "", r_val);
+          gsub(/\t/, " ", r_val);
           gsub(/^"/, "", r_val);
           gsub(/"$/, "", r_val);
-          gsub(/\\/, "\\\\", r_val);
-          gsub(/"/, "\\\"", r_val);
-          gsub(/["\\]/, "", r_name);
-          printf "{\"name\": \"%s\", \"ttl\": \"auto\", \"type\": \"%s\", \"value\": \"%s\"},", r_name, r_type, r_val;
+          printf "%s\t%s\t%s\n", r_name, r_type, r_val;
         }
       }
-    ' | sed 's/,$//')
+    ' | jq -Rsc 'split("\n") | map(select(length>0) | split("\t") | {name:.[0], ttl:"auto", type:.[1], value:(.[2] // "")})' 2>/dev/null || echo '[]')
 
-    OUT_ESC=$(printf '%s' "$RAW_OUT" | jq -Rs .)
-    echo "{\"status\": \"ok\", \"tool\": \"dns\", \"target\": \"$TARGET\", \"type\": \"$TYPE\", \"answers\": [${ANSWERS_JSON}], \"raw\": $OUT_ESC}"
+    jq -cn --arg target "$TARGET" --arg type "$TYPE" --argjson answers "${ANSWERS_JSON:-[]}" --arg raw "$RAW_OUT" \
+      '{status:"ok",tool:"dns",target:$target,type:$type,answers:$answers,raw:$raw}'
     ;;
 
   stop)
+    require_post_method
     kill_diag_children
     echo '{"status":"ok","tool":"stop","message":"Active diagnostic probes terminated."}'
     ;;
 
   support_report)
     RPT_TMP="/tmp/maxnet_support_report.$$.txt"
+    OLD_RPT_UMASK=$(umask)
+    umask 077
     MODEL_RAW=$(cat /tmp/sysinfo/model 2>/dev/null || uci -q get system.@system[0].hostname || echo "maxnet")
     BOARD_RAW=$(cat /tmp/sysinfo/board_name 2>/dev/null || echo "")
     COMPAT_RAW=$(tr '\0' ' ' < /proc/device-tree/compatible 2>/dev/null || echo "")
@@ -444,16 +498,86 @@ ${PART}
 
     redact_stream() {
         awk '
+        function redact_inline_json_flags(s,    out, rest, seg) {
+            out = ""
+            rest = s
+            while (match(rest, /"(-a|--auth|--token|--authkey|--auth-key|--password|--passwd|--pass|--psk|--api-key|--apikey|--secret)"[ \t]*,[ \t]*"([^"\\]|\\.)*"/)) {
+                out = out substr(rest, 1, RSTART - 1)
+                seg = substr(rest, RSTART, RLENGTH)
+                sub(/,[ \t]*"([^"\\]|\\.)*"$/, ", \"[REDACTED]\"", seg)
+                out = out seg
+                rest = substr(rest, RSTART + RLENGTH)
+            }
+            return out rest
+        }
+        function redact_long_cli_flags(s,    out, rest, ms, ml, seg, flg) {
+            out = ""
+            rest = s
+            while (match(rest, /--(token|authkey|auth-key|auth|password|passwd|pass|psk|api-key|apikey|secret)[= ]("([^"\\]|\\.)*"|\x27[^\x27]*\x27|[^ \t\x27"]+)/)) {
+                ms = RSTART; ml = RLENGTH
+                out = out substr(rest, 1, ms - 1)
+                seg = substr(rest, ms, ml)
+                match(seg, /--(token|authkey|auth-key|auth|password|passwd|pass|psk|api-key|apikey|secret)[= ]/)
+                flg = substr(seg, RSTART, RLENGTH)
+                out = out flg "[REDACTED]"
+                rest = substr(rest, ms + ml)
+            }
+            return out rest
+        }
+        BEGIN { redact_next_arg = 0; in_yaml_auth = 0 }
         {
             line = $0
-            # Redact UCI credentials, keys, tokens, PSKs, passwords
-            if (tolower(line) ~ /(\.|_)(key|password|passwd|secret|psk|token|authkey|private_key|preshared_key|encryption_key|wpapsk|dufs_pass|pass)[ \t]*=/ ||
-                tolower(line) ~ /option[ \t]+(key|password|passwd|secret|psk|token|authkey|private_key|preshared_key)[ \t]+/) {
+            # Redact YAML auth list entries if a dufs config.yaml snippet ever appears
+            if (in_yaml_auth) {
+                if (line ~ /^[ \t]*-[ \t]+/) {
+                    sub(/-[ \t]+.*/, "- \x27[REDACTED]\x27", line)
+                } else if (line !~ /^[ \t]*$/) {
+                    in_yaml_auth = 0
+                }
+            }
+            if (line ~ /^[ \t]*auth:[ \t]*$/) {
+                in_yaml_auth = 1
+            }
+            # Redact multi-line JSON-array procd/ubus argv element (handles escaped quotes)
+            if (redact_next_arg) {
+                sub(/"([^"\\]|\\.)*"/, "\"[REDACTED]\"", line)
+                redact_next_arg = 0
+            }
+            if (line ~ /"(-a|--auth|--token|--authkey|--auth-key|--password|--passwd|--pass|--psk|--api-key|--apikey|--secret)"[ \t]*,?[ \t]*$/) {
+                redact_next_arg = 1
+            }
+            # Redact single-line/inline JSON-array argv elements and attached -a<secret> forms
+            line = redact_inline_json_flags(line)
+            gsub(/"-a[^-"\\]([^"\\]|\\.)*"/, "\"-a[REDACTED]\"", line)
+            low = tolower(line)
+            # Redact UCI option lines (no "=" sign)
+            if (low ~ /^[ \t]*(option|list)[ \t]+(key|sae_password|password|passwd|secret|psk|token|authkey|auth_key|private_key|preshared_key|encryption_key|wpapsk|dufs_pass|pass|bot_token|webhook|webhook_url|topic_url|api_key|apikey|uuid|chat_id|quick_token|duckdns_token)[ \t]+/) {
+                sub(/[ \t]+[^ \t]+.*$/, " \x27[REDACTED]\x27", line)
+            }
+            # Redact UCI show / env key=value assignments (POSIX awk has no \b)
+            if (low ~ /(^|[^a-z0-9_])(key|sae_password|password|passwd|secret|psk|token|authkey|auth_key|private_key|preshared_key|encryption_key|wpapsk|dufs_pass|pass|bot_token|webhook|webhook_url|topic_url|api_key|apikey|uuid|chat_id|quick_token|duckdns_token)[ \t]*=/) {
                 sub(/=.*/, "=\x27[REDACTED]\x27", line)
             }
+            # Redact CLI secret flags from ps w / shell lines (quoted, unquoted, or attached -a<val>)
+            line = redact_long_cli_flags(line)
+            gsub(/[ \t]-a[ \t]+("([^"\\]|\\.)*"|\x27[^\x27]*\x27|[^ \t\x27"]+)/, " -a [REDACTED]", line)
+            gsub(/[ \t]-a[^- \t\x27"][^ \t]*/, " -a[REDACTED]", line)
+            # Redact tokens, JWTs, Telegram bot tokens, webhook URLs, chat IDs in URLs/logs
             gsub(/tskey-[A-Za-z0-9_-]+/, "[REDACTED-TSKEY]", line)
-            if (tolower(line) ~ /(authorization|cookie|set-cookie):/) {
+            gsub(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/, "[REDACTED-JWT]", line)
+            gsub(/bot[0-9]+:[A-Za-z0-9_-]+/, "bot[REDACTED]", line)
+            gsub(/https?:\/\/discord(app)?\.com\/api\/webhooks\/[^ \t\x27"]+/, "[REDACTED-WEBHOOK]", line)
+            gsub(/https?:\/\/hooks\.slack\.com\/[^ \t\x27"]+/, "[REDACTED-WEBHOOK]", line)
+            gsub(/https?:\/\/ntfy\.sh\/[^ \t\x27"]+/, "[REDACTED-NTFY-URL]", line)
+            gsub(/https?:\/\/[^:@\/ \t\x27"]+:[^@\/ \t\x27"]+@/, "https://[REDACTED]@", line)
+            gsub(/([?&](token|t|session|auth_token|key|apikey|api_key|authkey|auth_key|chat_id|secret|pass|password|psk)=)[^& \t\x27"]+/, "\\1[REDACTED]", line)
+            # Redact HTTP auth headers
+            if (low ~ /(authorization|cookie|set-cookie|x-auth-token|x-session-token|bearer):/) {
                 sub(/:.*/, ": [REDACTED]", line)
+            }
+            # Redact JSON secret fields with or without trailing comma
+            if (low ~ /"(id|password|passwd|sae_password|secret|token|bot_token|api_key|apikey|authkey|auth_key|private_key|preshared_key|psk|uuid|webhook_url|topic_url|chat_id|pass|quick_token|key)"[ \t]*:/) {
+                sub(/:.*/, ": \"[REDACTED]\"", line)
             }
             print line
         }'
@@ -461,13 +585,44 @@ ${PART}
 
     {
         echo "========================================================================"
-        echo "MAXNET OS DEEP DIAGNOSTIC SUPPORT REPORT (SECRETS REDACTED)"
-        echo "Generated : $(date -u '+%Y-%m-%d %H:%M:%S UTC') (Local: $(date '+%Y-%m-%d %H:%M:%S'))"
+        echo "MAXNET OS DEEP DIAGNOSTIC SUPPORT REPORT (ALL SECRETS REDACTED)"
+        echo "Generated : $(date -u '+%Y-%m-%d %H:%M:%S UTC') (Local: $(date '+%Y-%m-%d %H:%M:%S %Z'))"
         echo "Filename  : ${RPT_FILE}"
         echo "Device    : ${MODEL_RAW} (${BOARD_RAW})"
         echo "Platform  : ${SOC_SHORT} | $(uname -a 2>/dev/null)"
+        echo "Boot ID   : $(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo N/A)"
+        echo "Cmdline   : $(cat /proc/cmdline 2>/dev/null || echo N/A)"
+        echo "Security  : Passwords, keys, tokens, PSKs, UUIDs & webhooks REDACTED."
         echo "========================================================================"
         echo ""
+        echo "--- [0] BOOT HISTORY, POWER OUTAGES & 3-BOOT TRACE ---"
+        if [ -r /etc/maxnet_power_state.json ]; then
+            echo "## Power Outage / Boot State (/etc/maxnet_power_state.json) ##"
+            cat /etc/maxnet_power_state.json 2>/dev/null | redact_stream
+            echo ""
+        fi
+        if [ -r /etc/maxnet_last_anomaly.log ]; then
+            echo "## Last Recorded Anomaly (/etc/maxnet_last_anomaly.log) ##"
+            cat /etc/maxnet_last_anomaly.log 2>/dev/null | redact_stream
+            echo ""
+        fi
+        if [ -d /sys/fs/pstore ] && ls /sys/fs/pstore/* >/dev/null 2>&1; then
+            echo "## Kernel pstore / ramoops ##"
+            head -n 80 /sys/fs/pstore/* 2>/dev/null | redact_stream
+            echo ""
+        else
+            echo "pstore/ramoops: Not present on this platform"
+        fi
+        for bf in "2 Boots Ago:/etc/maxnet_boots/boot_2.log" "Previous Boot:/etc/maxnet_boots/boot_1.log" "Current Boot:/tmp/maxnet_boot_current.log" "Current Boot (Flash):/etc/maxnet_boots/boot_0.log"; do
+            blbl="${bf%%:*}"
+            bpath="${bf#*:}"
+            if [ -r "$bpath" ]; then
+                echo "## Boot Trace: ${blbl} (${bpath}) ##"
+                cat "$bpath" 2>/dev/null | redact_stream
+                echo ""
+                [ "$blbl" = "Current Boot" ] && break
+            fi
+        done
         echo "--- [1] VERSION & HARDWARE ---"
         cat /etc/maxnet_version 2>/dev/null || echo "maxnet_version: N/A"
         cat /etc/openwrt_release 2>/dev/null || true
@@ -480,16 +635,29 @@ ${PART}
             echo "  ${tname}: $((ttemp / 1000)) C (${ttemp} mC)"
         done
         echo ""
-        echo "--- [2] MEMORY, ZRAM & STORAGE ---"
+        echo "--- [2] MEMORY, DMA, SLAB, ZRAM & STORAGE ---"
         free -m 2>/dev/null || true
+        echo "Detailed /proc/meminfo:"
+        grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapCached|SwapTotal|SwapFree|AnonPages|Slab|SReclaimable|SUnreclaim|KernelStack|PageTables|VmallocUsed|CmaTotal|CmaFree):' /proc/meminfo 2>/dev/null || true
+        echo "VM Sysctls:"
+        for sk in vm.min_free_kbytes vm.swappiness vm.vfs_cache_pressure vm.overcommit_memory; do
+            echo "  ${sk} = $(sysctl -n "$sk" 2>/dev/null || echo N/A)"
+        done
+        echo "Top 15 Processes by RSS:"
+        for p in /proc/[0-9]*; do
+            [ -r "$p/status" ] || continue
+            awk '/^Name:/ {n=$2} /^Pid:/ {pid=$2} /^VmRSS:/ {r=$2} END {if (r+0>0) printf "%d %s (pid %s)\n", r, n, pid}' "$p/status" 2>/dev/null
+        done | sort -rn | head -n 15 | awk '{printf "  %6d KB (%4.1f MB)  %s %s %s\n", $1, $1/1024, $2, $3, $4}'
         if [ -r /sys/block/zram0/mm_stat ]; then
             echo "ZRAM mm_stat: $(cat /sys/block/zram0/mm_stat 2>/dev/null)"
         fi
         df -h 2>/dev/null || true
         mount 2>/dev/null | head -n 40 || true
         echo ""
-        echo "--- [3] NETWORK INTERFACES & ROUTING ---"
+        echo "--- [3] NETWORK INTERFACES, STATS & ROUTING ---"
         ip -brief addr 2>/dev/null || ip addr 2>/dev/null | head -n 80
+        echo "Link Stats:"
+        ip -s link 2>/dev/null | head -n 100 || true
         echo "IPv4 Routes:"
         ip -4 route show table all 2>/dev/null | head -n 80
         echo "IPv6 Routes:"
@@ -508,10 +676,10 @@ ${PART}
         for ud in /sys/bus/usb/devices/*/product; do
             [ -r "$ud" ] && echo "  USB: $(dirname "$ud" | xargs basename) = $(cat "$ud" 2>/dev/null)"
         done
-        cat /tmp/multilink_state.json 2>/dev/null || true
+        cat /tmp/multilink_status.json 2>/dev/null | redact_stream || true
         echo ""
         echo "--- [6] UCI CONFIG SUMMARY (SECRETS REDACTED) ---"
-        for cfg in system network wireless dhcp firewall maxnet tailscale dufs samba4; do
+        for cfg in system network wireless dhcp firewall maxnet maxnet_mesh tailscale dufs samba4; do
             if [ -f "/etc/config/$cfg" ]; then
                 echo "## /etc/config/$cfg ##"
                 uci show "$cfg" 2>/dev/null | redact_stream
@@ -523,24 +691,32 @@ ${PART}
         nft list table inet fw4 2>/dev/null | head -n 120 || true
         echo ""
         echo "--- [8] PROCESSES, PORTS & SERVICES ---"
-        ps w 2>/dev/null | head -n 100
+        ps w 2>/dev/null | head -n 100 | redact_stream
         netstat -tulnp 2>/dev/null | head -n 80 || true
-        ubus -t 2 call service list 2>/dev/null | head -n 120 || true
+        ubus -t 2 call service list 2>/dev/null | head -n 120 | redact_stream || true
         echo ""
-        echo "--- [9] SYSTEM LOGS (logread tail 350) ---"
-        logread -l 350 2>/dev/null | redact_stream || true
+        echo "--- [9] SYSTEM LOGS (logread tail 500) ---"
+        logread -l 500 2>/dev/null | redact_stream || true
         echo ""
-        echo "--- [10] KERNEL LOGS (dmesg tail 250) ---"
-        dmesg 2>/dev/null | tail -n 250 | redact_stream || true
+        echo "--- [10] KERNEL LOGS (dmesg tail 350) ---"
+        dmesg 2>/dev/null | tail -n 350 | redact_stream || true
         echo ""
-        echo "--- [11] WATCHDOG / CUSTOM LOGS ---"
-        for lf in /tmp/maxnet_health.log /tmp/multilink.log /tmp/usb_tether_watchdog.log /tmp/tailscale.log; do
+        echo "--- [11] WATCHDOG / SERVICE LOGS ---"
+        for lf in /var/log/maxnet_health_audit.log /tmp/multilink.log /tmp/usb_tether_watchdog.log /tmp/tailscale.log /tmp/cf_quick.log /tmp/adb.log /var/log/log.smbd; do
             if [ -r "$lf" ]; then
                 echo "## $lf (tail 80) ##"
                 tail -n 80 "$lf" 2>/dev/null | redact_stream
             fi
         done
+        echo ""
+        echo "--- [12] WEBUI API TRACE (RAM RING, SECRETS REDACTED) ---"
+        if [ -r /tmp/maxnet_api_trace.log ]; then
+            tail -n 120 /tmp/maxnet_api_trace.log 2>/dev/null | redact_stream
+        else
+            echo "No WebUI API requests recorded yet."
+        fi
     } > "$RPT_TMP" 2>/dev/null
+    umask "$OLD_RPT_UMASK"
 
     RPT_SIZE=$(wc -c < "$RPT_TMP" 2>/dev/null | tr -cd '0-9')
     [ -z "$RPT_SIZE" ] && RPT_SIZE=0

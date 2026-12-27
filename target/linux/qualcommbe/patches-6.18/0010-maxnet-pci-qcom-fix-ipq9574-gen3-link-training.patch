@@ -1,6 +1,6 @@
 From: Mahendra Mali (Max) <max@maxnet.lan>
-Date: Fri, 20 Nov 2026 00:01:00 +0530
-Subject: [PATCH] pci: qcom: optimize IPQ9574 PCIe Gen3 equalization and link training
+Date: Fri, 25 Dec 2026 18:55:00 +0530
+Subject: [PATCH] pci: qcom: pre-probe full RC+PHY reset retry and PERST# shutdown for IPQ9574
 
 ================================================================================
 MAXNET High-Performance Kernel Engine & Hardware Architecture Optimization
@@ -8,7 +8,12 @@ Engineered & Developed by Mahendra Mali (Max) for MAXNET Router OS
 Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
 ================================================================================
 
-Enforce GEN3_RELATED_OFF_GEN3_ZRXDC_NONCOMPL during Gen3 equalization and add settling delay after PERST.
+1. Enforce GEN3_RELATED_OFF_GEN3_ZRXDC_NONCOMPL for QCN9074 Gen3 equalization.
+2. Add 100ms PERST# post-deassert settling delay.
+3. Add safe qcom_pcie_shutdown() (LTSSM_EN=0 + PERST# assert only, clocks live).
+4. Add dw_pcie_host_ops.link_retry() invoked BEFORE pci_host_probe() so IPQ9574
+   performs a full balanced RC+PHY BCR reset + Gen3->Gen2->Gen1 fallback with
+   zero pcieport IRQ / RCU stall risk.
 
 Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
 ---
@@ -24,16 +29,249 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
  		reg &= ~GEN3_RELATED_OFF_RATE_SHADOW_SEL_MASK;
  		reg |= FIELD_PREP(GEN3_RELATED_OFF_RATE_SHADOW_SEL_MASK,
  			  speed - PCIE_SPEED_8_0GT);
+--- a/drivers/pci/controller/dwc/pcie-designware.h
++++ b/drivers/pci/controller/dwc/pcie-designware.h
+@@ -407,6 +407,7 @@
+ 	void (*post_init)(struct dw_pcie_rp *pp);
+ 	int (*msi_init)(struct dw_pcie_rp *pp);
+ 	void (*pme_turn_off)(struct dw_pcie_rp *pp);
++	int (*link_retry)(struct dw_pcie_rp *pp);
+ };
+ 
+ struct dw_pcie_rp {
+--- a/drivers/pci/controller/dwc/pcie-designware-host.c
++++ b/drivers/pci/controller/dwc/pcie-designware-host.c
+@@ -656,6 +656,12 @@
+ 	/* Ignore errors, the link may come up later */
+ 	dw_pcie_wait_for_link(pci);
+ 
++	if (!dw_pcie_link_up(pci) && pp->ops->link_retry) {
++		ret = pp->ops->link_retry(pp);
++		if (ret)
++			goto err_remove_edma;
++	}
++
+ 	ret = pci_host_probe(bridge);
+ 	if (ret)
+ 		goto err_stop_link;
 --- a/drivers/pci/controller/dwc/pcie-qcom.c
 +++ b/drivers/pci/controller/dwc/pcie-qcom.c
-@@ -303,6 +303,10 @@
+@@ -277,6 +277,7 @@
+ 	struct dentry *debugfs;
+ 	struct list_head ports;
+ 	bool suspended;
++	bool host_deinited;
+ 	bool use_pm_opp;
+ };
+ 
+@@ -303,6 +304,10 @@
  	/* Ensure that PERST has been asserted for at least 100 ms */
  	msleep(PCIE_T_PVPERL_MS);
  	qcom_perst_assert(pcie, false);
 +	/* MAXNET Hardware Stabilization by Mahendra Mali (Max):
-+	 * Settling delay for QCN9074 PCIe Gen3 receiver detection and clock sync.
++	 * Allow QCN9074 clock, power rails and receiver termination to settle (100ms).
 +	 */
-+	usleep_range(10000, 20000);
++	msleep(PCIE_T_PVPERL_MS);
  }
  
  static int qcom_pcie_start_link(struct dw_pcie *pci)
+@@ -1336,6 +1341,7 @@
+ 			goto err_assert_reset;
+ 	}
+ 
++	pcie->host_deinited = false;
+ 	return 0;
+ 
+ err_assert_reset:
+@@ -1353,9 +1359,13 @@
+ 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+ 	struct qcom_pcie *pcie = to_qcom_pcie(pci);
+ 
++	if (pcie->host_deinited)
++		return;
++
+ 	qcom_ep_reset_assert(pcie);
+ 	qcom_pcie_phy_power_off(pcie);
+ 	pcie->cfg->ops->deinit(pcie);
++	pcie->host_deinited = true;
+ }
+ 
+ static void qcom_pcie_host_post_init(struct dw_pcie_rp *pp)
+@@ -1367,10 +1377,151 @@
+ 		pcie->cfg->ops->host_post_init(pcie);
+ }
+ 
++static int qcom_pcie_link_retry(struct dw_pcie_rp *pp)
++{
++	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
++	struct qcom_pcie *pcie = to_qcom_pcie(pci);
++	struct device *dev = pci->dev;
++	struct qcom_pcie_port *port, *tmp;
++	static const struct {
++		unsigned int hold_ms;
++		unsigned int settle_ms;
++		int max_speed;
++	} retries[] = {
++		{ 500,  100, 3 },
++		{ 1200, 150, 3 },
++		{ 2000, 200, 2 },
++		{ 3000, 250, 1 },
++	};
++	u16 cap_off = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
++	int attempt, ret;
++
++	if (!of_device_is_compatible(dev->of_node, "qcom,pcie-ipq9574"))
++		return 0;
++
++	for (attempt = 0; attempt < ARRAY_SIZE(retries); attempt++) {
++		u32 ltssm = readl(pcie->parf + PARF_LTSSM);
++		u32 sys_ctrl = readl(pcie->parf + PARF_SYS_CTRL);
++		u32 phy_ctrl = readl(pcie->parf + PARF_PHY_CTRL);
++		u32 refclk = readl(pcie->parf + PARF_PHY_REFCLK);
++		u32 gen3_rel = dw_pcie_readl_dbi(pci, GEN3_RELATED_OFF);
++		u16 lnksta = cap_off ? readw(pci->dbi_base + cap_off + PCI_EXP_LNKSTA) : 0;
++		u16 lnkctl2 = cap_off ? readw(pci->dbi_base + cap_off + PCI_EXP_LNKCTL2) : 0;
++
++		dev_info(dev,
++			 "PCIe link down (LTSSM=0x%x SYS=0x%x PHY=0x%x REF=0x%x G3=0x%x CTL2=0x%04x STA=0x%04x), pre-probe full RC+PHY reset %d/%zu (hold %ums Gen%d)\n",
++			 ltssm, sys_ctrl, phy_ctrl, refclk, gen3_rel, lnkctl2, lnksta,
++			 attempt + 1, ARRAY_SIZE(retries),
++			 retries[attempt].hold_ms, retries[attempt].max_speed);
++
++		/* Safe BEFORE pci_host_probe(): no pcieport IRQ exists yet. */
++		writel(ltssm & ~LTSSM_EN, pcie->parf + PARF_LTSSM);
++		usleep_range(2000, 3000);
++		qcom_ep_reset_assert(pcie);
++		qcom_pcie_phy_power_off(pcie);
++		list_for_each_entry(port, &pcie->ports, list)
++			phy_exit(port->phy);
++		pcie->cfg->ops->deinit(pcie);
++		pcie->host_deinited = true;
++
++		msleep(retries[attempt].hold_ms);
++
++		list_for_each_entry(port, &pcie->ports, list) {
++			ret = phy_init(port->phy);
++			if (ret) {
++				struct qcom_pcie_port *inited;
++
++				list_for_each_entry(inited, &pcie->ports, list) {
++					if (inited == port)
++						break;
++					phy_exit(inited->phy);
++				}
++				list_for_each_entry_safe(port, tmp, &pcie->ports, list) {
++					list_del(&port->list);
++				}
++				dev_err(dev, "retry %d: phy_init failed (%d)\n", attempt + 1, ret);
++				return ret;
++			}
++		}
++		ret = pcie->cfg->ops->init(pcie);
++		if (ret) {
++			list_for_each_entry_safe(port, tmp, &pcie->ports, list) {
++				phy_exit(port->phy);
++				list_del(&port->list);
++			}
++			dev_err(dev, "retry %d: RC init failed (%d)\n", attempt + 1, ret);
++			return ret;
++		}
++		ret = qcom_pcie_phy_power_on(pcie);
++		if (ret) {
++			pcie->cfg->ops->deinit(pcie);
++			list_for_each_entry_safe(port, tmp, &pcie->ports, list) {
++				phy_exit(port->phy);
++				list_del(&port->list);
++			}
++			dev_err(dev, "retry %d: phy_power_on failed (%d)\n", attempt + 1, ret);
++			return ret;
++		}
++		if (pcie->cfg->ops->post_init) {
++			ret = pcie->cfg->ops->post_init(pcie);
++			if (ret) {
++				qcom_pcie_phy_power_off(pcie);
++				pcie->cfg->ops->deinit(pcie);
++				list_for_each_entry_safe(port, tmp, &pcie->ports, list) {
++					phy_exit(port->phy);
++					list_del(&port->list);
++				}
++				return ret;
++			}
++		}
++		pcie->host_deinited = false;
++		qcom_pcie_clear_aspm_l0s(pci);
++		qcom_perst_assert(pcie, false);
++		msleep(retries[attempt].settle_ms);
++
++		ret = dw_pcie_setup_rc(pp);
++		if (ret) {
++			dev_err(dev, "retry %d: dw_pcie_setup_rc failed (%d)\n", attempt + 1, ret);
++			return ret;
++		}
++
++		if (cap_off) {
++			u32 ctrl2, cap, tls;
++
++			tls = (retries[attempt].max_speed == 1) ? PCI_EXP_LNKCTL2_TLS_2_5GT :
++			      (retries[attempt].max_speed == 2) ? PCI_EXP_LNKCTL2_TLS_5_0GT :
++			      PCI_EXP_LNKCTL2_TLS_8_0GT;
++			pci->max_link_speed = retries[attempt].max_speed;
++			dw_pcie_dbi_ro_wr_en(pci);
++			ctrl2 = dw_pcie_readw_dbi(pci, cap_off + PCI_EXP_LNKCTL2);
++			ctrl2 = (ctrl2 & ~PCI_EXP_LNKCTL2_TLS) | tls;
++			dw_pcie_writew_dbi(pci, cap_off + PCI_EXP_LNKCTL2, (u16)ctrl2);
++			cap = dw_pcie_readl_dbi(pci, cap_off + PCI_EXP_LNKCAP);
++			cap = (cap & ~((u32)PCI_EXP_LNKCAP_SLS)) | tls;
++			dw_pcie_writel_dbi(pci, cap_off + PCI_EXP_LNKCAP, cap);
++			dw_pcie_dbi_ro_wr_dis(pci);
++		}
++
++		if (!qcom_pcie_start_link(pci) && !dw_pcie_wait_for_link(pci)) {
++			lnksta = cap_off ? readw(pci->dbi_base + cap_off + PCI_EXP_LNKSTA) : 0;
++			dev_info(dev,
++				 "PCIe link recovered on pre-probe reset %d/%zu (Gen%d LNKSTA=0x%04x)\n",
++				 attempt + 1, ARRAY_SIZE(retries),
++				 retries[attempt].max_speed, lnksta);
++			return 0;
++		}
++	}
++
++	dev_warn(dev, "PCIe link still down after full RC+PHY retries (PARF_LTSSM=0x%x)\n",
++		 readl(pcie->parf + PARF_LTSSM));
++	return 0;
++}
++
+ static const struct dw_pcie_host_ops qcom_pcie_dw_ops = {
+ 	.init		= qcom_pcie_host_init,
+ 	.deinit		= qcom_pcie_host_deinit,
+ 	.post_init	= qcom_pcie_host_post_init,
++	.link_retry	= qcom_pcie_link_retry,
+ };
+ 
+ /* Qcom IP rev.: 2.1.0	Synopsys IP rev.: 4.01a */
+@@ -2096,8 +2247,25 @@
+ 	NOIRQ_SYSTEM_SLEEP_PM_OPS(qcom_pcie_suspend_noirq, qcom_pcie_resume_noirq)
+ };
+ 
++static void qcom_pcie_shutdown(struct platform_device *pdev)
++{
++	struct qcom_pcie *pcie = platform_get_drvdata(pdev);
++
++	if (!pcie || !of_device_is_compatible(pdev->dev.of_node, "qcom,pcie-ipq9574"))
++		return;
++
++	if (!pcie->suspended && !pcie->host_deinited &&
++	    !pm_runtime_status_suspended(&pdev->dev) && pcie->parf) {
++		writel(readl(pcie->parf + PARF_LTSSM) & ~LTSSM_EN, pcie->parf + PARF_LTSSM);
++		usleep_range(2000, 3000);
++	}
++	qcom_ep_reset_assert(pcie);
++	msleep(PCIE_T_PVPERL_MS);
++}
++
+ static struct platform_driver qcom_pcie_driver = {
+ 	.probe = qcom_pcie_probe,
++	.shutdown = qcom_pcie_shutdown,
+ 	.driver = {
+ 		.name = "qcom-pcie",
+ 		.suppress_bind_attrs = true,

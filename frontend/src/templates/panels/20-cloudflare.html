@@ -1,0 +1,163 @@
+<!-- MAXNET Router OS — Panel: acc-cloudflare | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 4A-2. CLOUDFLARE TUNNEL -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-cloudflare">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-cloudflare')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#f38020;">
+                <svg class="svg-icon" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+                  <path d="M16.95 16.5H6.35a3.35 3.35 0 0 1-.4-6.67 4.7 4.7 0 0 1 9.05-1.2 3.35 3.35 0 0 1 4.1 2.75 2.7 2.7 0 0 1-.55 5.12c-.52.08-1.06 0-1.6 0Z"/>
+                </svg>
+              </div>
+              <span class="acc-main-title">Cloudflare Tunnel</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge" id="cfStatusBadge">OFFLINE</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <div class="mn-grp-block">
+                <div class="setting-section-header">Cloudflare Service</div>
+                <div class="mn-surface-group">
+                  <div class="setting-row-item">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Tunnel Service</span>
+                      <span class="setting-label-sub" id="cfServiceSub">Loading Cloudflare status...</span>
+                    </div>
+                    <div class="setting-control-col" style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="cfEnableSwitch" onchange="toggleCloudflareEnabled()">
+                        <span class="toggle-slider"></span>
+                      </label>
+                      <span class="cf-toggle-running-line" id="cfToggleStateLine" style="display:none;"></span>
+                    </div>
+                  </div>
+                  <div class="setting-row-item">
+                    <div class="setting-label-col">
+                      <span class="setting-label-bold">Auto-Boot</span>
+                      <span class="setting-label-sub">Start Cloudflare Tunnel automatically when router boots</span>
+                    </div>
+                    <div class="toggle-wrap-cell">
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="cfAutoBootToggle" onchange="toggleVpnAutoBoot('cloudflare', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="mn-grp-block">
+                <div class="setting-section-header">Tunnel Mode</div>
+                <div class="mn-surface-group" style="padding:8px;">
+                  <div class="vpn-seg-group" id="cfModeSeg">
+                    <button type="button" class="vpn-seg-btn is-active" id="cfModeTokenBtn" onclick="selectCloudflareMode('token')">Zero Trust Token</button>
+                    <button type="button" class="vpn-seg-btn" id="cfModeQuickBtn" onclick="selectCloudflareMode('quick')">Quick Tunnel</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="cfTokenSection">
+                <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('cf_token')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Tunnel Token</span>
+                    <span class="setting-label-sub" id="cfTokenVal">Not configured</span>
+                  </div>
+                  <div class="setting-control-col" style="gap:8px;">
+                    <button type="button" class="vpn-icon-round-btn" id="cfTokenHelpBtn" onclick="event.stopPropagation(); openSettingModal('cf_token_help')" title="Where to get Cloudflare Token" aria-label="Where to get Cloudflare Token">
+                      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                    </button>
+                    <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                  </div>
+                </div>
+                <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('cf_protocol')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Transport Protocol</span>
+                    <span class="setting-label-sub" id="cfProtoVal">Auto</span>
+                  </div>
+                  <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                </div>
+                <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('cf_edge_ip')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Edge IP Version</span>
+                    <span class="setting-label-sub" id="cfEdgeIpVal">Auto (IPv4 + IPv6)</span>
+                  </div>
+                  <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                </div>
+              </div>
+
+              <div id="cfQuickSection" style="display:none;">
+                <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('cf_quick_target')">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Local Target</span>
+                    <span class="setting-label-sub" id="cfQuickTargetVal">https://127.0.0.1:443</span>
+                  </div>
+                  <div class="setting-arrow-col"><svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></div>
+                </div>
+                <div class="setting-row-item" id="cfQuickUrlRow">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Quick URL</span>
+                    <span class="setting-label-sub" id="cfQuickUrlVal">Enable service to get trycloudflare.com URL</span>
+                  </div>
+                  <div class="setting-control-col" style="gap:6px;">
+                    <span id="cfQuickUrlSpinner" class="cf-inline-spinner" style="display:none;" title="Creating trycloudflare.com URL..." aria-label="Creating Quick Tunnel URL"></span>
+                    <button type="button" class="vpn-icon-round-btn" id="cfCopyQuickBtn" style="display:none;" onclick="copyCloudflareQuickUrl()" title="Copy URL" aria-label="Copy Quick Tunnel URL">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    </button>
+                    <button type="button" class="vpn-icon-round-btn" id="cfQuickQrBtn" style="display:none;" onclick="openSettingModal('cf_quick_qr')" title="Show QR Code" aria-label="Show Quick Tunnel QR">
+                      <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M19 14h2v2h-2z"/><path d="M14 19h2v2h-2z"/><path d="M18 18h3v3h-3z"/></svg>
+                    </button>
+                    <button type="button" class="vpn-icon-round-btn" id="cfQuickOpenBtn" style="display:none;" onclick="openCloudflareQuickUrl()" title="Open URL" aria-label="Open Quick Tunnel URL">
+                      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="cfConnInfoSection" style="display:none;">
+                <div class="setting-section-divider"></div>
+                <div class="setting-section-header">Connection Status</div>
+                <div class="setting-row-item">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Tunnel State</span>
+                    <span class="setting-label-sub" id="cfConnStateVal">Checking connection...</span>
+                  </div>
+                </div>
+                <div class="setting-row-item" id="cfConnEdgeRow" style="display:none;">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Cloudflare Edge</span>
+                    <span class="setting-label-sub" id="cfConnEdgeVal">---</span>
+                  </div>
+                </div>
+                <div class="setting-row-item" id="cfConnTunnelRow" style="display:none;">
+                  <div class="setting-label-col">
+                    <span class="setting-label-bold">Tunnel ID</span>
+                    <span class="setting-label-sub" id="cfConnTunnelVal" style="font-family:var(--font-mono); font-size:11px;">---</span>
+                  </div>
+                  <div class="setting-control-col" style="gap:6px;">
+                    <a id="cfDashOpenBtn" href="https://one.dash.cloudflare.com/" target="_blank" rel="noopener noreferrer" class="vpn-icon-round-btn" style="display:none; text-decoration:none;" title="Open Tunnel in Cloudflare Dashboard" aria-label="Open Tunnel in Cloudflare Dashboard">
+                      <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                    </a>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-section-divider"></div>
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Service Control</span>
+                  <span class="setting-label-sub" id="cfVersionSub">cloudflared daemon</span>
+                </div>
+                <div class="setting-control-col" style="gap:8px;">
+                  <button type="button" class="mn-btn mn-btn-secondary" style="height:30px; padding:0 12px; font-size:11.5px; border-radius:999px;" onclick="controlCloudflare('restart')">Restart</button>
+                </div>
+              </div>
+
+              <div style="font-size:10.5px; line-height:1.45; color:var(--text-dim); opacity:0.6; padding:10px 2px 2px;">
+                Cloudflare Tunnel creates an encrypted outbound tunnel from this router to Cloudflare without port forwarding or a public IP. Add a Public Hostname / Published Route inside your Cloudflare Tunnel dashboard to open router or LAN services securely from anywhere.
+              </div>
+            </div>
+          </div>
+        </div>
+

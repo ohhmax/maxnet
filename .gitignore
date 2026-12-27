@@ -20,10 +20,30 @@ files/etc/dropbear/authorized_keys
 frontend/node_modules/
 node_modules/
 .npm/
+files/www/dist/
+coverage/
+.cache/
+
+# Secret and key safety nets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Python cache
 __pycache__/
 *.py[cod]
+
+# Local build/log/scratch safety nets
+*.log
+*.bak
+*.orig
+*.rej
+*.tar.gz
+*.zip
+tools/maxnet_wsd/maxnet_wsd
 
 # OS files
 .DS_Store
@@ -40,8 +60,14 @@ skills/
 
 # Local media & scratch scripts
 *.mp4
-/scripts/
+maxnetVSowrt.jpg
+/scripts/*
+!/scripts/check_headers.py
+!/scripts/verify-frontend.mjs
 
 # Local pre-built firmware images and research scratch notes
 validated_binaries/
 Research.txt
+.ecc/
+settings-backup/
+maxnet-daypart-addon.tar.gz

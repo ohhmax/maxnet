@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — 40-maxnet-role-failsafe
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET Failsafe Manager for DHCP Client Roles (AP / Mesh Node / Bridge)
 # Removes static failsafe once real upstream DHCP arrives on lan, or restores failsafe on prolonged ifdown.
 

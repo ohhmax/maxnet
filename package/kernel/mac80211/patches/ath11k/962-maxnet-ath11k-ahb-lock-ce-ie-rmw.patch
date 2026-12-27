@@ -1,0 +1,63 @@
+From: Mahendra Mali (Max) <max@maxnet.lan>
+Date: Fri, 25 Dec 2026 11:20:00 +0530
+Subject: [PATCH] wifi: ath11k: serialize AHB CE interrupt enable/disable register RMW
+
+On IPQ8074/IPQ9574 AHB radios, CE_HOST_IE_ADDRESS (0x00A1803C) is shared by
+ie1_reg_addr (TX CE rings including CE3 host->target WMI) and ie3_reg_addr
+(RX CE rings including CE1/CE2 shifted by CE_HOST_IE_3_SHIFT). Because
+ath11k_ahb_setbit32() and ath11k_ahb_clearbit32() perform unlocked
+read-modify-write sequences, concurrent CE interrupts on different CPUs can
+permanently clear BIT(3) (CE3), stalling all WMI commands with -ENOBUFS and
+deadlocking hostapd/nl80211 callers on rtnl_lock.
+
+Guard both helpers with a per-device irqsave spinlock in struct ath11k_ahb.
+
+Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
+---
+--- a/drivers/net/wireless/ath/ath11k/ahb.h
++++ b/drivers/net/wireless/ath/ath11k/ahb.h
+@@ -22,6 +22,7 @@
+ struct ath11k_base;
+ 
+ struct ath11k_ahb {
++	spinlock_t ce_irq_lock;
+ 	struct rproc *tgt_rproc;
+ 	struct {
+ 		struct device *dev;
+--- a/drivers/net/wireless/ath/ath11k/ahb.c
++++ b/drivers/net/wireless/ath/ath11k/ahb.c
+@@ -267,18 +267,26 @@
+ 
+ static void ath11k_ahb_setbit32(struct ath11k_base *ab, u8 bit, u32 offset)
+ {
++	struct ath11k_ahb *ab_ahb = ath11k_ahb_priv(ab);
++	unsigned long flags;
+ 	u32 val;
+ 
++	spin_lock_irqsave(&ab_ahb->ce_irq_lock, flags);
+ 	val = ath11k_ahb_read32(ab, offset);
+ 	ath11k_ahb_write32(ab, offset, val | BIT(bit));
++	spin_unlock_irqrestore(&ab_ahb->ce_irq_lock, flags);
+ }
+ 
+ static void ath11k_ahb_clearbit32(struct ath11k_base *ab, u8 bit, u32 offset)
+ {
++	struct ath11k_ahb *ab_ahb = ath11k_ahb_priv(ab);
++	unsigned long flags;
+ 	u32 val;
+ 
++	spin_lock_irqsave(&ab_ahb->ce_irq_lock, flags);
+ 	val = ath11k_ahb_read32(ab, offset);
+ 	ath11k_ahb_write32(ab, offset, val & ~BIT(bit));
++	spin_unlock_irqrestore(&ab_ahb->ce_irq_lock, flags);
+ }
+ 
+ static void ath11k_ahb_ce_irq_enable(struct ath11k_base *ab, u16 ce_id)
+@@ -1227,6 +1235,7 @@
+ 	ab->userpd_id = userpd_id;
+ 	ab->fw_mode = ATH11K_FIRMWARE_MODE_NORMAL;
+ 	platform_set_drvdata(pdev, ab);
++	spin_lock_init(&ath11k_ahb_priv(ab)->ce_irq_lock);
+ 
+ 	ret = ath11k_pcic_register_pci_ops(ab, pci_ops);
+ 	if (ret) {

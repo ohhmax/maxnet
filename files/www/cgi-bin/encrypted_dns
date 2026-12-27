@@ -1,0 +1,513 @@
+#!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — encrypted_dns
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# MaxNet Native Encrypted DNS (DoT / DoH) CGI
+# Manages https-dns-proxy (DoH :5053) and stubby (DoT :5453) + dnsmasq integration
+# POSIX ash + jq (NO Oniguruma regex functions)
+. /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+require_auth
+
+printf '%s\n' 'Content-Type: application/json' 'Cache-Control: no-cache, no-store, must-revalidate' 'Access-Control-Allow-Methods: GET, POST, OPTIONS' 'Access-Control-Allow-Headers: Content-Type' ''
+
+[ "${REQUEST_METHOD:-GET}" = "OPTIONS" ] && exit 0
+
+CONF_FILE="/etc/maxnet_encrypted_dns.json"
+DOH_PORT="5053"
+DOT_PORT="5453"
+
+json_error() {
+    jq -cn --arg message "$1" '{status:"error",message:$message}'
+    exit 0
+}
+
+is_installed_doh() {
+    command -v https-dns-proxy >/dev/null 2>&1
+}
+
+is_installed_dot() {
+    command -v stubby >/dev/null 2>&1
+}
+
+is_running_doh() {
+    pgrep -x https-dns-proxy >/dev/null 2>&1
+}
+
+is_running_dot() {
+    pgrep -x stubby >/dev/null 2>&1
+}
+
+_is_single_line() {
+    local _nl _cr
+    _nl=$(printf '\nX'); _nl="${_nl%X}"
+    _cr=$(printf '\r')
+    case "$1" in
+        ''|*"$_nl"*|*"$_cr"*) return 1 ;;
+    esac
+    return 0
+}
+
+valid_ip_list() {
+    _is_single_line "$1" || return 1
+    _parts=$(printf '%s' "$1" | tr ',' ' ')
+    _cnt=0
+    for _tok in $_parts; do
+        _cnt=$((_cnt + 1))
+        if printf '%s' "$_tok" | grep -Eq '^((25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})$'; then
+            continue
+        elif printf '%s' "$_tok" | grep -Eq '^[0-9a-fA-F:]+$' && printf '%s' "$_tok" | grep -q ':' && ! printf '%s' "$_tok" | grep -q ':::'; then
+            continue
+        else
+            return 1
+        fi
+    done
+    [ "$_cnt" -gt 0 ]
+}
+
+valid_hostname() {
+    _is_single_line "$1" || return 1
+    printf '%s' "$1" | grep -Eq '^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$'
+}
+
+valid_doh_url() {
+    _is_single_line "$1" || return 1
+    case "$1" in
+        https://*|HTTPS://*) ;;
+        *) return 1 ;;
+    esac
+    # Reject whitespace and shell/config control characters
+    printf '%s' "$1" | grep -Eiq '^https://[a-zA-Z0-9._~:/?#\[\]@!$&()*+,;=%-]+$'
+}
+
+valid_nextdns_id() {
+    _is_single_line "$1" || return 1
+    printf '%s' "$1" | grep -Eq '^[a-zA-Z0-9]{4,16}$'
+}
+
+read_config() {
+    if [ -s "$CONF_FILE" ] && jq -e 'type == "object"' "$CONF_FILE" >/dev/null 2>&1; then
+        cat "$CONF_FILE" 2>/dev/null
+    else
+        printf '{"mode":"off","provider":"cloudflare","nextdns_id":"","custom_doh_url":"","custom_dot_host":"","custom_ips":"","force_dns":false,"fallback_plain":false}'
+    fi
+}
+
+write_config() {
+    local data="$1" tmp="${CONF_FILE}.tmp.$$" old_umask
+    old_umask=$(umask)
+    umask 077
+    printf '%s\n' "$data" > "$tmp" 2>/dev/null || {
+        umask "$old_umask"
+        rm -f "$tmp" 2>/dev/null
+        return 1
+    }
+    chmod 600 "$tmp" 2>/dev/null || true
+    umask "$old_umask"
+    jq -e 'type == "object"' "$tmp" >/dev/null 2>&1 || {
+        rm -f "$tmp" 2>/dev/null
+        return 1
+    }
+    mv -f "$tmp" "$CONF_FILE" 2>/dev/null || {
+        rm -f "$tmp" 2>/dev/null
+        return 1
+    }
+    return 0
+}
+
+resolve_preset() {
+    # Sets P_LABEL, P_DOH_URL, P_DOT_HOST, P_IPS (comma-separated)
+    local prov="$1" nid="$2" c_url="$3" c_host="$4" c_ips="$5"
+    P_LABEL="Cloudflare"
+    P_DOH_URL="https://cloudflare-dns.com/dns-query"
+    P_DOT_HOST="cloudflare-dns.com"
+    P_IPS="1.1.1.1,1.0.0.1"
+    case "$prov" in
+        cloudflare)
+            ;;
+        cloudflare_sec)
+            P_LABEL="Cloudflare Security"
+            P_DOH_URL="https://security.cloudflare-dns.com/dns-query"
+            P_DOT_HOST="security.cloudflare-dns.com"
+            P_IPS="1.1.1.2,1.0.0.2"
+            ;;
+        quad9)
+            P_LABEL="Quad9 Security"
+            P_DOH_URL="https://dns.quad9.net/dns-query"
+            P_DOT_HOST="dns.quad9.net"
+            P_IPS="9.9.9.9,149.112.112.112"
+            ;;
+        google)
+            P_LABEL="Google DNS"
+            P_DOH_URL="https://dns.google/dns-query"
+            P_DOT_HOST="dns.google"
+            P_IPS="8.8.8.8,8.8.4.4"
+            ;;
+        adguard)
+            P_LABEL="AdGuard DNS"
+            P_DOH_URL="https://dns.adguard-dns.com/dns-query"
+            P_DOT_HOST="dns.adguard-dns.com"
+            P_IPS="94.140.14.14,94.140.15.15"
+            ;;
+        nextdns)
+            P_LABEL="NextDNS"
+            P_DOH_URL="https://dns.nextdns.io/${nid}"
+            P_DOT_HOST="${nid}.dns.nextdns.io"
+            P_IPS="45.90.28.0,45.90.30.0"
+            ;;
+        custom)
+            P_LABEL="Custom"
+            P_DOH_URL="$c_url"
+            P_DOT_HOST="$c_host"
+            P_IPS=$(printf '%s' "$c_ips" | tr ' ' ',' | sed 's/,,*/,/g; s/^,//; s/,$//')
+            ;;
+    esac
+}
+
+set_dns_hijack_rule() {
+    local enable="$1"
+    uci -q delete firewall.maxnet_dns_hijack 2>/dev/null || true
+    if [ "$enable" = "1" ]; then
+        uci set firewall.maxnet_dns_hijack=redirect
+        uci set firewall.maxnet_dns_hijack.name='MaxNet-Force-Encrypted-DNS'
+        uci set firewall.maxnet_dns_hijack.src='lan'
+        uci set firewall.maxnet_dns_hijack.src_dport='53'
+        uci set firewall.maxnet_dns_hijack.dest_port='53'
+        uci set firewall.maxnet_dns_hijack.proto='tcp udp'
+        uci set firewall.maxnet_dns_hijack.target='DNAT'
+    fi
+    uci commit firewall 2>/dev/null || true
+}
+
+apply_plain_dns_restore() {
+    . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+    local cur_lan_dns cur_wan_dns cur_dns cur_strict="0"
+    cur_lan_dns=$(uci -q get network.lan.dns 2>/dev/null | tr '\n' ' ' | xargs 2>/dev/null || true)
+    cur_wan_dns=$(uci -q get network.wan.dns 2>/dev/null | tr '\n' ' ' | xargs 2>/dev/null || true)
+    cur_dns="${cur_lan_dns:-$cur_wan_dns}"
+    [ -n "$cur_dns" ] && [ "$(uci -q get network.wan.peerdns 2>/dev/null || echo 1)" = "0" ] && cur_strict="1"
+    if type sync_dnsmasq_upstream_mode >/dev/null 2>&1; then
+        sync_dnsmasq_upstream_mode "$cur_strict" "$cur_dns"
+    else
+        uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+        uci -q set dhcp.@dnsmasq[0].noresolv='0'
+        uci commit dhcp 2>/dev/null || true
+    fi
+}
+
+emit_status() {
+    local cfg mode prov nid c_url c_host c_ips force fallback
+    local doh_inst="false" dot_inst="false" doh_run="false" dot_run="false" active_run="false"
+    local active_port=""
+
+    cfg=$(read_config)
+    mode=$(printf '%s' "$cfg" | jq -r '.mode // "off"')
+    prov=$(printf '%s' "$cfg" | jq -r '.provider // "cloudflare"')
+    nid=$(printf '%s' "$cfg" | jq -r '.nextdns_id // ""')
+    c_url=$(printf '%s' "$cfg" | jq -r '.custom_doh_url // ""')
+    c_host=$(printf '%s' "$cfg" | jq -r '.custom_dot_host // ""')
+    c_ips=$(printf '%s' "$cfg" | jq -r '.custom_ips // ""')
+    force=$(printf '%s' "$cfg" | jq -r 'if .force_dns == true then "true" else "false" end')
+    fallback=$(printf '%s' "$cfg" | jq -r 'if .fallback_plain == true then "true" else "false" end')
+
+    is_installed_doh && doh_inst="true"
+    is_installed_dot && dot_inst="true"
+    is_running_doh && doh_run="true"
+    is_running_dot && dot_run="true"
+
+    if [ "$mode" = "doh" ] && [ "$doh_run" = "true" ]; then
+        active_run="true"
+        active_port="$DOH_PORT"
+    elif [ "$mode" = "dot" ] && [ "$dot_run" = "true" ]; then
+        active_run="true"
+        active_port="$DOT_PORT"
+    fi
+
+    resolve_preset "$prov" "$nid" "$c_url" "$c_host" "$c_ips"
+
+    local dnsmasq_srv
+    dnsmasq_srv=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | tr '\n' ' ' | xargs 2>/dev/null || echo "")
+
+    jq -cn \
+        --arg mode "$mode" \
+        --arg provider "$prov" \
+        --arg provider_label "$P_LABEL" \
+        --arg nextdns_id "$nid" \
+        --arg custom_doh_url "$c_url" \
+        --arg custom_dot_host "$c_host" \
+        --arg custom_ips "$c_ips" \
+        --argjson force_dns "$force" \
+        --argjson fallback_plain "$fallback" \
+        --argjson doh_installed "$doh_inst" \
+        --argjson dot_installed "$dot_inst" \
+        --argjson doh_running "$doh_run" \
+        --argjson dot_running "$dot_run" \
+        --argjson active "$active_run" \
+        --arg active_port "$active_port" \
+        --arg dnsmasq_server "$dnsmasq_srv" \
+        --arg effective_url "$P_DOH_URL" \
+        --arg effective_host "$P_DOT_HOST" \
+        --arg effective_ips "$P_IPS" \
+        '{
+            status: "ok",
+            mode: $mode,
+            provider: $provider,
+            provider_label: $provider_label,
+            nextdns_id: $nextdns_id,
+            custom_doh_url: $custom_doh_url,
+            custom_dot_host: $custom_dot_host,
+            custom_ips: $custom_ips,
+            force_dns: $force_dns,
+            fallback_plain: $fallback_plain,
+            doh_installed: $doh_installed,
+            dot_installed: $dot_installed,
+            doh_running: $doh_running,
+            dot_running: $dot_running,
+            active: $active,
+            active_port: $active_port,
+            dnsmasq_server: $dnsmasq_server,
+            effective_url: $effective_url,
+            effective_host: $effective_host,
+            effective_ips: $effective_ips
+        }'
+}
+
+run_dns_probe() {
+    local target_port="$1" host_test="cloudflare.com" start_ms end_ms out ip="" ok="false" ms=0
+    start_ms=$(awk '{print int($1*1000)}' /proc/uptime 2>/dev/null || echo 0)
+    if [ -n "$target_port" ]; then
+        out=$(nslookup -port="$target_port" "$host_test" 127.0.0.1 2>&1 || true)
+    else
+        out=$(nslookup "$host_test" 127.0.0.1 2>&1 || true)
+    fi
+    end_ms=$(awk '{print int($1*1000)}' /proc/uptime 2>/dev/null || echo 0)
+    ms=$((end_ms - start_ms))
+    [ "$ms" -lt 0 ] && ms=0
+    ip=$(printf '%s\n' "$out" | awk '/^Address( [0-9]+)?: [0-9]/{for(i=2;i<=NF;i++) if($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && $i!="127.0.0.1"){print $i; exit}}')
+    [ -n "$ip" ] && ok="true"
+    jq -cn --argjson ok "$ok" --arg ip "$ip" --argjson ms "$ms" --arg host "$host_test" \
+        '{status:"ok",ok:$ok,host:$host,resolved_ip:$ip,latency_ms:$ms}'
+}
+
+if [ "${REQUEST_METHOD:-GET}" != "POST" ]; then
+    emit_status
+    exit 0
+fi
+
+BODY=$(read_post_body 8192 2>/dev/null) || json_error "Missing or oversized JSON request body"
+printf '%s' "$BODY" | jq -e 'type == "object"' >/dev/null 2>&1 || json_error "Invalid JSON request body"
+
+ACTION=$(printf '%s' "$BODY" | jq -r '.action // "status"')
+
+case "$ACTION" in
+    status)
+        emit_status
+        ;;
+
+    install_engine)
+        ENGINE=$(printf '%s' "$BODY" | jq -r '.engine // ""')
+        case "$ENGINE" in
+            doh) PKG="https-dns-proxy" ;;
+            dot) PKG="stubby" ;;
+            *) json_error "Invalid engine (use doh or dot)" ;;
+        esac
+        if command -v apk >/dev/null 2>&1; then
+            OUT=$(apk add "$PKG" 2>&1) || {
+                SHORT=$(printf '%s' "$OUT" | tail -n 5 | tr '\n' ' ')
+                json_error "Install $PKG failed: $SHORT"
+            }
+        elif command -v opkg >/dev/null 2>&1; then
+            opkg update >/dev/null 2>&1 || true
+            OUT=$(opkg install "$PKG" 2>&1) || {
+                SHORT=$(printf '%s' "$OUT" | tail -n 5 | tr '\n' ' ')
+                json_error "Install $PKG failed: $SHORT"
+            }
+        else
+            json_error "No package manager (apk/opkg) found"
+        fi
+        emit_status
+        ;;
+
+    test)
+        CFG=$(read_config)
+        MODE=$(printf '%s' "$CFG" | jq -r '.mode // "off"')
+        if [ "$MODE" = "doh" ] && is_running_doh; then
+            run_dns_probe "$DOH_PORT"
+        elif [ "$MODE" = "dot" ] && is_running_dot; then
+            run_dns_probe "$DOT_PORT"
+        else
+            run_dns_probe ""
+        fi
+        ;;
+
+    apply|save|disable)
+        if [ "$ACTION" = "disable" ]; then
+            MODE="off"
+            OLD=$(read_config)
+            PROV=$(printf '%s' "$OLD" | jq -r '.provider // "cloudflare"')
+            NID=$(printf '%s' "$OLD" | jq -r '.nextdns_id // ""')
+            C_URL=$(printf '%s' "$OLD" | jq -r '.custom_doh_url // ""')
+            C_HOST=$(printf '%s' "$OLD" | jq -r '.custom_dot_host // ""')
+            C_IPS=$(printf '%s' "$OLD" | jq -r '.custom_ips // ""')
+            FORCE="false"
+            FALLBACK="false"
+        else
+            MODE=$(printf '%s' "$BODY" | jq -r '.mode // "off"')
+            PROV=$(printf '%s' "$BODY" | jq -r '.provider // "cloudflare"')
+            NID=$(printf '%s' "$BODY" | jq -r '.nextdns_id // ""' | tr -d ' \t\r\n')
+            C_URL=$(printf '%s' "$BODY" | jq -r '.custom_doh_url // ""' | tr -d ' \t\r\n')
+            C_HOST=$(printf '%s' "$BODY" | jq -r '.custom_dot_host // ""' | tr -d ' \t\r\n')
+            C_IPS=$(printf '%s' "$BODY" | jq -r '.custom_ips // ""')
+            FORCE=$(printf '%s' "$BODY" | jq -r 'if .force_dns == true or .force_dns == 1 or .force_dns == "1" then "true" else "false" end')
+            FALLBACK=$(printf '%s' "$BODY" | jq -r 'if .fallback_plain == true or .fallback_plain == 1 or .fallback_plain == "1" then "true" else "false" end')
+        fi
+
+        case "$MODE" in off|doh|dot) ;; *) json_error "Invalid mode (off, doh, dot)" ;; esac
+        case "$PROV" in cloudflare|cloudflare_sec|quad9|google|adguard|nextdns|custom) ;; *) json_error "Invalid DNS provider" ;; esac
+
+        if [ "$MODE" != "off" ]; then
+            if [ "$PROV" = "nextdns" ]; then
+                valid_nextdns_id "$NID" || json_error "Enter a valid NextDNS Profile ID (4-16 alphanumeric chars)"
+            fi
+            if [ "$PROV" = "custom" ]; then
+                if [ "$MODE" = "doh" ]; then
+                    valid_doh_url "$C_URL" || json_error "Custom DoH URL must be a valid https:// endpoint"
+                    if [ -n "$C_IPS" ]; then
+                        valid_ip_list "$C_IPS" || json_error "Invalid bootstrap IP address list"
+                    fi
+                else
+                    valid_hostname "$C_HOST" || json_error "Enter a valid TLS authentication hostname for DoT"
+                    [ -n "$C_IPS" ] && valid_ip_list "$C_IPS" || json_error "Enter at least one DoT server IP address"
+                fi
+            fi
+            if [ "$MODE" = "doh" ] && ! is_installed_doh; then
+                json_error "https-dns-proxy is not installed. Tap Install DoH Engine first."
+            fi
+            if [ "$MODE" = "dot" ] && ! is_installed_dot; then
+                json_error "stubby is not installed. Tap Install DoT Engine first."
+            fi
+        fi
+
+        CFG_JSON=$(jq -cn \
+            --arg mode "$MODE" \
+            --arg provider "$PROV" \
+            --arg nextdns_id "$NID" \
+            --arg custom_doh_url "$C_URL" \
+            --arg custom_dot_host "$C_HOST" \
+            --arg custom_ips "$C_IPS" \
+            --argjson force_dns "$FORCE" \
+            --argjson fallback_plain "$FALLBACK" \
+            '{
+                mode: $mode,
+                provider: $provider,
+                nextdns_id: $nextdns_id,
+                custom_doh_url: $custom_doh_url,
+                custom_dot_host: $custom_dot_host,
+                custom_ips: $custom_ips,
+                force_dns: $force_dns,
+                fallback_plain: $fallback_plain
+            }')
+
+        write_config "$CFG_JSON" || json_error "Failed to save encrypted DNS configuration"
+
+        # Configure services (run ONLY the selected engine to conserve RAM)
+        if [ "$MODE" = "off" ]; then
+            [ -x /etc/init.d/https-dns-proxy ] && { /etc/init.d/https-dns-proxy stop >/dev/null 2>&1 || true; /etc/init.d/https-dns-proxy disable >/dev/null 2>&1 || true; }
+            [ -x /etc/init.d/stubby ] && { /etc/init.d/stubby stop >/dev/null 2>&1 || true; /etc/init.d/stubby disable >/dev/null 2>&1 || true; }
+            set_dns_hijack_rule "0"
+            . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+            type sync_encrypted_dns_fw >/dev/null 2>&1 && sync_encrypted_dns_fw
+            apply_plain_dns_restore
+            /etc/init.d/firewall reload >/dev/null 2>&1 || true
+            /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+            emit_status
+            exit 0
+        fi
+
+        resolve_preset "$PROV" "$NID" "$C_URL" "$C_HOST" "$C_IPS"
+
+        if [ "$MODE" = "doh" ]; then
+            [ -x /etc/init.d/stubby ] && { /etc/init.d/stubby stop >/dev/null 2>&1 || true; /etc/init.d/stubby disable >/dev/null 2>&1 || true; }
+            BOOT_IPS="${P_IPS:-1.1.1.1,8.8.8.8}"
+            cat > /etc/config/https-dns-proxy <<EOF_DOH
+config main 'config'
+	option dnsmasq_config_update '-'
+	option force_dns '0'
+
+config https-dns-proxy
+	option bootstrap_dns '${BOOT_IPS}'
+	option resolver_url '${P_DOH_URL}'
+	option listen_addr '127.0.0.1'
+	option listen_port '${DOH_PORT}'
+	option user 'nobody'
+	option group 'nogroup'
+EOF_DOH
+            /etc/init.d/https-dns-proxy enable >/dev/null 2>&1 || true
+            /etc/init.d/https-dns-proxy restart >/dev/null 2>&1 || true
+            TARGET_SRV="127.0.0.1#${DOH_PORT}"
+        else
+            [ -x /etc/init.d/https-dns-proxy ] && { /etc/init.d/https-dns-proxy stop >/dev/null 2>&1 || true; /etc/init.d/https-dns-proxy disable >/dev/null 2>&1 || true; }
+            mkdir -p /etc/stubby
+            {
+                printf '%s\n' \
+                    'resolution_type: GETDNS_RESOLUTION_STUB' \
+                    'dns_transport_list:' \
+                    '  - GETDNS_TRANSPORT_TLS' \
+                    'tls_authentication: GETDNS_AUTHENTICATION_REQUIRED' \
+                    'tls_query_padding_blocksize: 128' \
+                    'edns_client_subnet_private: 1' \
+                    'round_robin_upstreams: 0' \
+                    'idle_timeout: 30000' \
+                    'listen_addresses:' \
+                    "  - 127.0.0.1@${DOT_PORT}" \
+                    'upstream_recursive_servers:'
+                OLD_IFS="$IFS"
+                IFS=','
+                for sip in $P_IPS; do
+                    sip=$(printf '%s' "$sip" | tr -d ' \t\r\n')
+                    [ -n "$sip" ] || continue
+                    printf '  - address_data: %s\n    tls_auth_name: "%s"\n' "$sip" "$P_DOT_HOST"
+                done
+                IFS="$OLD_IFS"
+            } > /etc/stubby/stubby.yml
+            cat > /etc/config/stubby <<EOF_DOT
+config stubby 'global'
+	option manual '1'
+	option trigger 'wan'
+	option trigger_delay '2'
+	option dnssec_required '0'
+EOF_DOT
+            /etc/init.d/stubby enable >/dev/null 2>&1 || true
+            /etc/init.d/stubby restart >/dev/null 2>&1 || true
+            TARGET_SRV="127.0.0.1#${DOT_PORT}"
+        fi
+
+        # Route dnsmasq through local encrypted DNS listener (keeps Adblock 100% compatible!)
+        uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+        uci -q add_list dhcp.@dnsmasq[0].server="$TARGET_SRV"
+        uci -q set dhcp.@dnsmasq[0].allservers='0'
+        if [ "$FALLBACK" = "true" ]; then
+            uci -q set dhcp.@dnsmasq[0].noresolv='0'
+        else
+            uci -q set dhcp.@dnsmasq[0].noresolv='1'
+        fi
+        uci commit dhcp 2>/dev/null || true
+
+        if [ "$FORCE" = "true" ]; then
+            set_dns_hijack_rule "1"
+        else
+            set_dns_hijack_rule "0"
+        fi
+        . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+        type sync_encrypted_dns_fw >/dev/null 2>&1 && sync_encrypted_dns_fw
+        /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+        sleep 1
+        emit_status
+        ;;
+
+    *)
+        json_error "Unknown action"
+        ;;
+esac

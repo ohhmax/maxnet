@@ -28,6 +28,21 @@
 		reg = <0x0 0x40000000 0x0 0x20000000>;
 	};
 
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		ramoops@4df00000 {
+			compatible = "ramoops";
+			reg = <0x0 0x4df00000 0x0 0x10000>;
+			record-size = <0x4000>;
+			console-size = <0x4000>;
+			ftrace-size = <0x0>;
+			pmsg-size = <0x4000>;
+		};
+	};
+
 	gpio-keys {
 		compatible = "gpio-keys";
 		pinctrl-0 = <&gpio_keys_default>;
@@ -37,6 +52,7 @@
 			label = "reset";
 			linux,code = <KEY_RESTART>;
 			gpios = <&tlmm 10 GPIO_ACTIVE_LOW>;
+			debounce-interval = <20>;
 		};
 	};
 
@@ -368,11 +384,14 @@
 	pinctrl-0 = <&pcie_qcn9074_pins>;
 	pinctrl-names = "default";
 	perst-gpios = <&tlmm 26 GPIO_ACTIVE_LOW>;
+	assigned-clocks = <&gcc GCC_PCIE1_RCHNG_CLK>;
+	assigned-clock-rates = <100000000>;
 	status = "okay";
 
 	pcie@0 {
 		device_type = "pci";
 		reg = <0x0 0x0 0x0 0x0 0x0>;
+		bus-range = <0x01 0xff>;
 		#address-cells = <3>;
 		#size-cells = <2>;
 		ranges;
@@ -586,6 +605,13 @@
 };
 
 &tlmm {
+	vdd_mx_hog: vdd-mx-hog {
+		gpio-hog;
+		gpios = <45 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "vdd-mx";
+	};
+
 	gpio_keys_default: gpio-keys-default-state {
 		pins = "gpio10";
 		function = "gpio";
@@ -625,12 +651,26 @@
 
 	/* PCIe 1 (QCN9074 5GHz) */
 	pcie_qcn9074_pins: pcie-qcn9074-state {
+		clkreq-n-pins {
+			pins = "gpio25";
+			function = "pcie1_clk";
+			drive-strength = <6>;
+			bias-pull-up;
+		};
+
 		perst-n-pins {
 			pins = "gpio26";
 			function = "gpio";
 			drive-strength = <8>;
 			bias-pull-down;
 			output-low;
+		};
+
+		wake-n-pins {
+			pins = "gpio27";
+			function = "pcie1_wake";
+			drive-strength = <6>;
+			bias-pull-up;
 		};
 	};
 

@@ -37,8 +37,8 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
 + * to defragment memory proactively, preventing atomic order-1/2 allocation failures.
 + * Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
 + */
-+static unsigned int __read_mostly sysctl_compaction_proactiveness = 50;
-+static int sysctl_extfrag_threshold = 200;
++static unsigned int __read_mostly sysctl_compaction_proactiveness = 20;
++static int sysctl_extfrag_threshold = 100;
  static int __read_mostly sysctl_compact_memory;
  
  static inline void

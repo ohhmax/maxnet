@@ -28,6 +28,7 @@
 			label = "reset";
 			gpios = <&pio 9 GPIO_ACTIVE_LOW>;
 			linux,code = <KEY_RESTART>;
+			debounce-interval = <20>;
 		};
 	};
 
@@ -252,9 +253,9 @@
 };
 
 &ssusb {
+	dr_mode = "host";
 	vusb33-supply = <&reg_3p3v>;
 	vbus-supply = <&reg_5v>;
-	imod-interval-ns = <250>;
 	status = "okay";
 };
 

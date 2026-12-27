@@ -1,11 +1,17 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — operation_mode
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
 
-printf '%s\r\n' 'Content-Type: application/json' 'Cache-Control: no-cache, no-store, must-revalidate' ''
-
-[ "${REQUEST_METHOD:-GET}" = OPTIONS ] && exit 0
+if [ "${REQUEST_METHOD:-GET}" = OPTIONS ]; then
+    printf '%s\r\n' 'Content-Type: application/json' 'Cache-Control: no-cache, no-store, must-revalidate' ''
+    exit 0
+fi
 
 . /www/cgi-bin/lib/ip_validate.sh 2>/dev/null || . "$(dirname "$0")/lib/ip_validate.sh" 2>/dev/null || exit 1
 
@@ -15,7 +21,11 @@ if [ -z "$BODY" ] && [ "$REQUEST_METHOD" = "POST" ]; then
     if [ -z "$BODY" ] && [ -n "${CONTENT_LENGTH:-}" ]; then
         case "$CONTENT_LENGTH" in
             ''|*[!0-9]*) ;;
-            *) [ "$CONTENT_LENGTH" -gt 32768 ] 2>/dev/null && { echo '{"status":"error","message":"Request payload too large"}'; exit 0; } ;;
+            *) [ "$CONTENT_LENGTH" -gt 32768 ] 2>/dev/null && {
+                printf "Status: 413 Payload Too Large\r\nContent-Type: application/json\r\nCache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
+                echo '{"status":"error","message":"Request payload too large"}'
+                exit 0
+            } ;;
         esac
     fi
 fi
@@ -184,6 +194,11 @@ read_local_ap_radios_json() {
 ensure_cfg
 
 case "$ACTION" in
+    set_ap_ip|set_node_ip|set_mode|set_role|set_roaming|set_bridge_vlan|join_now|resync|set_auto_sync|ap_rpc|unpair|ap_status|ap_set_wifi|ap_set_system|ap_set_ap_ip|ap_reboot|ap_sync_all|ap_sync_wifi) require_post_method ;;
+esac
+printf '%s\r\n' 'Content-Type: application/json' 'Cache-Control: no-cache, no-store, must-revalidate' ''
+
+case "$ACTION" in
     mesh_list)
         RESP=$(curl -sS --max-time 2 "${WSD_URL}/mesh/local/mesh_list" 2>/dev/null || echo "")
         if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e '.devices' >/dev/null 2>&1; then
@@ -196,8 +211,13 @@ case "$ACTION" in
     get|status)
         RAW_MODE=$(uci -q get "${CFG}.local.mode" || echo "router")
         MODE=$(normalize_mode "$RAW_MODE")
-        AP_IP_MODE=$(uci -q get network.lan.proto || echo "")
-        [ "$AP_IP_MODE" != "dhcp" ] && [ "$AP_IP_MODE" != "static" ] && AP_IP_MODE=$(uci -q get "${CFG}.local.ap_ip_mode" || echo "dhcp")
+        LAN_PROTO=$(uci -q get network.lan.proto || echo "static")
+        [ "$LAN_PROTO" = "dhcp" ] || LAN_PROTO="static"
+        if [ "$MODE" = "router" ] || [ "$MODE" = "wisp" ]; then
+            AP_IP_MODE=$(uci -q get "${CFG}.local.ap_ip_mode" || echo "dhcp")
+        else
+            AP_IP_MODE="$LAN_PROTO"
+        fi
         [ "$AP_IP_MODE" = "static" ] || AP_IP_MODE="dhcp"
         LAN_MASK=$(uci -q get network.lan.netmask || echo "255.255.255.0")
         LAN_GW=$(uci -q get network.lan.gateway || echo "")
@@ -224,6 +244,15 @@ EOF_HELLO
         LOCAL_RADIOS_JSON=$(read_local_ap_radios_json)
         WWAN_SSID=$(printf '%s' "$WWAN_JSON" | jq -r '.ssid // empty' 2>/dev/null)
         REP_ACTIVE=$(printf '%s' "$WWAN_JSON" | jq -r '.active // false' 2>/dev/null)
+        WWAN_DIS_CUR=$(uci -q get wireless.wwan.disabled || echo "0")
+        WWAN_ENABLED=false
+        [ -n "$WWAN_SSID" ] && [ "$WWAN_DIS_CUR" != "1" ] && WWAN_ENABLED=true
+        MODE_MISMATCH=false
+        EFFECTIVE_MODE="$MODE"
+        if [ "$MODE" != "repeater" ] && [ "$MODE" != "wisp" ] && { [ "$REP_ACTIVE" = "true" ] || [ "$WWAN_ENABLED" = "true" ]; }; then
+            MODE_MISMATCH=true
+            [ "$REP_ACTIVE" = "true" ] && [ "$MODE" = "router" ] && EFFECTIVE_MODE="wisp"
+        fi
 
         BR_DEV_SEC=$(uci -q show network | grep "\.name='br-lan'" | cut -d'.' -f2 | cut -d'=' -f1 | head -n1)
         [ -z "$BR_DEV_SEC" ] && BR_DEV_SEC="@device[0]"
@@ -258,6 +287,8 @@ EOF_HELLO
 
         jq -cn \
             --arg mode "$MODE" \
+            --arg effective_mode "$EFFECTIVE_MODE" \
+            --arg lan_proto "$LAN_PROTO" \
             --arg ap_ip_mode "$AP_IP_MODE" \
             --arg netmask "$LAN_MASK" \
             --arg gateway "$LAN_GW" \
@@ -285,6 +316,8 @@ EOF_HELLO
             --argjson sqm_enabled "$SQM_EN" \
             --argjson relayd_available "$RELAYD_OK" \
             --argjson repeater_active "$REP_ACTIVE" \
+            --argjson wwan_enabled "$WWAN_ENABLED" \
+            --argjson mode_mismatch "$MODE_MISMATCH" \
             --argjson backhaul "$BACKHAUL_JSON" \
             --argjson switch_ports "$PORTS_JSON" \
             --argjson wwan "$WWAN_JSON" \
@@ -293,6 +326,10 @@ EOF_HELLO
             '{
               status:"ok",
               mode:$mode,
+              effective_mode:$effective_mode,
+              mode_mismatch:$mode_mismatch,
+              wwan_enabled:$wwan_enabled,
+              lan_proto:$lan_proto,
               ap_ip_mode:$ap_ip_mode,
               netmask:$netmask,
               gateway:$gateway,
@@ -368,6 +405,7 @@ EOF_HELLO
         ;;
 
     set_mode|set_role)
+        require_post_method
         NEW_MODE=$(printf '%s' "$BODY" | jq -r '.mode // .role // empty' 2>/dev/null)
         case "$NEW_MODE" in
             router|mesh_node|ap|repeater|bridge|wisp) ;;
@@ -381,7 +419,8 @@ EOF_HELLO
 
         if [ "$NEW_MODE" = "mesh_node" ] || [ "$NEW_MODE" = "ap" ] || [ "$NEW_MODE" = "bridge" ]; then
             [ "$IP_MODE" = "dhcp" ] || [ "$IP_MODE" = "static" ] || IP_MODE="dhcp"
-            if [ "$IP_MODE" = "static" ] && [ -n "$S_IP" ]; then
+            if [ "$IP_MODE" = "static" ]; then
+                [ -n "$S_IP" ] || json_err "Static IP address is required when IP mode is static"
                 [ -n "$S_MASK" ] || S_MASK="255.255.255.0"
                 REL_ERR=$(validate_ipv4_network_relation "$S_IP" "$S_MASK" "$S_GW") || json_err "$REL_ERR"
                 if [ -n "$(printf '%s' "$S_DNS" | tr -d ' ,\t\r\n')" ]; then
@@ -395,16 +434,23 @@ EOF_HELLO
         HOST_NAME=$(uci -q get system.@system[0].hostname || echo "maxnet")
         TARGET_IP="$S_IP"
         CUR_ACTIVE_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
+        PRESERVE_UPLINK=false
         if [ "$NEW_MODE" = "router" ] || [ "$NEW_MODE" = "wisp" ]; then
             TARGET_IP=$(uci -q get "${CFG}.backup.lan_ip" || echo "")
             [ -n "$TARGET_IP" ] || TARGET_IP="$CUR_ACTIVE_IP"
             [ -n "$TARGET_IP" ] || TARGET_IP="10.0.0.1"
+            if [ "$NEW_MODE" = "wisp" ]; then
+                W_DIS=$(uci -q get wireless.wwan.disabled || echo "0")
+                W_ACT_IP=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
+                [ "$W_DIS" != "1" ] && [ -n "$W_ACT_IP" ] && [ "$W_ACT_IP" != "null" ] && PRESERVE_UPLINK=true
+            fi
         elif [ "$NEW_MODE" = "repeater" ]; then
             CUR_MODE_PRE=$(uci -q get "${CFG}.local.mode" || echo "router")
             W_ACT_IP=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
             W_DIS=$(uci -q get wireless.wwan.disabled || echo "0")
-            if { [ "$CUR_MODE_PRE" = "wisp" ] || [ "$CUR_MODE_PRE" = "repeater" ]; } && [ "$W_DIS" != "1" ] && [ -n "$W_ACT_IP" ] && [ "$W_ACT_IP" != "null" ]; then
+            if { [ "$CUR_MODE_PRE" = "wisp" ] || [ "$CUR_MODE_PRE" = "repeater" ] || [ "$CUR_MODE_PRE" = "router" ]; } && [ "$W_DIS" != "1" ] && [ -n "$W_ACT_IP" ] && [ "$W_ACT_IP" != "null" ]; then
                 TARGET_IP="$W_ACT_IP"
+                PRESERVE_UPLINK=true
             else
                 TARGET_IP="$CUR_ACTIVE_IP"
                 [ -n "$TARGET_IP" ] || TARGET_IP=$(uci -q get "${CFG}.backup.lan_ip" || echo "10.0.0.1")
@@ -415,20 +461,22 @@ EOF_HELLO
             --arg mode "$NEW_MODE" \
             --arg ip_mode "$IP_MODE" \
             --arg target_ip "$TARGET_IP" \
+            --argjson preserve_uplink "$PRESERVE_UPLINK" \
             --arg host_lower "$(printf '%s' "$HOST_NAME" | tr 'A-Z' 'a-z')" \
             '{
               status:"ok",
               mode:$mode,
               ap_ip_mode:$ip_mode,
+              preserve_uplink:$preserve_uplink,
               redirect_ip:$target_ip,
               redirect_host:($host_lower + ".local"),
               message:(
-                if $mode == "mesh_node" then "Switching to Mesh Node Role & requesting Main Router join..."
-                elif $mode == "ap" then "Switching to Standalone Access Point Role..."
-                elif $mode == "repeater" then "Switching to Wi-Fi Repeater Role..."
-                elif $mode == "bridge" then "Switching to Layer-2 Bridge Role..."
-                elif $mode == "wisp" then "Switching to WISP Wireless Router Role..."
-                else "Switching to Main Router Role..."
+                if $mode == "mesh_node" then "Switching to Mesh Node mode (LAN DHCP client, ~8s reload)..."
+                elif $mode == "ap" then "Switching to Access Point mode (DHCP/NAT off, ~8s reload)..."
+                elif $mode == "repeater" then (if $preserve_uplink then ("Keeping active Wi-Fi uplink & switching to Repeater (L2 relay, UI moves to " + $target_ip + ")...") else "Switching to Wi-Fi Repeater mode (LAN preserved until you pick a hotspot)..." end)
+                elif $mode == "bridge" then "Switching to Layer-2 Bridge mode (switch ports bridged, ~8s reload)..."
+                elif $mode == "wisp" then (if $preserve_uplink then "Keeping active Wi-Fi uplink & enabling WISP NAT router mode..." else "Switching to WISP Wireless Router mode (select an upstream Wi-Fi)..." end)
+                else "Switching to Main Router mode (restoring LAN DHCP, NAT & wired WAN)..."
                 end
               )
             }'
@@ -490,10 +538,11 @@ EOF_HELLO
         CLEAN_UNTAGGED=$(printf '%s' "$CLEAN_UNTAGGED" | xargs)
 
         if [ "$VLAN_EN" = "1" ]; then
-            printf '%s' "$VLAN_ID" | grep -Eq '^[0-9]+$' || json_err "VLAN ID must be between 1 and 4094"
+            case "$VLAN_ID" in ''|*[!0-9]*) json_err "VLAN ID must be between 1 and 4094" ;; esac
             [ "$VLAN_ID" -ge 1 ] && [ "$VLAN_ID" -le 4094 ] || json_err "VLAN ID must be between 1 and 4094"
         else
-            VLAN_ID="${VLAN_ID:-1}"
+            case "${VLAN_ID:-1}" in ''|*[!0-9]*) VLAN_ID=1 ;; esac
+            [ "$VLAN_ID" -ge 1 ] && [ "$VLAN_ID" -le 4094 ] || VLAN_ID=1
         fi
 
         /usr/lib/maxnet/operation_mode.sh set_bridge_vlan "$STP_V" "$CLEAN_PORTS" "$VLAN_EN" "$VLAN_ID" "$CLEAN_TAGGED" "$CLEAN_UNTAGGED"
@@ -519,8 +568,14 @@ EOF_HELLO
     resync)
         require_post_method
         AP_ID=$(printf '%s' "$BODY" | jq -r '.ap_id // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9:_-')
+        FORCE_SYNC=$(printf '%s' "$BODY" | jq -r 'if .force == true or .force == 1 or .force == "1" then "1" else "0" end' 2>/dev/null)
         RESYNC_QS=""
-        [ -n "$AP_ID" ] && RESYNC_QS="?ap_id=${AP_ID}"
+        if [ -n "$AP_ID" ]; then
+            RESYNC_QS="?ap_id=${AP_ID}"
+            [ "$FORCE_SYNC" = "1" ] && RESYNC_QS="${RESYNC_QS}&force=1"
+        elif [ "$FORCE_SYNC" = "1" ]; then
+            RESYNC_QS="?force=1"
+        fi
         RESP=$(curl -sS --max-time 12 -X POST "${WSD_URL}/mesh/local/resync${RESYNC_QS}" 2>/dev/null)
         if [ -n "$RESP" ] && printf '%s' "$RESP" | jq -e 'type == "object"' >/dev/null 2>&1; then
             printf '%s\n' "$RESP"

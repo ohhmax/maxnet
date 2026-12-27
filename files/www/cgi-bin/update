@@ -1,19 +1,31 @@
 #!/bin/sh
 # ==============================================================================
+# MAXNET Router OS — update
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# ==============================================================================
 # MAXNET UNIVERSAL MULTI-DEVICE OTA FIRMWARE ENGINE
 # Supports Stable Public Push (.push_update / .tested) + Beta Tester Track
-# No .sig requirement; verified via HTTPS + SHA-256 + Hardware Target + sysupgrade -T
+# Mandatory usign signature verification against /etc/maxnet_release.pub
+# (zero unsigned fallback for MAXNET->MAXNET OTA or WebUI uploads)
 # ==============================================================================
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
 
-echo "Content-Type: application/json"
-echo "Cache-Control: no-cache, no-store, must-revalidate"
-echo ""
-
 ACTION="$1"
 [ -n "$ACTION" ] && echo "$ACTION" | grep -q '=' && ACTION=$(echo "$ACTION" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
+
+case "$ACTION" in
+    set_auto_update|set_channel|ram_boot|ram_boot_reboot|flash|flash_clean)
+        require_post_method
+        ;;
+esac
+
+echo "Content-Type: application/json"
+echo "Cache-Control: no-cache, no-store, must-revalidate"
+echo ""
 
 # Fast path: Status & Progress Queries (Instant return, zero network delay)
 if [ "$ACTION" = "status" ] || [ "$ACTION" = "progress" ]; then
@@ -27,15 +39,21 @@ fi
 
 # Auto-update toggle handler
 if [ "$ACTION" = "set_auto_update" ]; then
-    [ "${REQUEST_METHOD:-}" = "POST" ] || { echo '{"status":"error","error":"Method Not Allowed","message":"POST required for state-changing action"}'; exit 0; }
     AUTO_UPD=$(echo "$QUERY_STRING" | sed -n 's/^.*enabled=\([^&]*\).*$/\1/p')
     if [ -z "$AUTO_UPD" ] && [ "${REQUEST_METHOD:-}" = "POST" ]; then
         REQ_BODY=$(read_post_body 4096 2>/dev/null || true)
         [ -n "$REQ_BODY" ] && AUTO_UPD=$(echo "$REQ_BODY" | jq -r 'if has("enabled") then (.enabled | tostring) else empty end' 2>/dev/null)
     fi
-    [ "$AUTO_UPD" != "0" ] && [ "$AUTO_UPD" != "false" ] && AUTO_UPD="1" || AUTO_UPD="0"
+    case "$AUTO_UPD" in
+        1|true) AUTO_UPD="1" ;;
+        0|false) AUTO_UPD="0" ;;
+        *)
+            echo '{"status":"error","message":"enabled must be true/false or 1/0"}'
+            exit 0
+            ;;
+    esac
     echo "$AUTO_UPD" > /etc/maxnet_auto_update
-    echo "{\"status\": \"ok\", \"auto_update\": $AUTO_UPD, \"message\": \"Auto-update preference saved\"}"
+    jq -cn --argjson auto_update "$([ "$AUTO_UPD" = "1" ] && echo true || echo false)" '{status:"ok",auto_update:$auto_update,message:"Auto-update preference saved"}'
     exit 0
 fi
 
@@ -58,7 +76,7 @@ if [ "$ACTION" = "set_channel" ]; then
     esac
     echo "$NEW_CHAN" > /etc/maxnet_ota_channel
     rm -f /tmp/updates.json /tmp/update_*.json /tmp/ota_auto_manifest.json
-    echo "{\"status\": \"ok\", \"channel\": \"$NEW_CHAN\", \"message\": \"Firmware update channel switched to $NEW_CHAN\"}"
+    jq -cn --arg channel "$NEW_CHAN" '{status:"ok",channel:$channel,message:("Firmware update channel switched to " + $channel)}'
     exit 0
 fi
 
@@ -78,11 +96,11 @@ CURRENT_BUILD=""
 CURRENT_VER=""
 
 if [ -f /etc/maxnet_version ]; then
-    CURRENT_VER=$(grep '^VERSION=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"'\')
-    CURRENT_BUILD=$(grep '^BUILD=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"'\')
+    CURRENT_VER=$(grep '^VERSION=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"' | tr -d "'")
+    CURRENT_BUILD=$(grep '^BUILD=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"' | tr -d "'" | sed 's/[^0-9].*//')
 fi
 
-[ -z "$CURRENT_VER" ] && CURRENT_VER=$(grep -o 'v2\.[0-9.]*' /etc/banner 2>/dev/null | head -n 1)
+[ -z "$CURRENT_VER" ] && CURRENT_VER=$(grep -Eo 'v[0-9]+\.[0-9.]+' /etc/banner 2>/dev/null | head -n 1)
 [ -z "$CURRENT_BUILD" ] && CURRENT_BUILD=$(grep -o '#[0-9]*' /etc/banner 2>/dev/null | tr -d '#' | head -n 1)
 [ -z "$CURRENT_VER" ] && CURRENT_VER="v2.2.0"
 case "$CURRENT_BUILD" in ''|*[!0-9]*) CURRENT_BUILD=0 ;; esac
@@ -92,13 +110,16 @@ DEV_KEY=""
 case "$BOARD_NAME" in
     *6911*) DEV_KEY="jidu6911" ;;
     *6811*) DEV_KEY="jidu6811" ;;
+    *6711*) DEV_KEY="jidu6711" ;;
     *6611*) DEV_KEY="jidu6611" ;;
     *6411*) DEV_KEY="jidu6411" ;;
     *6111*) DEV_KEY="jidu6111" ;;
+    *6j11*) DEV_KEY="jidu6j11" ;;
     *6401*) DEV_KEY="jidu6401" ;;
     *6801*) DEV_KEY="jidu6801" ;;
     *6601*) DEV_KEY="jidu6601" ;;
     *6701*) DEV_KEY="jidu6701" ;;
+    *6201*) DEV_KEY="jidu6201" ;;
     *6101*) DEV_KEY="jidu6101" ;;
     *6j01*) DEV_KEY="jidu6j01" ;;
     *) DEV_KEY="unknown" ;;
@@ -109,7 +130,14 @@ if [ "$ACTION" = "upload" ] || [ "$ACTION" = "upload_bin" ]; then
     [ "${REQUEST_METHOD:-}" = "POST" ] || { echo '{"status":"error","error":"Method Not Allowed","message":"POST required for state-changing action"}'; exit 0; }
     if ! mkdir /tmp/maxnet_ota.lock 2>/dev/null; then
         LOCK_PID=$(cat /tmp/maxnet_ota.lock/pid 2>/dev/null | tr -dc '0-9')
+        _ota_alive=0
         if [ -n "$LOCK_PID" ] && kill -0 "$LOCK_PID" 2>/dev/null; then
+            _ota_cmd=$(tr '\0' ' ' < "/proc/$LOCK_PID/cmdline" 2>/dev/null || true)
+            case "$_ota_cmd" in
+                *update*|*maxnet_ota*|*sysupgrade*) _ota_alive=1 ;;
+            esac
+        fi
+        if [ "$_ota_alive" -eq 1 ]; then
             echo '{"status": "error", "message": "Another firmware update is already running in background."}'
             exit 0
         fi
@@ -119,19 +147,77 @@ if [ "$ACTION" = "upload" ] || [ "$ACTION" = "upload_bin" ]; then
             exit 0
         fi
     fi
-    echo "$$" > /tmp/maxnet_ota.lock/pid 2>/dev/null || true
+    printf '%s\n' "$$" > /tmp/maxnet_ota.lock/pid.tmp.$$ 2>/dev/null && mv -f /tmp/maxnet_ota.lock/pid.tmp.$$ /tmp/maxnet_ota.lock/pid 2>/dev/null || rm -f /tmp/maxnet_ota.lock/pid.tmp.$$ 2>/dev/null
     OTA_FLASH_HANDOFF=0
     trap '[ "$OTA_FLASH_HANDOFF" = "1" ] || rm -rf /tmp/maxnet_ota.lock' EXIT INT TERM
 
     UPLOAD_DEST="/tmp/sysupgrade_manual.bin"
+    UPLOAD_SIG="/tmp/sysupgrade_manual.sig"
+    RELEASE_PUB="/etc/maxnet_release.pub"
     KEEP_CFG=$(echo "$QUERY_STRING" | sed -n 's/^.*keep=\([^&]*\).*$/\1/p')
     [ -z "$KEEP_CFG" ] && KEEP_CFG="1"
 
-    # Stream raw payload from stdin directly to /tmp (unless require_auth already captured it)
-    if [ -n "${POST_DATA:-}" ]; then
-        printf '%s' "$POST_DATA" > "$UPLOAD_DEST"
+    # Fail closed before staging upload: require usign, embedded pubkey, and detached signature header
+    if ! command -v usign >/dev/null 2>&1 || [ ! -s "$RELEASE_PUB" ]; then
+        echo '{"status": "error", "message": "Security error: usign verifier or /etc/maxnet_release.pub is missing. Signed upload cannot be verified."}'
+        exit 0
+    fi
+    SIG_B64=$(printf '%s' "${HTTP_X_MAXNET_SIGNATURE:-}" | tr -d ' \r\n\t')
+    if [ -z "$SIG_B64" ]; then
+        echo '{"status": "error", "message": "Missing detached firmware signature (.sig). MAXNET WebUI upgrades require a valid usign signature (initial OEM/OpenWrt installs use factory.ubi/TFTP)."}'
+        exit 0
+    fi
+    case "$SIG_B64" in
+        *[!A-Za-z0-9+/=]*)
+            echo '{"status": "error", "message": "Invalid signature header encoding."}'
+            exit 0
+            ;;
+    esac
+    if [ "${#SIG_B64}" -gt 4096 ]; then
+        echo '{"status": "error", "message": "Signature header exceeds maximum allowed size."}'
+        exit 0
+    fi
+    if command -v base64 >/dev/null 2>&1; then
+        printf '%s' "$SIG_B64" | base64 -d > "$UPLOAD_SIG" 2>/dev/null || rm -f "$UPLOAD_SIG"
+    elif command -v openssl >/dev/null 2>&1; then
+        printf '%s' "$SIG_B64" | openssl base64 -d -A > "$UPLOAD_SIG" 2>/dev/null || rm -f "$UPLOAD_SIG"
     else
-        cat > "$UPLOAD_DEST"
+        echo '{"status": "error", "message": "Base64 decoder unavailable on device."}'
+        exit 0
+    fi
+    if [ ! -s "$UPLOAD_SIG" ] || ! head -n 1 "$UPLOAD_SIG" 2>/dev/null | grep -q '^untrusted comment:'; then
+        rm -f "$UPLOAD_SIG"
+        echo '{"status": "error", "message": "Malformed detached usign signature (.sig)."}'
+        exit 0
+    fi
+
+    # Pre-check /tmp space & enforce 100 MB ceiling before buffering upload
+    MAX_UPLOAD_BYTES=104857600
+    TMP_FREE_KB=$(df -Pk /tmp 2>/dev/null | awk 'NR==2 {print $4+0; exit}')
+    [ -n "$TMP_FREE_KB" ] || TMP_FREE_KB=0
+    case "${CONTENT_LENGTH:-}" in
+        ''|*[!0-9]*) ;;
+        *)
+            if [ "$CONTENT_LENGTH" -gt "$MAX_UPLOAD_BYTES" ] 2>/dev/null; then
+                echo '{"status": "error", "message": "Uploaded firmware image exceeds maximum allowed size (100 MB)."}'
+                exit 0
+            fi
+            if [ $(( (CONTENT_LENGTH / 1024) + 16384 )) -gt "$TMP_FREE_KB" ] 2>/dev/null; then
+                echo '{"status": "error", "message": "Insufficient free RAM in /tmp to stage firmware upload."}'
+                exit 0
+            fi
+            ;;
+    esac
+    if [ "$TMP_FREE_KB" -lt 49152 ] 2>/dev/null; then
+        echo '{"status": "error", "message": "Insufficient free RAM in /tmp to stage firmware upload (< 48 MB free)."}'
+        exit 0
+    fi
+
+    # Stream raw payload from stdin directly to /tmp (capped to MAX_UPLOAD_BYTES + 1)
+    if [ -n "${POST_DATA:-}" ]; then
+        printf '%s' "$POST_DATA" | head -c $((MAX_UPLOAD_BYTES + 1)) > "$UPLOAD_DEST"
+    else
+        head -c $((MAX_UPLOAD_BYTES + 1)) > "$UPLOAD_DEST"
     fi
 
     if [ ! -s "$UPLOAD_DEST" ]; then
@@ -142,11 +228,24 @@ if [ "$ACTION" = "upload" ] || [ "$ACTION" = "upload_bin" ]; then
 
     FILE_SZ=$(wc -c < "$UPLOAD_DEST" 2>/dev/null | tr -d ' \r\n')
     [ -z "$FILE_SZ" ] && FILE_SZ=0
-    if [ "$FILE_SZ" -lt 10485760 ]; then
+    if [ "$FILE_SZ" -gt "$MAX_UPLOAD_BYTES" ]; then
         rm -f "$UPLOAD_DEST"
+        echo '{"status": "error", "message": "Uploaded firmware image exceeds maximum allowed size (100 MB)."}'
+        exit 0
+    fi
+    if [ "$FILE_SZ" -lt 10485760 ]; then
+        rm -f "$UPLOAD_DEST" "$UPLOAD_SIG"
         echo '{"status": "error", "message": "Uploaded firmware image is invalid or too small (< 10 MB)."}'
         exit 0
     fi
+
+    # Mandatory Cryptographic usign Signature Check BEFORE sysupgrade -T or flashing
+    if ! usign -V -q -p "$RELEASE_PUB" -m "$UPLOAD_DEST" -x "$UPLOAD_SIG" >/dev/null 2>&1; then
+        rm -f "$UPLOAD_DEST" "$UPLOAD_SIG"
+        echo '{"status": "error", "message": "Security error: Invalid firmware signature! Upload failed usign verification and was rejected."}'
+        exit 0
+    fi
+    rm -f "$UPLOAD_SIG"
 
     # Mandatory Structural & Hardware Compatibility Check (sysupgrade -T)
     if ! command -v sysupgrade >/dev/null 2>&1 || ! sysupgrade -T "$UPLOAD_DEST" >/dev/null 2>&1; then
@@ -170,24 +269,22 @@ if [ "$ACTION" = "upload" ] || [ "$ACTION" = "upload_bin" ]; then
         sync
     fi
 
-    rm -f /tmp/ota_status.json
-    cat << EOF > /tmp/ota_status.json
-{"state":"flashing","progress":70,"message":"Writing verified manual firmware to flash memory..."}
-EOF
+    printf '%s\n' '{"state":"flashing","progress":70,"message":"Writing verified manual firmware to flash memory..."}' > "/tmp/ota_status.json.tmp.$$" 2>/dev/null && mv -f "/tmp/ota_status.json.tmp.$$" /tmp/ota_status.json 2>/dev/null || rm -f "/tmp/ota_status.json.tmp.$$" 2>/dev/null
 
     OTA_FLASH_HANDOFF=1
     (
+        for _fd in 3 4 5 6 7 8 9; do eval "exec ${_fd}>&-" 2>/dev/null || true; done
         sleep 2
         logger -t maxnet_ota "Manual sysupgrade starting (keep=$KEEP_CFG, size=$FILE_SZ, sha256=$CALC_SUM)..."
         if [ "$KEEP_CFG" = "0" ] || [ "$KEEP_CFG" = "clean" ] || [ "$KEEP_CFG" = "false" ]; then
-            sysupgrade -n "$UPLOAD_DEST" >/dev/null 2>&1
+            sysupgrade -n -v "$UPLOAD_DEST" > /tmp/sysupgrade.log 2>&1
         else
-            sysupgrade "$UPLOAD_DEST" >/dev/null 2>&1
+            sysupgrade -v "$UPLOAD_DEST" > /tmp/sysupgrade.log 2>&1
         fi
         rm -rf /tmp/maxnet_ota.lock 2>/dev/null || true
     ) </dev/null >/dev/null 2>&1 &
 
-    echo "{\"status\": \"started\", \"message\": \"Firmware verified successfully. Flashing initiated in background.\", \"sha256\": \"$CALC_SUM\", \"size\": $FILE_SZ, \"action\": \"manual_upload\"}"
+    jq -cn --arg sha256 "$CALC_SUM" --argjson size "${FILE_SZ:-0}" '{status:"started",message:"Firmware verified successfully. Flashing initiated in background.",sha256:$sha256,size:$size,action:"manual_upload"}'
     exit 0
 fi
 
@@ -205,9 +302,41 @@ if [ "$FORCE_REFRESH" != "1" ] && [ -s "$UPDATES_FILE" ] && jq -e . "$UPDATES_FI
     [ "$AGE" -lt 180 ] && FETCH_NOW=0
 fi
 
+is_allowed_ota_url() {
+    _u="$1"
+    case "$_u" in https://*) _r="${_u#https://}" ;; *) return 1 ;; esac
+    case "$_r" in ""|/*|*' '*|*'	'*|*\\*) return 1 ;; esac
+    _h="${_r%%/*}"; _h="${_h%%\?*}"; _h="${_h%%#*}"
+    case "$_h" in *@*|*:*) return 1 ;; esac
+    _h=$(printf '%s' "$_h" | tr 'A-Z' 'a-z')
+    case "$_h" in github.com|objects.githubusercontent.com|raw.githubusercontent.com|release-assets.githubusercontent.com) return 0 ;; esac
+    return 1
+}
+
+fetch_github_json() {
+    _cur="$1"; _dest="$2"; _hdr="${2}.hdr"; _hops=0
+    while [ "$_hops" -lt 5 ]; do
+        is_allowed_ota_url "$_cur" || { rm -f "$_hdr" "$_dest"; return 1; }
+        _code=$(curl -sS --proto '=https' --max-redirs 0 --connect-timeout 4 --max-time 8 -D "$_hdr" -o "$_dest" -w '%{http_code}' -- "$_cur" 2>/dev/null || echo "000")
+        case "$_code" in
+            200) rm -f "$_hdr"; return 0 ;;
+            301|302|303|307|308)
+                _loc=$(awk 'tolower($1)=="location:"{sub(/^[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:[ \t]*/,""); sub(/\r$/,""); print; exit}' "$_hdr" 2>/dev/null || true)
+                rm -f "$_hdr" "$_dest"
+                [ -n "$_loc" ] || return 1
+                case "$_loc" in https://*) _cur="$_loc" ;; *) return 1 ;; esac
+                _hops=$((_hops + 1))
+                ;;
+            *) rm -f "$_hdr" "$_dest"; return 1 ;;
+        esac
+    done
+    rm -f "$_hdr" "$_dest"
+    return 1
+}
+
 if [ "$FETCH_NOW" -eq 1 ]; then
     TMP_FILE="${UPDATES_FILE}.$$.tmp"
-    curl -f -s -L --connect-timeout 4 --max-time 8 -o "$TMP_FILE" "$UPDATES_URL" 2>/dev/null
+    fetch_github_json "$UPDATES_URL" "$TMP_FILE"
     if [ -s "$TMP_FILE" ] && jq -e . "$TMP_FILE" >/dev/null 2>&1; then
         mv -f "$TMP_FILE" "$UPDATES_FILE" 2>/dev/null
     else
@@ -238,7 +367,7 @@ case "$BOARD_NAME $COMPAT_STR" in
         TARGET_ARCH="mediatek/filogic"
         TARGET_SOC="MediaTek MT7986A (Filogic 830)"
         ;;
-    *ipq95*|*jidu6911*|*jidu6811*|*jidu6611*|*jidu6411*|*jidu6111*|*jidu6j11*|*al02*)
+    *ipq95*|*jidu6911*|*jidu6811*|*jidu6711*|*jidu6611*|*jidu6411*|*jidu6111*|*jidu6j11*|*al02*)
         TARGET_ARCH="qualcommbe/ipq95xx"
         TARGET_SOC="Qualcomm IPQ9574"
         ;;
@@ -277,6 +406,10 @@ if [ -s "$UPDATES_FILE" ] && command -v jq >/dev/null 2>&1; then
         LATEST_VER=$(printf '%s' "$LATEST_ENTRY" | jq -r '.version // empty')
         LATEST_BUILD=$(printf '%s' "$LATEST_ENTRY" | jq -r '.build // 0')
         BIN_URL=$(printf '%s' "$LATEST_ENTRY" | jq -r '.url // empty')
+        SIG_URL=$(printf '%s' "$LATEST_ENTRY" | jq -r '.sig_url // .signature_url // empty')
+        SUMS_URL=$(printf '%s' "$LATEST_ENTRY" | jq -r '.sums_url // empty')
+        SUMS_SIG_URL=$(printf '%s' "$LATEST_ENTRY" | jq -r '.sums_sig_url // empty')
+        SIG_KEY_FP=$(printf '%s' "$LATEST_ENTRY" | jq -r '.sig_key_fp // empty')
         EXPECTED_SUM=$(printf '%s' "$LATEST_ENTRY" | jq -r '.sha256 // empty')
         FILE_SIZE=$(printf '%s' "$LATEST_ENTRY" | jq -r '.size // .size_bytes // 36700160')
         UPDATE_TITLE=$(printf '%s' "$LATEST_ENTRY" | jq -r '.title // empty')
@@ -323,10 +456,29 @@ if [ "$ACTION" = "flash" ] || [ "$ACTION" = "flash_clean" ]; then
         echo '{"status": "error", "message": "Release manifest is missing required binary URL or SHA-256 checksum. Upgrade aborted."}'
         exit 0
     fi
-    case "$BIN_URL" in https://*) ;; *) echo '{"status":"error","message":"Security error: Firmware URL must use HTTPS."}'; exit 0 ;; esac
+    if ! is_allowed_ota_url "$BIN_URL"; then
+        echo '{"status":"error","message":"Security error: Firmware URL must use HTTPS on an approved GitHub release host."}'
+        exit 0
+    fi
+    if [ -z "$SIG_URL" ] || ! is_allowed_ota_url "$SIG_URL"; then
+        echo '{"status":"error","message":"Security error: Release manifest is missing a valid HTTPS .sig signature URL. Unsigned OTA updates are rejected."}'
+        exit 0
+    fi
+    if ! command -v usign >/dev/null 2>&1 || [ ! -s /etc/maxnet_release.pub ]; then
+        echo '{"status":"error","message":"Security error: usign verifier or /etc/maxnet_release.pub is missing on router."}'
+        exit 0
+    fi
+    if [ -n "$SUMS_URL" ] && ! is_allowed_ota_url "$SUMS_URL"; then
+        echo '{"status":"error","message":"Security error: Release sha256sums URL outside HTTPS GitHub allowlist."}'
+        exit 0
+    fi
+    if [ -n "$SUMS_SIG_URL" ] && ! is_allowed_ota_url "$SUMS_SIG_URL"; then
+        echo '{"status":"error","message":"Security error: Release sha256sums.sig URL outside HTTPS GitHub allowlist."}'
+        exit 0
+    fi
     rm -f /tmp/ota_status.json
-    MAXNET_OTA_SOURCE="manual" /usr/bin/maxnet_ota_worker.sh "$ACTION" "$BIN_URL" "$EXPECTED_SUM" "$FILE_SIZE" "$LATEST_VER" "$LATEST_BUILD" "$MIN_VER" "$DEV_KEY" </dev/null >/dev/null 2>&1 &
-    echo "{\"status\": \"started\", \"action\": \"$ACTION\", \"target\": \"$RESOLVED_FILE\", \"latest\": \"$LATEST_VER\", \"channel\": \"$ACTIVE_CHANNEL\", \"message\": \"Verified firmware upgrade started in background\"}"
+    MAXNET_OTA_SOURCE="manual" MAXNET_OTA_SIG_URL="$SIG_URL" MAXNET_OTA_SUMS_URL="$SUMS_URL" MAXNET_OTA_SUMS_SIG_URL="$SUMS_SIG_URL" /usr/bin/maxnet_ota_worker.sh "$ACTION" "$BIN_URL" "$EXPECTED_SUM" "$FILE_SIZE" "$LATEST_VER" "$LATEST_BUILD" "$MIN_VER" "$DEV_KEY" "$SIG_URL" </dev/null >/dev/null 2>&1 &
+    jq -cn --arg action "$ACTION" --arg target "$RESOLVED_FILE" --arg latest "$LATEST_VER" --arg channel "$ACTIVE_CHANNEL" '{status:"started",action:$action,target:$target,latest:$latest,channel:$channel,message:"Verified signed firmware upgrade started in background"}'
     exit 0
 fi
 
@@ -370,6 +522,8 @@ jq -n \
     --arg hw_rev "$HW_REV" \
     --arg file "$RESOLVED_FILE" \
     --arg url "$BIN_URL" \
+    --arg sig_url "$SIG_URL" \
+    --arg sig_key_fp "$SIG_KEY_FP" \
     --arg sha256 "$EXPECTED_SUM" \
     --arg min_ver "$MIN_VER" \
     --argjson size "$FILE_SIZE" \
@@ -397,6 +551,10 @@ jq -n \
         hw_rev: $hw_rev,
         file: $file,
         url: $url,
+        sig_url: $sig_url,
+        sig_key_fp: $sig_key_fp,
+        signature_required: true,
+        signature_present: ($sig_url != ""),
         sha256: $sha256,
         min_supported_version: $min_ver,
         size: $size,

@@ -1,11 +1,42 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — led_internet_monitor
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET OS LED Internet Monitor
 # Red: Boot/Error | Blue Blink: Awaiting Uplink | Green: Internet Online
 
 CONF_FILE="/etc/maxnet_hardware.json"
 
 find_led_path() {
-    local color="$1"
+    local color="$1" pin="" c base ngpio resolved=""
+    if [ -r "$CONF_FILE" ]; then
+        pin=$(jq -r --arg k "led_${color}_gpio" '.gpio_map[$k] // empty' "$CONF_FILE" 2>/dev/null || echo "")
+        case "$pin" in ''|*[!0-9]*) pin="" ;; esac
+        if [ -n "$pin" ]; then
+            if [ -d "/sys/class/gpio/gpio${pin}" ]; then
+                echo "/sys/class/gpio/gpio${pin}"
+                return 0
+            fi
+            for c in /sys/class/gpio/gpiochip*; do
+                [ -r "$c/base" ] || continue
+                base=$(cat "$c/base" 2>/dev/null || echo 0)
+                ngpio=$(cat "$c/ngpio" 2>/dev/null || echo 0)
+                if [ "$pin" -ge "$base" ] 2>/dev/null && [ "$pin" -lt $((base + ngpio)) ] 2>/dev/null; then
+                    resolved="$pin"; break
+                elif [ "$pin" -lt "$ngpio" ] 2>/dev/null && [ -z "$resolved" ]; then
+                    resolved=$((base + pin))
+                fi
+            done
+            [ -n "$resolved" ] && [ -w /sys/class/gpio/export ] && [ ! -d "/sys/class/gpio/gpio${resolved}" ] && echo "$resolved" > /sys/class/gpio/export 2>/dev/null || true
+            if [ -n "$resolved" ] && [ -d "/sys/class/gpio/gpio${resolved}" ]; then
+                echo out > "/sys/class/gpio/gpio${resolved}/direction" 2>/dev/null || true
+                echo "/sys/class/gpio/gpio${resolved}"
+                return 0
+            fi
+        fi
+    fi
     for p in /sys/class/leds/${color}:status /sys/class/leds/*${color}* /sys/class/leds/led-${color}; do
         if [ -d "$p" ]; then
             echo "$p"
@@ -19,10 +50,49 @@ LED_GREEN=$(find_led_path "green")
 LED_BLUE=$(find_led_path "blue")
 LED_RED=$(find_led_path "red")
 
+LAST_MODE_RED=""
+LAST_MODE_GREEN=""
+LAST_MODE_BLUE=""
+
+LED_LEASE_ACTIVE=0
+is_led_override_active() {
+    local _now _tu
+    [ -d "/tmp/opmode_gesture.lock" ] && return 0
+    _now=$(date +%s 2>/dev/null || echo 0)
+    case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
+    for _lf in /tmp/maxnet_gpio_test_until /tmp/maxnet_led_override_until; do
+        [ -r "$_lf" ] || continue
+        _tu=$(cat "$_lf" 2>/dev/null || echo 0)
+        case "$_tu" in ''|*[!0-9]*) _tu=0 ;; esac
+        [ "$_tu" -gt "$_now" ] && return 0
+    done
+    return 1
+}
+
 set_led_mode() {
     local p="$1"
     local mode="$2"
     [ -z "$p" ] || [ ! -d "$p" ] && return
+
+    # Respect temporary interactive GPIO/LED test & button gesture LED lease
+    is_led_override_active && return 0
+
+    if [ "$p" = "$LED_RED" ] && [ "$LAST_MODE_RED" = "$mode" ]; then
+        return 0
+    elif [ "$p" = "$LED_GREEN" ] && [ "$LAST_MODE_GREEN" = "$mode" ]; then
+        return 0
+    elif [ "$p" = "$LED_BLUE" ] && [ "$LAST_MODE_BLUE" = "$mode" ]; then
+        return 0
+    fi
+
+    if [ ! -e "$p/trigger" ] && [ -w "$p/value" ]; then
+        case "$mode" in
+            "default-on"|on|solid|blink|heartbeat|traffic) echo 1 > "$p/value" 2>/dev/null ;;
+            *) echo 0 > "$p/value" 2>/dev/null ;;
+        esac
+        if [ "$p" = "$LED_RED" ]; then LAST_MODE_RED="$mode"; elif [ "$p" = "$LED_GREEN" ]; then LAST_MODE_GREEN="$mode"; elif [ "$p" = "$LED_BLUE" ]; then LAST_MODE_BLUE="$mode"; fi
+        return 0
+    fi
 
     case "$mode" in
     "default-on" | on | solid)
@@ -44,6 +114,14 @@ set_led_mode() {
       echo "$mode" > "$p/trigger" 2>/dev/null || true
       ;;
   esac
+
+  if [ "$p" = "$LED_RED" ]; then
+      LAST_MODE_RED="$mode"
+  elif [ "$p" = "$LED_GREEN" ]; then
+      LAST_MODE_GREEN="$mode"
+  elif [ "$p" = "$LED_BLUE" ]; then
+      LAST_MODE_BLUE="$mode"
+  fi
 }
 
 led_state_online() {
@@ -75,11 +153,28 @@ apply_manual_leds() {
     set_led_mode "$LED_BLUE" "$B_TRIG"
 }
 
+DEF_ROUTE_V4=""
+DEF_ROUTE_V6=""
+DEF_DEV=""
+DEF_GW=""
+
+refresh_default_route() {
+    DEF_ROUTE_V4=$(ip -4 route show default 2>/dev/null || true)
+    DEF_ROUTE_V6=$(ip -6 route show default 2>/dev/null || true)
+    DEF_DEV=""
+    DEF_GW=""
+    if [ -n "$DEF_ROUTE_V4" ]; then
+        read -r DEF_DEV DEF_GW <<EOF
+$(printf '%s\n' "$DEF_ROUTE_V4" | awk 'NR==1 {for(i=1;i<=NF;i++){if($i=="dev"&&d=="")d=$(i+1); if($i=="via"&&g=="")g=$(i+1)}} END {print d, g}')
+EOF
+    fi
+    if [ -z "$DEF_DEV" ] && [ -n "$DEF_ROUTE_V6" ]; then
+        DEF_DEV=$(printf '%s\n' "$DEF_ROUTE_V6" | awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+    fi
+}
+
 get_default_dev() {
-    local dev
-    dev=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}')
-    [ -n "$dev" ] || dev=$(ip -6 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}')
-    printf '%s' "$dev"
+    printf '%s' "$DEF_DEV"
 }
 
 LAST_DEV=""
@@ -87,7 +182,7 @@ LAST_BYTES=0
 
 check_active_traffic_flow() {
     local dev gw rx tx total delta
-    dev=$(get_default_dev)
+    dev="$DEF_DEV"
     [ -n "$dev" ] && [ -r "/sys/class/net/$dev/statistics/rx_bytes" ] || return 1
     rx=$(cat "/sys/class/net/$dev/statistics/rx_bytes" 2>/dev/null || echo 0)
     tx=$(cat "/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null || echo 0)
@@ -102,20 +197,22 @@ check_active_traffic_flow() {
     LAST_BYTES="$total"
     # Active throughput (>= 32 KB moved in 5s) proves link is carrying real internet traffic despite speedtest ping bufferbloat
     [ "$delta" -ge 32768 ] || return 1
-    gw=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+    gw="$DEF_GW"
     [ -n "$gw" ] && ping -c 1 -W 1 -q "$gw" >/dev/null 2>&1 && return 0
     return 1
 }
 
 check_connectivity() {
+    local _ml_now
     # 1. Check if default IPv4 or IPv6 gateway exists
-    if ! ip -4 route show default 2>/dev/null | grep -q default && ! ip -6 route show default 2>/dev/null | grep -q default; then
+    if [ -z "$DEF_ROUTE_V4" ] && [ -z "$DEF_ROUTE_V6" ]; then
         return 1
     fi
 
-    # 2. Multilink daemon status if active
-    if [ -f "/tmp/multilink_status.json" ]; then
-        if grep -q '"active_count": [1-9]' "/tmp/multilink_status.json" 2>/dev/null; then
+    # 2. Multilink daemon status if fresh (<= 120s old so a dead daemon never pins LED green)
+    if [ -s "/tmp/multilink_status.json" ]; then
+        _ml_now=$(date +%s 2>/dev/null || echo 0)
+        if jq -e --argjson now "${_ml_now:-0}" '((.updated_at // 0) | tonumber) as $ts | $ts > 0 and ($now - $ts) <= 120 and ($now - $ts) >= -60 and ((.active_count // 0) | tonumber) > 0' "/tmp/multilink_status.json" >/dev/null 2>&1; then
             return 0
         fi
     fi
@@ -134,8 +231,8 @@ check_connectivity() {
     return 1
 }
 
-# Initial State: Blue Blinking (Awaiting Internet)
-led_state_waiting
+# Initial State: Blue Blinking (Awaiting Internet) — skip if button gesture or GPIO test holds LED lease
+is_led_override_active || led_state_waiting
 
 FAIL_COUNT=0
 WAIT_COUNT=0
@@ -159,7 +256,7 @@ refresh_led_conf_cache() {
         CACHED_Q_EN="false"; CACHED_Q_START="23:00"; CACHED_Q_END="06:00"
         return 0
     fi
-    stamp=$(ls -l "$CONF_FILE" 2>/dev/null || true)
+    stamp=$(stat -c '%Y:%s:%i' "$CONF_FILE" 2>/dev/null || ls -l --full-time "$CONF_FILE" 2>/dev/null || ls -l "$CONF_FILE" 2>/dev/null || true)
     [ "$stamp" = "$CONF_STAMP" ] && return 0
     parsed=$(jq -r '[
         (if has("led_auto") then (.led_auto | tostring) else "true" end),
@@ -179,6 +276,9 @@ refresh_led_conf_cache() {
         CACHED_Q_EN="${3:-false}"
         CACHED_Q_START="${4:-23:00}"
         CACHED_Q_END="${5:-06:00}"
+        LED_GREEN=$(find_led_path "green")
+        LED_BLUE=$(find_led_path "blue")
+        LED_RED=$(find_led_path "red")
     fi
 }
 
@@ -207,6 +307,7 @@ is_quiet_hours_active() {
     return 1
 }
 
+RAINBOW_STEP=0
 apply_profile_leds() {
     local prof="$1" tval dev_net
     case "$prof" in
@@ -214,6 +315,52 @@ apply_profile_leds() {
             set_led_mode "$LED_RED" off
             set_led_mode "$LED_GREEN" off
             set_led_mode "$LED_BLUE" off
+            ;;
+        purple)
+            set_led_mode "$LED_GREEN" off
+            set_led_mode "$LED_RED" on
+            set_led_mode "$LED_BLUE" on
+            ;;
+        cyan)
+            set_led_mode "$LED_RED" off
+            set_led_mode "$LED_GREEN" on
+            set_led_mode "$LED_BLUE" on
+            ;;
+        amber)
+            set_led_mode "$LED_BLUE" off
+            set_led_mode "$LED_RED" on
+            set_led_mode "$LED_GREEN" on
+            ;;
+        white)
+            set_led_mode "$LED_RED" on
+            set_led_mode "$LED_GREEN" on
+            set_led_mode "$LED_BLUE" on
+            ;;
+        blue_solid)
+            set_led_mode "$LED_RED" off
+            set_led_mode "$LED_GREEN" off
+            set_led_mode "$LED_BLUE" on
+            ;;
+        green_solid)
+            set_led_mode "$LED_RED" off
+            set_led_mode "$LED_BLUE" off
+            set_led_mode "$LED_GREEN" on
+            ;;
+        red_solid)
+            set_led_mode "$LED_GREEN" off
+            set_led_mode "$LED_BLUE" off
+            set_led_mode "$LED_RED" on
+            ;;
+        rainbow)
+            case $((RAINBOW_STEP % 6)) in
+                0) set_led_mode "$LED_RED" on;  set_led_mode "$LED_GREEN" off; set_led_mode "$LED_BLUE" off ;;
+                1) set_led_mode "$LED_RED" on;  set_led_mode "$LED_GREEN" on;  set_led_mode "$LED_BLUE" off ;;
+                2) set_led_mode "$LED_RED" off; set_led_mode "$LED_GREEN" on;  set_led_mode "$LED_BLUE" off ;;
+                3) set_led_mode "$LED_RED" off; set_led_mode "$LED_GREEN" on;  set_led_mode "$LED_BLUE" on  ;;
+                4) set_led_mode "$LED_RED" off; set_led_mode "$LED_GREEN" off; set_led_mode "$LED_BLUE" on  ;;
+                5) set_led_mode "$LED_RED" on;  set_led_mode "$LED_GREEN" off; set_led_mode "$LED_BLUE" on  ;;
+            esac
+            RAINBOW_STEP=$(( (RAINBOW_STEP + 1) % 6 ))
             ;;
         heartbeat)
             set_led_mode "$LED_RED" off
@@ -226,10 +373,13 @@ apply_profile_leds() {
             if [ -n "$LED_GREEN" ] && [ -d "$LED_GREEN" ]; then
                 dev_net=$(get_default_dev)
                 [ -n "$dev_net" ] || dev_net="wan"
-                echo netdev > "$LED_GREEN/trigger" 2>/dev/null || true
-                echo "$dev_net" > "$LED_GREEN/device_name" 2>/dev/null || true
-                echo 1 > "$LED_GREEN/rx" 2>/dev/null || true
-                echo 1 > "$LED_GREEN/tx" 2>/dev/null || true
+                if [ "$LAST_MODE_GREEN" != "netdev:${dev_net}" ]; then
+                    echo netdev > "$LED_GREEN/trigger" 2>/dev/null || true
+                    echo "$dev_net" > "$LED_GREEN/device_name" 2>/dev/null || true
+                    echo 1 > "$LED_GREEN/rx" 2>/dev/null || true
+                    echo 1 > "$LED_GREEN/tx" 2>/dev/null || true
+                    LAST_MODE_GREEN="netdev:${dev_net}"
+                fi
             fi
             ;;
         thermal)
@@ -238,10 +388,11 @@ apply_profile_leds() {
             set_led_mode "$LED_BLUE" off
             if [ "$tval" -gt 75000 ]; then
                 set_led_mode "$LED_GREEN" off
-                if [ -n "$LED_RED" ] && [ -d "$LED_RED" ]; then
+                if [ -n "$LED_RED" ] && [ -d "$LED_RED" ] && [ "$LAST_MODE_RED" != "timer:250" ]; then
                     echo timer > "$LED_RED/trigger" 2>/dev/null || true
                     echo 250 > "$LED_RED/delay_on" 2>/dev/null || true
                     echo 250 > "$LED_RED/delay_off" 2>/dev/null || true
+                    LAST_MODE_RED="timer:250"
                 fi
             else
                 set_led_mode "$LED_RED" off
@@ -261,9 +412,17 @@ while true; do
 
     refresh_led_conf_cache
 
-    if [ -d "/tmp/opmode_gesture.lock" ]; then
-        sleep 2
+    if is_led_override_active; then
+        LED_LEASE_ACTIVE=1
+        sleep 1
         continue
+    fi
+    if [ "$LED_LEASE_ACTIVE" -eq 1 ]; then
+        # Clear cached modes after lease release so LEDs immediately repaint instead of staying stuck off
+        LED_LEASE_ACTIVE=0
+        LAST_MODE_RED=""
+        LAST_MODE_GREEN=""
+        LAST_MODE_BLUE=""
     fi
 
     if is_quiet_hours_active; then
@@ -282,8 +441,14 @@ while true; do
     fi
 
     if [ "$LED_PROFILE" != "auto" ] || [ "$LED_AUTO" = "false" ]; then
+        [ "$LED_PROFILE" = "traffic" ] && refresh_default_route
         apply_profile_leds "$LED_PROFILE"
+        if [ "$LED_PROFILE" = "rainbow" ]; then
+            sleep 2
+            continue
+        fi
     else
+        refresh_default_route
         if check_connectivity; then
             FAIL_COUNT=0
             WAIT_COUNT=0
@@ -291,7 +456,7 @@ while true; do
             led_state_online
         else
             OP_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
-            LAN_GW=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+            LAN_GW="$DEF_GW"
             if { [ "$OP_MODE" = "mesh_node" ] || [ "$OP_MODE" = "ap" ] || [ "$OP_MODE" = "bridge" ] || [ "$OP_MODE" = "repeater" ]; } && [ -n "$LAN_GW" ] && ping -c 1 -W 2 -q "$LAN_GW" >/dev/null 2>&1; then
                 # Require consecutive misses before leaving Green LED so speedtest bufferbloat never flickers Blue
                 FAIL_COUNT=0
@@ -314,5 +479,5 @@ while true; do
         fi
     fi
 
-    sleep 5
+    sleep 10
 done

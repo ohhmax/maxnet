@@ -1,16 +1,34 @@
 #!/bin/sh /etc/rc.common
+# ==============================================================================
+# MAXNET Router OS — maxnet_ota_guard
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET Post-Upgrade Boot-Health Watchdog & Known-Good Config Fallback Guard
 
 START=98
 STOP=10
+EXTRA_COMMANDS="status"
+EXTRA_HELP="	status		Show OTA guard state"
 
 PENDING_FILE="/etc/maxnet_ota_pending"
 PREBACKUP_FILE="/etc/maxnet_ota_prebackup.tar.gz"
+LOCK_DIR="/var/lock/maxnet_ota_guard.lock"
 LOG_TAG="maxnet_ota_guard"
 
 start() {
     [ -f "$PENDING_FILE" ] || return 0
+    mkdir -p /var/lock 2>/dev/null || true
+    if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+        _old_pid=$(cat "${LOCK_DIR}/pid" 2>/dev/null | tr -dc '0-9')
+        if [ -n "$_old_pid" ] && kill -0 "$_old_pid" 2>/dev/null; then
+            return 0
+        fi
+        rm -rf "$LOCK_DIR" 2>/dev/null || true
+        mkdir "$LOCK_DIR" 2>/dev/null || return 0
+    fi
     (
+        trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
         # Allow boot services & network up to 75 seconds to settle cleanly
         sleep 45
         healthy=0
@@ -20,7 +38,7 @@ start() {
             web_up=0
             br_ip=$(ip -4 -o addr show dev br-lan 2>/dev/null | awk '{print $4; exit}')
             [ -n "$br_ip" ] && lan_up=1
-            if pgrep -x uhttpd >/dev/null 2>&1 && pgrep -x dnsmasq >/dev/null 2>&1; then
+            if pgrep -x uhttpd >/dev/null 2>&1 && pgrep -x dnsmasq >/dev/null 2>&1 && { [ ! -x /usr/bin/maxnet_wsd ] || pgrep -x maxnet_wsd >/dev/null 2>&1; }; then
                 web_up=1
             fi
             if [ "$lan_up" -eq 1 ] && [ "$web_up" -eq 1 ]; then
@@ -45,6 +63,26 @@ start() {
                 logger -t "$LOG_TAG" "Pre-upgrade configuration fallback restored cleanly."
             fi
             rm -f "$PENDING_FILE"
+        else
+            logger -t "$LOG_TAG" "CRITICAL: Post-OTA LAN/WebUI health failed and pre-upgrade backup missing ($PREBACKUP_FILE); clearing pending flag."
+            rm -f "$PENDING_FILE"
         fi
     ) </dev/null >/dev/null 2>&1 &
+    printf '%s\n' "$!" > "${LOCK_DIR}/pid" 2>/dev/null || true
+}
+
+status() {
+    if [ -d "$LOCK_DIR" ]; then
+        _pid=$(cat "${LOCK_DIR}/pid" 2>/dev/null | tr -dc '0-9')
+        if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+            echo "running"
+            return 0
+        fi
+    fi
+    if [ -f "$PENDING_FILE" ]; then
+        echo "pending"
+        return 0
+    fi
+    echo "inactive"
+    return 0
 }

@@ -1,4 +1,9 @@
 #!/bin/sh /etc/rc.common
+# ==============================================================================
+# MAXNET Router OS — relayd
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Copyright (c) 2011-2026 OpenWrt.org & MAXNET
 
 START=80
@@ -99,7 +104,7 @@ start_relay() {
 	config_get_bool fwd_dhcp "$cfg" forward_dhcp 1
 	[ "$fwd_dhcp" -eq 1 ] && procd_append_param command "-D"
 
-	procd_set_param respawn 3600 5 0
+	procd_set_param respawn 3600 5 5
 	procd_close_instance
 }
 

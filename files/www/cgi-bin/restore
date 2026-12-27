@@ -1,16 +1,21 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — restore
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
+
+ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
+require_post_method
 
 echo "Content-Type: application/json"
 echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo ""
 
-ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
-
 if [ "$ACTION" = "reset" ]; then
-    [ "${REQUEST_METHOD:-}" = "POST" ] || { echo '{"status":"error","message":"POST method required."}'; exit 0; }
     rm -f /var/run/maxnet_reboot_required /var/run/maxnet_reboot_reason /var/run/maxnet_reboot_boot_id 2>/dev/null || true
     echo '{"status": "ok", "message": "Factory reset initiated. Gateway rebooting..."}'
     ( sleep 2 && firstboot -y && reboot ) >/dev/null 2>&1 &
@@ -18,19 +23,41 @@ if [ "$ACTION" = "reset" ]; then
 fi
 
 if [ "$ACTION" = "reboot" ]; then
-    [ "${REQUEST_METHOD:-}" = "POST" ] || { echo '{"status":"error","message":"POST method required."}'; exit 0; }
     rm -f /var/run/maxnet_reboot_required /var/run/maxnet_reboot_reason /var/run/maxnet_reboot_boot_id 2>/dev/null || true
     echo '{"status": "ok", "message": "Reboot initiated. Gateway restarting..."}'
     ( sleep 1 && /etc/init.d/trafficd stop && sync && sleep 1 && reboot ) >/dev/null 2>&1 &
     exit 0
 fi
+MAX_BYTES=8388608
+case "${CONTENT_LENGTH:-}" in
+    ''|*[!0-9]*) ;;
+    *)
+        if [ "$CONTENT_LENGTH" -gt "$MAX_BYTES" ] 2>/dev/null; then
+            echo '{"status": "error", "message": "Backup archive exceeds maximum allowed size (8 MB)."}'
+            exit 0
+        fi
+        ;;
+esac
 
 RESTORE_FILE="/tmp/restore_upload_$$.tar.gz"
 RESTORE_LIST="/tmp/restore_list_$$.txt"
+RESTORE_VERB="/tmp/restore_verb_$$.txt"
+OLD_UMASK=$(umask)
+umask 077
+trap 'rm -f "$RESTORE_FILE" "$RESTORE_LIST" "$RESTORE_VERB"' EXIT INT TERM
 if [ -n "${POST_DATA:-}" ]; then
-    printf '%s' "$POST_DATA" > "$RESTORE_FILE"
+    printf '%s' "$POST_DATA" | head -c $((MAX_BYTES + 1)) > "$RESTORE_FILE"
 else
-    cat > "$RESTORE_FILE"
+    head -c $((MAX_BYTES + 1)) > "$RESTORE_FILE"
+fi
+umask "$OLD_UMASK"
+
+UPLOAD_SZ=$(wc -c < "$RESTORE_FILE" 2>/dev/null | tr -cd '0-9')
+[ -z "$UPLOAD_SZ" ] && UPLOAD_SZ=0
+if [ "$UPLOAD_SZ" -gt "$MAX_BYTES" ] 2>/dev/null; then
+    rm -f "$RESTORE_FILE"
+    echo '{"status": "error", "message": "Backup archive exceeds maximum allowed size (8 MB)."}'
+    exit 0
 fi
 
 if [ -s "$RESTORE_FILE" ]; then
@@ -55,12 +82,18 @@ if [ -s "$RESTORE_FILE" ]; then
         exit 0
     fi
 
-    # 4. Reject symbolic and hard links
-    if tar -tvzf "$RESTORE_FILE" 2>/dev/null | grep -Eq '^[lh]'; then
-        rm -f "$RESTORE_FILE" "$RESTORE_LIST"
-        echo '{"status": "error", "message": "Security error: Archive contains prohibited symbolic or hard links."}'
+    # 4. Reject symlinks, hard links, device nodes (c/b), FIFOs (p), and any non-regular/non-dir entries
+    if ! tar -tvzf "$RESTORE_FILE" > "$RESTORE_VERB" 2>/dev/null; then
+        rm -f "$RESTORE_FILE" "$RESTORE_LIST" "$RESTORE_VERB"
+        echo '{"status": "error", "message": "Security error: Failed to inspect archive entry metadata."}'
         exit 0
     fi
+    if grep -Eq '^[lhcbpsD]' "$RESTORE_VERB" || grep -vqE '^[-d]' "$RESTORE_VERB"; then
+        rm -f "$RESTORE_FILE" "$RESTORE_LIST" "$RESTORE_VERB"
+        echo '{"status": "error", "message": "Security error: Archive contains prohibited special file, device node, FIFO, or link."}'
+        exit 0
+    fi
+    rm -f "$RESTORE_VERB"
 
     # 5. Strictly enforce file allowlist
     while IFS= read -r entry; do
@@ -81,6 +114,16 @@ if [ -s "$RESTORE_FILE" ]; then
             etc/traffic_totals.tsv) ;;
             etc/device_history_30d.json) ;;
             etc/traffic_lifetime.json) ;;
+            etc/maxnet_webhooks.json) ;;
+            etc/maxnet_notification_rules.json) ;;
+            etc/maxnet_event_routing.json) ;;
+            etc/maxnet_notifications.json) ;;
+            etc/maxnet_encrypted_dns.json) ;;
+            etc/maxnet_hardware.json) ;;
+            etc/maxnet_security.json) ;;
+            etc/maxnet_wifi_blocked_macs) ;;
+            etc/topology_layers.json) ;;
+            etc/tailscale_funnel.json) ;;
             *)
                 rm -f "$RESTORE_FILE" "$RESTORE_LIST"
                 jq -cn --arg entry "$clean_entry" '{status:"error",message:("Security error: Archive contains unauthorized file outside allowlist: " + $entry)}'
@@ -92,7 +135,12 @@ if [ -s "$RESTORE_FILE" ]; then
     # All security checks passed: stop trafficd BEFORE extracting so shutdown flush does not overwrite restored ledgers
     rm -f "$RESTORE_LIST"
     /etc/init.d/trafficd stop >/dev/null 2>&1 || true
-    tar -xzf "$RESTORE_FILE" -C / >/dev/null 2>&1
+    if ! tar -xzf "$RESTORE_FILE" -C / >/dev/null 2>&1; then
+        rm -f "$RESTORE_FILE"
+        /etc/init.d/trafficd start >/dev/null 2>&1 || true
+        echo '{"status": "error", "message": "Failed to extract backup archive. Restore aborted without reboot."}'
+        exit 0
+    fi
     rm -f "$RESTORE_FILE"
     echo '{"status": "ok", "message": "Configuration restored successfully. Gateway rebooting..."}'
     ( sleep 1 && sync && sleep 1 && reboot ) </dev/null >/dev/null 2>&1 &

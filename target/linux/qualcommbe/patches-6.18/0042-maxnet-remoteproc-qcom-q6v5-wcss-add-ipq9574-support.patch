@@ -273,7 +273,7 @@ Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
 +
 +	ret = readl_poll_timeout(wcss->rmb_base + SSCAON_STATUS,
 +				 val, (val & 0xffff) == 0x400, 1000,
-+				 HALT_CHECK_MAX_LOOPS);
++				 1000000);
 +	if (ret) {
 +		dev_err(wcss->dev,
 +			"can't get SSCAON_STATUS rc:%d)\n", ret);

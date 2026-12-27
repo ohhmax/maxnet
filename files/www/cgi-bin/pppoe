@@ -1,22 +1,12 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — pppoe
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
-
-echo "Content-Type: application/json"
-echo "Cache-Control: no-cache, no-store, must-revalidate"
-echo ""
-
-CONF_SERVER="/etc/pppoe-server.json"
-CHAP_SECRETS="/etc/ppp/chap-secrets"
-PAP_SECRETS="/etc/ppp/pap-secrets"
-DEFAULT_SRV_IP="172.0.0.1"
-DEFAULT_NETMASK="255.255.0.0"
-DEFAULT_POOL_START="172.0.0.10"
-DEFAULT_POOL_END="172.0.1.254"
-DEFAULT_DNS1="172.0.0.1"
-DEFAULT_DNS2="1.1.1.1"
-DEFAULT_MAX_SESS=128
 
 [ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 65536 2>/dev/null || true)
 
@@ -24,9 +14,33 @@ ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 [ -z "$ACTION" ] && ACTION="get"
 
+case "$ACTION" in
+    get_client_pass|get_users|server_set|client_set|disconnect|add_user|del_user)
+        require_post_method
+        ;;
+esac
+
+echo "Content-Type: application/json"
+echo "Cache-Control: no-cache, no-store, must-revalidate"
+echo ""
+
+CONF_SERVER="/etc/pppoe-server.json"
+SUBS_META="/etc/pppoe-subscribers.json"
+CHAP_SECRETS="/etc/ppp/chap-secrets"
+PAP_SECRETS="/etc/ppp/pap-secrets"
+# Default RFC1918 pool (172.24.0.1/16) — avoids public 172.0.0.0/16 space (MAX-NET-006)
+DEFAULT_SRV_IP="172.24.0.1"
+DEFAULT_NETMASK="255.255.0.0"
+DEFAULT_POOL_START="172.24.0.10"
+DEFAULT_POOL_END="172.24.1.254"
+DEFAULT_DNS1="172.24.0.1"
+DEFAULT_DNS2="1.1.1.1"
+DEFAULT_MAX_SESS=128
+
 mkdir -p /etc/ppp
 [ ! -f "$CHAP_SECRETS" ] && touch "$CHAP_SECRETS" && chmod 600 "$CHAP_SECRETS"
 [ ! -f "$PAP_SECRETS" ] && touch "$PAP_SECRETS" && chmod 600 "$PAP_SECRETS"
+[ ! -f "$SUBS_META" ] && echo '{}' > "$SUBS_META" && chmod 600 "$SUBS_META"
 
 write_default_server_conf() {
     cat << EOF > "$CONF_SERVER"
@@ -50,7 +64,7 @@ is_valid_ipv4() {
     printf '%s' "$1" | awk -F. 'NF == 4 { for (i=1;i<=4;i++) if ($i !~ /^[0-9]+$/ || $i+0 > 255) exit 1; exit 0 } { exit 1 }'
 }
 
-# Migrate missing config or unconfigured disabled pre-ISP template to ISP 172.0.0.1/16 defaults
+# Migrate missing config or unconfigured disabled pre-ISP template to RFC1918 172.24.0.1/16 defaults
 if [ ! -f "$CONF_SERVER" ]; then
     write_default_server_conf
 elif [ "$(jq -r '.server_enabled // false' "$CONF_SERVER" 2>/dev/null)" = "false" ] && \
@@ -95,16 +109,32 @@ list_available_ports_json() {
     [ -n "$items" ] && printf '[%s]' "$items" || printf '[]'
 }
 
+# ==================== ACTION: AUTHENTICATED CLIENT PASSWORD REVEAL ====================
+if [ "$ACTION" = "get_client_pass" ]; then
+    require_post_method
+    WAN_PASS=$(uci -q get network.wan.password 2>/dev/null || echo "")
+    jq -cn --arg pass "$WAN_PASS" '{status:"ok",password:$pass}'
+    exit 0
+fi
+
 # ==================== ACTION: AUTHENTICATED SUBSCRIBER SECRETS ====================
 if [ "$ACTION" = "get_users" ]; then
-    USERS_JSON=$(awk '
+    require_post_method
+    USERS_RAW=$(awk '
         function stripq(v) { gsub(/^[[:space:]]*"?|"?[[:space:]]*$/, "", v); return v }
-        function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); return s }
-        /^[[:space:]]*#/ || NF < 3 { next }
+        function clean_tsv(s) { gsub(/[\t\r\n]/, " ", s); return s }
         {
+            line = $0
+            disabled = 0
+            if (line ~ /^[[:space:]]*#DISABLED#[[:space:]]+/) {
+                disabled = 1
+                sub(/^[[:space:]]*#DISABLED#[[:space:]]+/, "", line)
+            } else if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) {
+                next
+            }
             u = ""; p = ""; ip = "*"
-            if ($0 ~ /^[[:space:]]*"/) {
-                n = split($0, parts, "\"")
+            if (line ~ /^[[:space:]]*"/) {
+                n = split(line, parts, "\"")
                 if (n >= 5) {
                     u = parts[2]
                     p = parts[4]
@@ -114,24 +144,37 @@ if [ "$ACTION" = "get_users" ]; then
                 }
             }
             if (u == "") {
-                u = stripq($1)
-                p = stripq($3)
-                if (NF >= 4) ip = stripq($4)
+                n = split(line, flds, /[[:space:]]+/)
+                if (n >= 3) {
+                    u = stripq(flds[1])
+                    p = stripq(flds[3])
+                    if (n >= 4) ip = stripq(flds[4])
+                }
             }
             if (u != "" && !(u in seen)) {
                 seen[u] = 1
-                out[++cnt] = sprintf("{\"user\":\"%s\",\"password\":\"%s\",\"ip\":\"%s\"}", esc(u), esc(p), esc(ip == "" ? "*" : ip))
+                printf "%s\t%s\t%s\t%s\n", clean_tsv(u), clean_tsv(p), clean_tsv(ip == "" ? "*" : ip), (disabled ? "false" : "true")
             }
         }
-        END {
-            printf "["
-            for (i = 1; i <= cnt; i++) {
-                printf "%s%s", (i > 1 ? "," : ""), out[i]
-            }
-            printf "]"
-        }
-    ' "$CHAP_SECRETS" "$PAP_SECRETS" 2>/dev/null)
-    [ -n "$USERS_JSON" ] || USERS_JSON="[]"
+    ' "$CHAP_SECRETS" "$PAP_SECRETS" 2>/dev/null | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {user:.[0], password:(.[1] // ""), ip:(.[2] // "*"), enabled:(.[3] == "true")})' 2>/dev/null)
+    [ -n "$USERS_RAW" ] || USERS_RAW="[]"
+    META_JSON=$(cat "$SUBS_META" 2>/dev/null || echo "{}")
+    echo "$META_JSON" | jq -e . >/dev/null 2>&1 || META_JSON="{}"
+    USERS_JSON=$(jq -cn --argjson users "$USERS_RAW" --argjson meta "$META_JSON" '
+        $users | map(. as $u | ($meta[$u.user] // {}) as $m | {
+            user: $u.user,
+            password: $u.password,
+            ip: ($u.ip // "*"),
+            enabled: (if ($m | has("enabled")) then $m.enabled else $u.enabled end),
+            auth: ($m.auth // "any"),
+            down_mbps: ($m.down_mbps // 0),
+            up_mbps: ($m.up_mbps // 0),
+            plan: ($m.plan // ""),
+            expiry: ($m.expiry // ""),
+            note: ($m.note // "")
+        })
+    ' 2>/dev/null)
+    [ -n "$USERS_JSON" ] || USERS_JSON="$USERS_RAW"
     jq -cn --argjson users "$USERS_JSON" '{status:"ok",users:$users}'
     exit 0
 fi
@@ -148,7 +191,11 @@ if [ "$ACTION" = "get" ]; then
     WAN_DEV=$(uci get network.wan.device 2>/dev/null || echo "wan")
 
     HAS_PASS=false
-    [ -n "$WAN_PASS" ] && HAS_PASS=true
+    PASS_LEN=0
+    if [ -n "$WAN_PASS" ]; then
+        HAS_PASS=true
+        PASS_LEN=${#WAN_PASS}
+    fi
     IS_CLIENT_ENABLED=false
     [ "$WAN_PROTO" = "pppoe" ] && IS_CLIENT_ENABLED=true
 
@@ -160,7 +207,9 @@ if [ "$ACTION" = "get" ]; then
     CLIENT_UPTIME=$(echo "$UBUS_STATUS" | jq -r '.uptime // 0' 2>/dev/null)
 
     SRV_CONF=$(cat "$CONF_SERVER" 2>/dev/null || echo "{}")
-    [ -n "$SRV_CONF" ] || SRV_CONF="{}"
+    if [ -z "$SRV_CONF" ] || ! printf '%s' "$SRV_CONF" | jq -e 'type == "object"' >/dev/null 2>&1; then
+        SRV_CONF="{}"
+    fi
     SRV_RUNNING=false
     pidof pppoe-server >/dev/null 2>&1 && SRV_RUNNING=true
 
@@ -184,14 +233,22 @@ if [ "$ACTION" = "get" ]; then
     [ -n "$SESS_LIST" ] && ACTIVE_SESSIONS="[$SESS_LIST]"
 
     USERS_LIST=""
+    set -f
     while read -r u s p ip; do
+        is_dis=false
+        if [ "$u" = "#DISABLED#" ]; then
+            is_dis=true
+            set -- $s $p $ip
+            u="$1"; p="$3"; ip="$4"
+        fi
         case "$u" in \#*|"") continue ;; esac
         u_clean=$(printf '%s' "$u" | tr -d '"')
         ip_clean=$(printf '%s' "$ip" | tr -d '"')
         [ -n "$ip_clean" ] || ip_clean="*"
-        u_item=$(jq -cn --arg user "$u_clean" --arg ip "$ip_clean" '{user:$user,ip:$ip}')
+        u_item=$(jq -cn --arg user "$u_clean" --arg ip "$ip_clean" --argjson enabled "$([ "$is_dis" = "true" ] && echo false || echo true)" '{user:$user,ip:$ip,enabled:$enabled}')
         if [ -z "$USERS_LIST" ]; then USERS_LIST="$u_item"; else USERS_LIST="$USERS_LIST,$u_item"; fi
     done < "$CHAP_SECRETS"
+    set +f
     USERS_JSON="[]"
     [ -n "$USERS_LIST" ] && USERS_JSON="[$USERS_LIST]"
 
@@ -203,6 +260,7 @@ if [ "$ACTION" = "get" ]; then
         --arg wan_proto "$WAN_PROTO" \
         --arg username "$WAN_USER" \
         --argjson has_password "$HAS_PASS" \
+        --argjson password_length "$PASS_LEN" \
         --arg ac_name "$WAN_AC" \
         --arg service_name "$WAN_SERVICE" \
         --arg custom_mac "$WAN_MAC" \
@@ -226,6 +284,7 @@ if [ "$ACTION" = "get" ]; then
                 proto: $wan_proto,
                 username: $username,
                 has_password: $has_password,
+                password_length: $password_length,
                 ac: $ac_name,
                 service: $service_name,
                 macaddr: $custom_mac,
@@ -241,11 +300,11 @@ if [ "$ACTION" = "get" ]; then
                 server_enabled: false,
                 listen_iface: "br-lan",
                 listen_ifaces: ["br-lan"],
-                server_ip: "172.0.0.1",
+                server_ip: "172.24.0.1",
                 netmask: "255.255.0.0",
-                pool_start: "172.0.0.10",
-                pool_end: "172.0.1.254",
-                dns1: "172.0.0.1",
+                pool_start: "172.24.0.10",
+                pool_end: "172.24.1.254",
+                dns1: "172.24.0.1",
                 dns2: "1.1.1.1",
                 max_sessions: 128,
                 service_name: "MAXNET"
@@ -267,15 +326,34 @@ fi
 # ==================== ACTION: CLIENT_SET ====================
 if [ "$ACTION" = "client_set" ]; then
     require_post_method
-    ENABLED=$(echo "$POST_DATA" | jq -r '.enabled // empty' 2>/dev/null)
+    HAS_ENABLED=$(echo "$POST_DATA" | jq -r 'has("enabled")' 2>/dev/null || echo "false")
+    ENABLED=$(echo "$POST_DATA" | jq -r 'if has("enabled") then (.enabled | tostring) else "" end' 2>/dev/null)
+    HAS_USER=$(echo "$POST_DATA" | jq -r 'has("username")' 2>/dev/null || echo "false")
     USER_VAL=$(echo "$POST_DATA" | jq -r '.username // empty' 2>/dev/null)
+    HAS_PASS=$(echo "$POST_DATA" | jq -r 'has("password")' 2>/dev/null || echo "false")
     PASS_VAL=$(echo "$POST_DATA" | jq -r '.password // empty' 2>/dev/null)
+    CLEAR_PASS=$(echo "$POST_DATA" | jq -r 'if .clear_password == true then "true" else "false" end' 2>/dev/null)
+    HAS_AC=$(echo "$POST_DATA" | jq -r 'has("ac")' 2>/dev/null || echo "false")
     AC_VAL=$(echo "$POST_DATA" | jq -r '.ac // empty' 2>/dev/null)
+    HAS_SERV=$(echo "$POST_DATA" | jq -r 'has("service")' 2>/dev/null || echo "false")
     SERV_VAL=$(echo "$POST_DATA" | jq -r '.service // empty' 2>/dev/null)
+    HAS_MAC=$(echo "$POST_DATA" | jq -r 'has("macaddr")' 2>/dev/null || echo "false")
     MAC_VAL=$(echo "$POST_DATA" | jq -r '.macaddr // empty' 2>/dev/null)
+    HAS_MTU=$(echo "$POST_DATA" | jq -r 'has("mtu")' 2>/dev/null || echo "false")
     MTU_VAL=$(echo "$POST_DATA" | jq -r '.mtu // empty' 2>/dev/null)
-    DEV_VAL=$(echo "$POST_DATA" | jq -r '.device // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
+    DEV_VAL=$(echo "$POST_DATA" | jq -r '.device // empty' 2>/dev/null)
+    _nl=$(printf '\nX'); _nl="${_nl%X}"
+    _cr=$(printf '\r')
+    if [ -n "$DEV_VAL" ]; then
+        case "$DEV_VAL" in
+            *"$_nl"*|*"$_cr"*|-*|lo|br-lan|*[!a-zA-Z0-9._-]*)
+                echo '{"status":"error","message":"Invalid PPPoE WAN interface name."}'
+                exit 0
+                ;;
+        esac
+    fi
 
+    OLD_PROTO=$(uci -q get network.wan.proto || echo "dhcp")
     OLD_DEV=$(uci -q get network.wan.device || echo "wan")
     NEED_NET_RELOAD=0
 
@@ -285,7 +363,6 @@ if [ "$ACTION" = "client_set" ]; then
             exit 0
         fi
         br_sec=$(find_br_lan_section)
-        # Restore previous custom LAN port back into br-lan if returning to another port
         case "$OLD_DEV" in
             lan[0-9]*)
                 if ! uci -q get "network.${br_sec}.ports" | grep -qw "$OLD_DEV"; then
@@ -293,48 +370,113 @@ if [ "$ACTION" = "client_set" ]; then
                 fi
                 ;;
         esac
-        # Detach newly picked port from br-lan if it was a LAN switch port (or WAN-as-LAN)
         uci -q del_list "network.${br_sec}.ports=${DEV_VAL}" 2>/dev/null || true
         uci -q set network.wan.device="$DEV_VAL"
-        uci -q get network.wan6 >/dev/null 2>&1 && uci -q set network.wan6.device="$DEV_VAL"
+        if uci -q get network.wan6 >/dev/null 2>&1; then
+            if [ "$ENABLED" = "true" ] || { [ "$HAS_ENABLED" != "true" ] && [ "$OLD_PROTO" = "pppoe" ]; }; then
+                uci -q set network.wan6.device='@wan'
+            else
+                uci -q set network.wan6.device="$DEV_VAL"
+            fi
+        fi
         uci -q delete network.wan.disabled 2>/dev/null || true
-        uci -q delete network.wan6.disabled 2>/dev/null || true
+        if [ "$(uci -q get network.globals.ipv6_enabled || echo 1)" != "0" ] && [ "$(uci -q get network.wan.ipv6 || echo 1)" != "0" ]; then
+            uci -q delete network.wan6.disabled 2>/dev/null || true
+        fi
         NEED_NET_RELOAD=1
+    fi
+
+    # Always persist PPPoE credentials & options regardless of whether client is currently enabled or disabled
+    if [ "$HAS_USER" = "true" ]; then
+        if [ -n "$USER_VAL" ]; then
+            uci set network.wan.username="$USER_VAL"
+        elif [ "$CLEAR_PASS" = "true" ] || [ "$OLD_PROTO" = "pppoe" ]; then
+            uci -q delete network.wan.username
+        fi
+    fi
+    if [ "$CLEAR_PASS" = "true" ]; then
+        uci -q delete network.wan.password
+    elif [ "$HAS_PASS" = "true" ] && [ -n "$PASS_VAL" ]; then
+        uci set network.wan.password="$PASS_VAL"
+    fi
+    if [ "$HAS_AC" = "true" ]; then
+        [ -n "$AC_VAL" ] && uci set network.wan.ac="$AC_VAL" || uci -q delete network.wan.ac
+    fi
+    if [ "$HAS_SERV" = "true" ]; then
+        [ -n "$SERV_VAL" ] && uci set network.wan.service="$SERV_VAL" || uci -q delete network.wan.service
+    fi
+    if [ "$HAS_MTU" = "true" ] && [ -n "$MTU_VAL" ]; then
+        case "$MTU_VAL" in
+            ''|*[!0-9]*) ;;
+            *) [ "$MTU_VAL" -ge 576 ] && [ "$MTU_VAL" -le 1500 ] && uci set network.wan.mtu="$MTU_VAL" ;;
+        esac
+    fi
+    if [ "$HAS_MAC" = "true" ]; then
+        if [ -n "$MAC_VAL" ]; then
+            uci set network.wan.macaddr="$MAC_VAL"
+        else
+            uci -q delete network.wan.macaddr
+        fi
     fi
 
     if [ "$ENABLED" = "true" ]; then
         uci set network.wan.proto='pppoe'
-        [ -n "$USER_VAL" ] && uci set network.wan.username="$USER_VAL"
-        [ -n "$PASS_VAL" ] && uci set network.wan.password="$PASS_VAL"
-        if echo "$POST_DATA" | jq -e 'has("ac")' >/dev/null 2>&1; then
-            [ -n "$AC_VAL" ] && uci set network.wan.ac="$AC_VAL" || uci -q delete network.wan.ac
+        uci set network.wan.ipv6='1'
+        if uci -q get network.wan6 >/dev/null 2>&1; then
+            uci set network.wan6.device='@wan'
+            [ "$(uci -q get network.globals.ipv6_enabled || echo 1)" != "0" ] && uci -q delete network.wan6.disabled
         fi
-        if echo "$POST_DATA" | jq -e 'has("service")' >/dev/null 2>&1; then
-            [ -n "$SERV_VAL" ] && uci set network.wan.service="$SERV_VAL" || uci -q delete network.wan.service
-        fi
-        [ -n "$MTU_VAL" ] && uci set network.wan.mtu="$MTU_VAL" || { [ -z "$(uci -q get network.wan.mtu)" ] && uci set network.wan.mtu='1492'; }
-
-        if echo "$POST_DATA" | jq -e 'has("macaddr")' >/dev/null 2>&1; then
-            if [ -n "$MAC_VAL" ]; then
-                uci set network.wan.macaddr="$MAC_VAL"
-            else
-                uci -q delete network.wan.macaddr
-            fi
-        fi
+        [ -z "$(uci -q get network.wan.mtu)" ] && uci set network.wan.mtu='1492'
         uci commit network
         [ "$NEED_NET_RELOAD" -eq 1 ] && /etc/init.d/network reload >/dev/null 2>&1 || true
         ifup wan >/dev/null 2>&1 &
+        if [ "$(uci -q get network.globals.ipv6_enabled || echo 1)" != "0" ]; then
+            ifup wan6 >/dev/null 2>&1 &
+        fi
         echo '{"status": "ok", "message": "PPPoE Client settings applied and dialing WAN..."}'
-    else
+    elif [ "$HAS_ENABLED" = "true" ] && [ "$ENABLED" = "false" ]; then
         uci set network.wan.proto='dhcp'
-        uci -q delete network.wan.username
-        uci -q delete network.wan.password
-        uci -q delete network.wan.ac
-        uci -q delete network.wan.service
+        uci -q delete network.wan.ipv6
+        if [ "$(uci -q get network.wan6.device 2>/dev/null)" = "@wan" ]; then
+            uci set network.wan6.device="$(uci -q get network.wan.device || echo 'wan')"
+        fi
+        uci commit network
+        if [ "$OLD_PROTO" = "pppoe" ] || [ "$NEED_NET_RELOAD" -eq 1 ]; then
+            [ "$NEED_NET_RELOAD" -eq 1 ] && /etc/init.d/network reload >/dev/null 2>&1 || true
+            ifup wan >/dev/null 2>&1 &
+            echo '{"status": "ok", "message": "PPPoE Client disabled (credentials kept). WAN restored to DHCP."}'
+        else
+            echo '{"status": "ok", "message": "PPPoE settings saved and staged cleanly while client is disabled."}'
+        fi
+    else
         uci commit network
         [ "$NEED_NET_RELOAD" -eq 1 ] && /etc/init.d/network reload >/dev/null 2>&1 || true
-        ifup wan >/dev/null 2>&1 &
-        echo '{"status": "ok", "message": "PPPoE Client disabled. Selected port restored to DHCP."}'
+        echo '{"status": "ok", "message": "PPPoE Client settings saved."}'
+    fi
+    exit 0
+fi
+
+# ==================== ACTION: INSTALL_SERVER (rp-pppoe-server) ====================
+if [ "$ACTION" = "install_server" ]; then
+    require_post_method
+    if command -v pppoe-server >/dev/null 2>&1 || [ -x /usr/sbin/pppoe-server ]; then
+        echo '{"status":"ok","message":"rp-pppoe-server is already installed."}'
+        exit 0
+    fi
+    if [ -x /usr/bin/apk ] || command -v apk >/dev/null 2>&1; then
+        OUT=$(timeout 120 apk add rp-pppoe-server 2>&1)
+        RC=$?
+    elif command -v opkg >/dev/null 2>&1; then
+        OUT=$(timeout 120 sh -c 'opkg update >/dev/null 2>&1; opkg install rp-pppoe-server' 2>&1)
+        RC=$?
+    else
+        echo '{"status":"error","message":"No package manager (apk/opkg) found on router."}'
+        exit 0
+    fi
+    if [ "$RC" -eq 0 ] && { command -v pppoe-server >/dev/null 2>&1 || [ -x /usr/sbin/pppoe-server ]; }; then
+        jq -cn --arg out "$OUT" '{status:"ok",message:"rp-pppoe-server installed successfully!",output:$out}'
+    else
+        jq -cn --arg out "$OUT" '{status:"error",message:("Install failed: " + ($out | split("\n") | last // "unknown error")),output:$out}'
     fi
     exit 0
 fi
@@ -343,20 +485,25 @@ fi
 if [ "$ACTION" = "server_set" ]; then
     require_post_method
     ENABLED=$(echo "$POST_DATA" | jq -r 'if .server_enabled == true then "true" elif .server_enabled == false then "false" else "invalid" end' 2>/dev/null)
-    if [ "$ENABLED" = "invalid" ]; then
-        echo '{"status":"error","message":"server_enabled must be true or false."}'
-        exit 0
-    fi
+    case "$ENABLED" in
+        true|false) ;;
+        *)
+            echo '{"status":"error","message":"server_enabled must be true or false."}'
+            exit 0
+            ;;
+    esac
     if [ "$ENABLED" = "true" ] && ! { command -v pppoe-server >/dev/null 2>&1 || [ -x /usr/sbin/pppoe-server ]; }; then
-        echo '{"status":"error","message":"PPPoE server package (rp-pppoe-server) is not installed."}'
+        echo '{"status":"error","code":"package_missing","package":"rp-pppoe-server","message":"PPPoE server package (rp-pppoe-server) is not installed."}'
         exit 0
     fi
 
     RAW_IFACES=$(echo "$POST_DATA" | jq -r 'if (.listen_ifaces | type) == "array" and (.listen_ifaces | length) > 0 then (.listen_ifaces | join(" ")) else (.listen_iface // "br-lan") end' 2>/dev/null)
     VALID_IFACES=""
     for d in $RAW_IFACES; do
-        d=$(printf '%s' "$d" | tr -cd 'a-zA-Z0-9._-')
-        [ -n "$d" ] && [ -d "/sys/class/net/$d" ] || continue
+        case "$d" in
+            ''|-*|lo|*[!a-zA-Z0-9._-]*) continue ;;
+        esac
+        [ -d "/sys/class/net/$d" ] || continue
         VALID_IFACES="${VALID_IFACES}${VALID_IFACES:+ }$d"
     done
     [ -n "$VALID_IFACES" ] || VALID_IFACES="br-lan"
@@ -432,12 +579,11 @@ if [ "$ACTION" = "server_set" ]; then
             dns2: $dns2,
             max_sessions: $max_sessions,
             service_name: $service_name
-        }' > "$CONF_SERVER"
+        }' > "${CONF_SERVER}.tmp.$$" && mv -f "${CONF_SERVER}.tmp.$$" "$CONF_SERVER" || rm -f "${CONF_SERVER}.tmp.$$"
 
     /etc/init.d/pppoe-server stop >/dev/null 2>&1 || true
     sleep 1
     pidof pppoe-server >/dev/null 2>&1 && killall -9 pppoe-server >/dev/null 2>&1 || true
-    [ -x /usr/lib/maxnet/fw4_pppoe_server.sh ] && /usr/lib/maxnet/fw4_pppoe_server.sh >/dev/null 2>&1 || true
 
     if [ "$ENABLED" = "true" ]; then
         /etc/init.d/pppoe-server enable >/dev/null 2>&1 || true
@@ -446,29 +592,141 @@ if [ "$ACTION" = "server_set" ]; then
         echo '{"status": "ok", "message": "PPPoE Server started on selected port(s) with ISP routing active."}'
     else
         /etc/init.d/pppoe-server disable >/dev/null 2>&1 || true
+        [ -x /usr/lib/maxnet/fw4_pppoe_server.sh ] && /usr/lib/maxnet/fw4_pppoe_server.sh >/dev/null 2>&1 || true
         echo '{"status": "ok", "message": "PPPoE Server stopped."}'
     fi
     exit 0
 fi
 
-# ==================== ACTION: ADD_USER ====================
-if [ "$ACTION" = "add_user" ]; then
+# ==================== HELPERS: SUBSCRIBER CRUD ====================
+pppoe_remove_user_from_file() {
+    local file="$1" wanted="$2" tmp rc
+    [ -f "$file" ] || return 0
+    tmp=$(mktemp "${file}.XXXXXX") || return 1
+    awk -v wanted="$wanted" '
+        {
+            orig = $0
+            line = $0
+            if (line ~ /^[[:space:]]*#DISABLED#[[:space:]]+/) {
+                sub(/^[[:space:]]*#DISABLED#[[:space:]]+/, "", line)
+            } else if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) {
+                print orig; next
+            }
+            user = ""
+            if (line ~ /^[[:space:]]*"/) {
+                n = split(line, parts, "\"")
+                if (n >= 2) user = parts[2]
+            } else {
+                split(line, flds, /[[:space:]]+/)
+                user = flds[1]
+                gsub(/^"|"$/, "", user)
+            }
+            if (user != wanted) print orig
+        }
+    ' "$file" > "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file"
+    rc=$?
+    [ "$rc" -eq 0 ] || rm -f "$tmp"
+    return "$rc"
+}
+
+pppoe_get_user_pass_from_files() {
+    local wanted="$1"
+    awk -v wanted="$wanted" '
+        {
+            line = $0
+            if (line ~ /^[[:space:]]*#DISABLED#[[:space:]]+/) sub(/^[[:space:]]*#DISABLED#[[:space:]]+/, "", line)
+            else if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) next
+            u = ""; p = ""
+            if (line ~ /^[[:space:]]*"/) {
+                n = split(line, parts, "\"")
+                if (n >= 4) { u = parts[2]; p = parts[4] }
+            } else {
+                n = split(line, flds, /[[:space:]]+/)
+                if (n >= 3) { u = flds[1]; p = flds[3]; gsub(/^"|"$/, "", u); gsub(/^"|"$/, "", p) }
+            }
+            if (u == wanted) { print p; exit }
+        }
+    ' "$CHAP_SECRETS" "$PAP_SECRETS" 2>/dev/null
+}
+
+pppoe_user_exists() {
+    local wanted="$1"
+    awk -v wanted="$wanted" '
+        {
+            line = $0
+            if (line ~ /^[[:space:]]*#DISABLED#[[:space:]]+/) sub(/^[[:space:]]*#DISABLED#[[:space:]]+/, "", line)
+            else if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) next
+            u = ""
+            if (line ~ /^[[:space:]]*"/) {
+                n = split(line, parts, "\"")
+                if (n >= 2) u = parts[2]
+            } else {
+                split(line, flds, /[[:space:]]+/)
+                u = flds[1]; gsub(/^"|"$/, "", u)
+            }
+            if (u == wanted) found = 1
+        }
+        END { exit !found }
+    ' "$CHAP_SECRETS" "$PAP_SECRETS" 2>/dev/null
+}
+
+pppoe_save_user_meta() {
+    local u="$1" en="$2" auth="$3" down="$4" up="$5" plan="$6" expiry="$7" note="$8" cur tmp
+    cur=$(cat "$SUBS_META" 2>/dev/null || echo "{}")
+    echo "$cur" | jq -e . >/dev/null 2>&1 || cur="{}"
+    tmp=$(mktemp "${SUBS_META}.XXXXXX") || return 1
+    printf '%s' "$cur" | jq --arg u "$u" --argjson en "$en" --arg auth "$auth" \
+        --argjson down "$down" --argjson up "$up" --arg plan "$plan" \
+        --arg expiry "$expiry" --arg note "$note" \
+        '.[$u] = {enabled:$en, auth:$auth, down_mbps:$down, up_mbps:$up, plan:$plan, expiry:$expiry, note:$note}' > "$tmp" && \
+        chmod 600 "$tmp" && mv "$tmp" "$SUBS_META"
+}
+
+# ==================== ACTION: ADD_USER / UPDATE_USER ====================
+if [ "$ACTION" = "add_user" ] || [ "$ACTION" = "update_user" ]; then
     require_post_method
     NEW_U=$(echo "$POST_DATA" | jq -r '.user // empty' 2>/dev/null)
     NEW_P=$(echo "$POST_DATA" | jq -r '.pass // empty' 2>/dev/null)
     NEW_IP=$(echo "$POST_DATA" | jq -r '.ip // "*"' 2>/dev/null)
+    [ -z "$NEW_IP" ] && NEW_IP="*"
+    NEW_AUTH=$(echo "$POST_DATA" | jq -r '.auth // "any"' 2>/dev/null)
+    case "$NEW_AUTH" in any|chap|pap) ;; *) NEW_AUTH="any" ;; esac
+    NEW_EN=$(echo "$POST_DATA" | jq -r 'if has("enabled") then (if .enabled == false then "false" else "true" end) else "true" end' 2>/dev/null)
+    NEW_DOWN=$(echo "$POST_DATA" | jq -r '.down_mbps // 0' 2>/dev/null | tr -cd '0-9')
+    NEW_UP=$(echo "$POST_DATA" | jq -r '.up_mbps // 0' 2>/dev/null | tr -cd '0-9')
+    [ -z "$NEW_DOWN" ] && NEW_DOWN=0
+    [ -z "$NEW_UP" ] && NEW_UP=0
+    NEW_PLAN=$(echo "$POST_DATA" | jq -r '.plan // ""' 2>/dev/null | cut -c1-48)
+    NEW_EXPIRY=$(echo "$POST_DATA" | jq -r '.expiry // ""' 2>/dev/null | tr -cd '0-9-' | cut -c1-10)
+    NEW_NOTE=$(echo "$POST_DATA" | jq -r '.note // ""' 2>/dev/null | cut -c1-120)
 
-    if [ -z "$NEW_U" ] || [ -z "$NEW_P" ]; then
-        echo '{"status": "error", "message": "Username and password required"}'
+    if [ -z "$NEW_U" ]; then
+        echo '{"status": "error", "message": "Username is required"}'
         exit 0
     fi
-
     case "$NEW_U" in
         *[!a-zA-Z0-9_.@+-]*)
             echo '{"status":"error","message":"Username may contain only letters, numbers, dot, underscore, @, +, and -"}'
             exit 0
             ;;
     esac
+    if [ "$ACTION" = "add_user" ]; then
+        if [ -z "$NEW_P" ]; then
+            echo '{"status":"error","message":"Password is required"}'
+            exit 0
+        fi
+        if pppoe_user_exists "$NEW_U"; then
+            echo '{"status":"error","message":"This PPPoE username already exists"}'
+            exit 0
+        fi
+    else
+        [ -z "$NEW_P" ] && NEW_P=$(pppoe_get_user_pass_from_files "$NEW_U")
+        if [ -z "$NEW_P" ]; then
+            echo '{"status":"error","message":"Password is required for this subscriber"}'
+            exit 0
+        fi
+    fi
+
     if printf '%s' "$NEW_P" | LC_ALL=C grep -q '[[:cntrl:]"\\]'; then
         echo '{"status":"error","message":"Password cannot contain quotes, backslashes, or control characters"}'
         exit 0
@@ -478,23 +736,25 @@ if [ "$ACTION" = "add_user" ]; then
         exit 0
     fi
 
-    username_exists() {
-        [ -f "$1" ] || return 1
-        awk -v wanted="$NEW_U" '
-            /^[[:space:]]*#/ || NF == 0 { next }
-            { user=$1; gsub(/^"|"$/, "", user); if (user == wanted) found=1 }
-            END { exit !found }
-        ' "$1"
-    }
-    if username_exists "$CHAP_SECRETS" || username_exists "$PAP_SECRETS"; then
-        echo '{"status":"error","message":"This PPPoE username already exists"}'
-        exit 0
+    pppoe_remove_user_from_file "$CHAP_SECRETS" "$NEW_U"
+    pppoe_remove_user_from_file "$PAP_SECRETS" "$NEW_U"
+
+    LINE_PFX=""
+    [ "$NEW_EN" = "false" ] && LINE_PFX="#DISABLED# "
+    if [ "$NEW_AUTH" = "any" ] || [ "$NEW_AUTH" = "chap" ]; then
+        printf '%s"%s" * "%s" %s\n' "$LINE_PFX" "$NEW_U" "$NEW_P" "$NEW_IP" >> "$CHAP_SECRETS"
     fi
+    if [ "$NEW_AUTH" = "any" ] || [ "$NEW_AUTH" = "pap" ]; then
+        printf '%s"%s" * "%s" %s\n' "$LINE_PFX" "$NEW_U" "$NEW_P" "$NEW_IP" >> "$PAP_SECRETS"
+    fi
+    chmod 600 "$CHAP_SECRETS" "$PAP_SECRETS"
+    pppoe_save_user_meta "$NEW_U" "$NEW_EN" "$NEW_AUTH" "$NEW_DOWN" "$NEW_UP" "$NEW_PLAN" "$NEW_EXPIRY" "$NEW_NOTE"
 
-    printf '"%s" * "%s" %s\n' "$NEW_U" "$NEW_P" "$NEW_IP" >> "$CHAP_SECRETS"
-    printf '"%s" * "%s" %s\n' "$NEW_U" "$NEW_P" "$NEW_IP" >> "$PAP_SECRETS"
-
-    echo '{"status": "ok", "message": "PPPoE user credentials registered successfully."}'
+    if [ "$ACTION" = "update_user" ]; then
+        echo '{"status": "ok", "message": "Subscriber updated successfully."}'
+    else
+        echo '{"status": "ok", "message": "PPPoE subscriber added successfully."}'
+    fi
     exit 0
 fi
 
@@ -503,20 +763,14 @@ if [ "$ACTION" = "del_user" ]; then
     require_post_method
     DEL_U=$(echo "$POST_DATA" | jq -r '.user // empty' 2>/dev/null)
     if [ -n "$DEL_U" ]; then
-        remove_user() {
-            file=$1
-            tmp=$(mktemp "${file}.XXXXXX") || return 1
-            awk -v wanted="$DEL_U" '
-                /^[[:space:]]*#/ || NF == 0 { print; next }
-                { user=$1; gsub(/^"|"$/, "", user); if (user != wanted) print }
-            ' "$file" > "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$file"
-            rc=$?
-            [ "$rc" -eq 0 ] || rm -f "$tmp"
-            return "$rc"
-        }
-        if ! remove_user "$CHAP_SECRETS" || ! remove_user "$PAP_SECRETS"; then
+        if ! pppoe_remove_user_from_file "$CHAP_SECRETS" "$DEL_U" || ! pppoe_remove_user_from_file "$PAP_SECRETS" "$DEL_U"; then
             echo '{"status":"error","message":"Unable to remove subscriber credentials"}'
             exit 0
+        fi
+        if [ -f "$SUBS_META" ]; then
+            tmp=$(mktemp "${SUBS_META}.XXXXXX") && \
+                jq --arg u "$DEL_U" 'del(.[$u])' "$SUBS_META" > "$tmp" && \
+                chmod 600 "$tmp" && mv "$tmp" "$SUBS_META" || rm -f "$tmp"
         fi
         echo '{"status": "ok", "message": "PPPoE user removed."}'
     else

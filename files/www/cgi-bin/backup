@@ -1,14 +1,16 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — backup
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
 
-echo "Content-Type: application/gzip"
-echo "Content-Disposition: attachment; filename=\"maxnet-config-$(date +%Y%m%d-%H%M).tar.gz\""
-echo "Cache-Control: no-cache, no-store, must-revalidate"
-echo ""
-
 ARCHIVE="/tmp/maxnet_config_backup_$$.tar.gz"
+trap 'rm -f "$ARCHIVE"' EXIT INT TERM
+umask 077
 # Exclude /etc/shadow and /etc/passwd to prevent credential leakage
 tar -czf "$ARCHIVE" -C / \
     etc/config \
@@ -20,7 +22,26 @@ tar -czf "$ARCHIVE" -C / \
     etc/tailscale_prefs.json \
     etc/traffic_totals.tsv \
     etc/device_history_30d.json \
-    etc/traffic_lifetime.json 2>/dev/null
+    etc/traffic_lifetime.json \
+    etc/maxnet_webhooks.json \
+    etc/maxnet_notification_rules.json \
+    etc/maxnet_event_routing.json \
+    etc/maxnet_notifications.json \
+    etc/maxnet_encrypted_dns.json \
+    etc/maxnet_hardware.json \
+    etc/maxnet_security.json \
+    etc/maxnet_wifi_blocked_macs \
+    etc/topology_layers.json \
+    etc/tailscale_funnel.json 2>/dev/null || true
 
+if [ ! -s "$ARCHIVE" ]; then
+    printf "Status: 500 Internal Server Error\r\nContent-Type: application/json\r\nCache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
+    printf '{"status":"error","message":"Failed to generate configuration backup archive"}\n'
+    exit 0
+fi
+
+echo "Content-Type: application/gzip"
+echo "Content-Disposition: attachment; filename=\"maxnet-config-$(date +%Y%m%d-%H%M).tar.gz\""
+echo "Cache-Control: no-cache, no-store, must-revalidate"
+echo ""
 cat "$ARCHIVE"
-rm -f "$ARCHIVE"

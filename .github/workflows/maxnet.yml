@@ -1,10 +1,16 @@
 name: MaxNet Universal Router Firmware Engine
 
+concurrency:
+  group: maxnet-release-${{ github.ref }}
+  cancel-in-progress: false
+
 on:
   push:
     branches:
       - main
       - usb-lan-adb
+    tags:
+      - 'v*'
     paths-ignore:
       - 'README.md'
       - 'readme.md'
@@ -17,6 +23,7 @@ on:
       - 'updates/**'
       - 'updates/*.json'
       - 'updates.json'
+      - 'seen.json'
       - 'models/**'
   workflow_dispatch:
     inputs:
@@ -34,69 +41,174 @@ on:
         required: true
         default: true
         type: boolean
+      version:
+        description: 'Semantic version override (defaults to v3.7.71)'
+        required: false
+        default: 'v3.7.71'
+        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  validate:
+    name: Pre-Build Validation (Headers, UI, Shell, Python, Go)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: tools/maxnet_wsd/go.mod
+
+      - name: Verify Copyright Headers & IP Protection
+        run: python3 scripts/check_headers.py
+
+      - name: Verify & Build Frontend
+        run: |
+          cd frontend
+          npm ci
+          npm run verify
+          npm run build
+
+      - name: Syntax-Check Shell & CGI Scripts
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, sys
+          checked = 0
+          failed = []
+          for base in ("files/etc", "files/usr", "files/www"):
+              if not os.path.isdir(base):
+                  continue
+              for root, _, files in os.walk(base):
+                  if "/dist" in root or "/assets" in root:
+                      continue
+                  for fn in sorted(files):
+                      p = os.path.join(root, fn)
+                      if os.path.islink(p) or not os.path.isfile(p):
+                          continue
+                      with open(p, "rb") as f:
+                          head = f.read(64)
+                      if fn.endswith(".sh") or head.startswith((b"#!/bin/sh", b"#!/usr/bin/env sh", b"#!/bin/ash")):
+                          checked += 1
+                          r = subprocess.run(["sh", "-n", p], capture_output=True, text=True)
+                          if r.returncode != 0:
+                              failed.append((p, r.stderr.strip()))
+          print(f"sh -n checked={checked} failed={len(failed)}")
+          for p, err in failed:
+              print(f"FAIL {p}: {err}")
+          sys.exit(1 if failed else 0)
+          PY
+
+      - name: Compile-Check Python Scripts
+        run: python3 -m py_compile .github/scripts/*.py scripts/*.py
+
+      - name: Run maxnet_wsd Go Tests
+        run: |
+          cd tools/maxnet_wsd
+          go test ./...
+
   version:
     name: Generate Semantic Version
     runs-on: ubuntu-22.04
     outputs:
       semver: ${{ steps.versioning.outputs.semver }}
       tag_name: ${{ steps.versioning.outputs.tag_name }}
+      channel: ${{ steps.versioning.outputs.channel }}
+      build_num: ${{ steps.versioning.outputs.build_num }}
     steps:
       - name: Calculate Semantic Version
         id: versioning
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          DEFAULT_VERSION: "v3.7.71"
+          MIN_BUILD: "71"
+          RUN_NUM: ${{ github.run_number }}
+          BRANCH: ${{ github.ref_name }}
         run: |
-          CDATE=$(date +'%Y.%m.%d')
-          RUN_NUM="${{ github.run_number }}"
-          BRANCH="${{ github.ref_name }}"
+          BUILD_NUM="$RUN_NUM"
+          if [ "$BUILD_NUM" -lt "$MIN_BUILD" ] 2>/dev/null; then
+            BUILD_NUM="$MIN_BUILD"
+          fi
+
+          BASE_VER="$(printf '%s' "${INPUT_VERSION:-$DEFAULT_VERSION}" | tr -d '[:space:]')"
+          [ -z "$BASE_VER" ] && BASE_VER="$DEFAULT_VERSION"
+          case "$BASE_VER" in
+            v*|V*) BASE_VER="v${BASE_VER#?}" ;;
+            *) BASE_VER="v${BASE_VER}" ;;
+          esac
+          if ! printf '%s' "$BASE_VER" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9]+)*$'; then
+            echo "Invalid version input: $BASE_VER" >&2
+            exit 1
+          fi
+
           if [ "$BRANCH" = "usb-lan-adb" ]; then
-            SEM_VER="v2.2-minimal-usb3-b${RUN_NUM}"
-            TAG_NAME="v2.2-minimal-usb3-b${RUN_NUM}"
+            CHANNEL="usb-lan-adb"
+            SEM_VER="${BASE_VER}-minimal-usb3-b${BUILD_NUM}"
+            TAG_NAME="${BASE_VER}-minimal-usb3-b${BUILD_NUM}"
+          elif [ "$BRANCH" = "staging" ]; then
+            CHANNEL="staging"
+            SEM_VER="${BASE_VER}"
+            TAG_NAME="${BASE_VER}-b${BUILD_NUM}"
           else
-            SEM_VER="v2.2.${RUN_NUM}"
-            TAG_NAME="v2.2.${RUN_NUM}-b${RUN_NUM}"
+            CHANNEL="stable"
+            SEM_VER="${BASE_VER}"
+            TAG_NAME="${BASE_VER}-b${BUILD_NUM}"
           fi
           echo "semver=${SEM_VER}" >> $GITHUB_OUTPUT
           echo "tag_name=${TAG_NAME}" >> $GITHUB_OUTPUT
+          echo "channel=${CHANNEL}" >> $GITHUB_OUTPUT
+          echo "build_num=${BUILD_NUM}" >> $GITHUB_OUTPUT
 
   build:
     name: Build ${{ matrix.name }}
-    needs: version
+    needs: [version, validate]
     runs-on: ubuntu-22.04
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: qualcommbe
             subtarget: ipq95xx
-            name: "Qualcomm IPQ95xx (JIDU6811/6911/6611/6411/6111)"
+            name: "Qualcomm IPQ95xx (JIDU6811/6911/6711/6611/6411/6111)"
             device_script: "add_device.py"
             mk_file: "target/linux/qualcommbe/image/ipq95xx.mk"
             bindir: "bin/targets/qualcommbe/ipq95xx"
           - target: mediatek
             subtarget: filogic
-            name: "MediaTek Filogic (JIDU6801/6401/6601/6701/6101/6j01)"
+            name: "MediaTek Filogic (JIDU6801/6401/6601/6701/6201/6101/6j01)"
             device_script: "add_device_mediatek.py"
             mk_file: "target/linux/mediatek/image/filogic.mk"
             bindir: "bin/targets/mediatek/filogic"
     steps:
       - name: Determine Target Inclusion
         id: target_check
+        env:
+          REQ_TARGET_RAW: ${{ inputs.target }}
+          EVENT_NAME: ${{ github.event_name }}
+          MATRIX_TARGET: ${{ matrix.target }}
         run: |
-          REQ_TARGET="${{ inputs.target }}"
+          REQ_TARGET="$REQ_TARGET_RAW"
           [ -z "$REQ_TARGET" ] && REQ_TARGET="all"
-          if [ "${{ github.event_name }}" != "workflow_dispatch" ] || [ "$REQ_TARGET" = "all" ] || [ "$REQ_TARGET" = "${{ matrix.target }}" ]; then
-            echo "should_build=true" >> $GITHUB_OUTPUT
+          if [ "$EVENT_NAME" != "workflow_dispatch" ] || [ "$REQ_TARGET" = "all" ] || [ "$REQ_TARGET" = "$MATRIX_TARGET" ]; then
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
           else
-            echo "should_build=false" >> $GITHUB_OUTPUT
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Checkout Custom Repository
         if: steps.target_check.outputs.should_build == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: custom
 
@@ -108,34 +220,66 @@ jobs:
 
       - name: Setup Node.js & Compile Production Frontend
         if: steps.target_check.outputs.should_build == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version: 22
       - name: Build Vite Frontend
         if: steps.target_check.outputs.should_build == 'true'
         run: |
           cd custom/frontend
-          npm ci || npm install
+          npm ci
           npm run build
           # Synchronize compiled dist/ to files/www/ without stale hashed assets
-          rm -rf ../files/www/assets
+          rm -rf ../files/www/assets ../files/www/index.html.gz
           cp -a ../files/www/dist/. ../files/www/
+          gzip -9 -k -f ../files/www/index.html
           chmod -R 0755 ../files/www/cgi-bin
           chmod 0755 ../files/www/cgi-bin/* ../files/etc/init.d/* ../files/etc/uci-defaults/* ../files/etc/hotplug.d/*/* ../files/usr/bin/* ../files/usr/sbin/* ../files/usr/lib/maxnet/*.sh 2>/dev/null || true
+          find ../files/www -type d -exec chmod 0755 {} +
+          find ../files/www -type f \( -name "*.html" -o -name "*.js" -o -name "*.css" -o -name "*.svg" -o -name "*.gz" \) -exec chmod 0644 {} +
 
       - name: Clone OpenWrt Master Tree
         if: steps.target_check.outputs.should_build == 'true'
         run: |
           rm -rf openwrt
           git clone --depth 1 https://github.com/openwrt/openwrt.git openwrt
-          cp -r custom/files openwrt/
+          cp -a custom/files openwrt/
+          # Drop Vite dist/ duplicate (~4.2 MiB unpacked); assets already live at /www/
+          rm -rf openwrt/files/www/dist
 
       - name: Apply Hardware Device Trees & Overlays
         if: steps.target_check.outputs.should_build == 'true'
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
         run: |
-          if [ "${{ matrix.target }}" = "qualcommbe" ]; then
-            mkdir -p openwrt/target/linux/qualcommbe/dts/qcom/
-            cp -r custom/target/linux/qualcommbe/* openwrt/target/linux/qualcommbe/
+          if [ "$MATRIX_TARGET" = "qualcommbe" ]; then
+            mkdir -p openwrt/target/linux/qualcommbe/dts/qcom/ openwrt/target/linux/qualcommbe/patches-6.18/ openwrt/package/kernel/mac80211/patches/ath11k/
+            if [ -d custom/package/kernel/mac80211/patches/ath11k ]; then
+              cp -f custom/package/kernel/mac80211/patches/ath11k/*.patch openwrt/package/kernel/mac80211/patches/ath11k/
+            fi
+            # Preserve upstream OpenWrt main config-6.18 and JIDU6J11 files (cc279f0e / a3c54e3f)
+            if [ -f openwrt/target/linux/qualcommbe/ipq95xx/config-default ]; then
+              cp -f custom/target/linux/qualcommbe/patches-6.18/* openwrt/target/linux/qualcommbe/patches-6.18/
+              # Drop duplicate edma_tx.c hunk if upstream 0370 already wakes completed Tx queue
+              if ls openwrt/target/linux/qualcommbe/patches-6.18/0370-*.patch >/dev/null 2>&1 && ls openwrt/target/linux/qualcommbe/patches-6.18/0901-*.patch >/dev/null 2>&1; then
+                sed -i '/^--- a\/drivers\/net\/ethernet\/qualcomm\/ppe\/edma_tx\.c/,$d' openwrt/target/linux/qualcommbe/patches-6.18/0901-*.patch
+              fi
+              for cfg in CONFIG_PSTORE=y CONFIG_PSTORE_COMPRESS=y CONFIG_PSTORE_CONSOLE=y CONFIG_PSTORE_DEFLATE_COMPRESS=y CONFIG_PSTORE_PMSG=y CONFIG_PSTORE_RAM=y CONFIG_REED_SOLOMON=y CONFIG_REED_SOLOMON_DEC8=y CONFIG_REED_SOLOMON_ENC8=y; do
+                grep -q "^${cfg}$" openwrt/target/linux/qualcommbe/config-6.18 || echo "$cfg" >> openwrt/target/linux/qualcommbe/config-6.18
+              done
+              # Copy legacy DTS/base-files only when upstream cc279f0e is absent
+              if [ ! -f openwrt/target/linux/qualcommbe/dts/ipq9554-jiorouter-ax6000-jidu6j11.dtsi ]; then
+                cp -r custom/target/linux/qualcommbe/dts/* openwrt/target/linux/qualcommbe/dts/
+                cp -r custom/target/linux/qualcommbe/ipq95xx/* openwrt/target/linux/qualcommbe/ipq95xx/
+              else
+                # Always supply updated jidu6j11 + legacy jio_jidu6811/6911 DTS/DTSI (gpio45=HIGH), extra SKU DTS (e.g. 6711), and exact-SKU platform.sh
+                cp -f custom/target/linux/qualcommbe/dts/ipq9574-jidu*.dts* custom/target/linux/qualcommbe/dts/ipq9554-jiorouter-ax6000-jidu6j11.dtsi custom/target/linux/qualcommbe/dts/ipq9554-jiorouter-ax6000-jidu6j11-*.dts openwrt/target/linux/qualcommbe/dts/ 2>/dev/null || true
+                mkdir -p openwrt/target/linux/qualcommbe/ipq95xx/base-files/lib/upgrade
+                cp -f custom/target/linux/qualcommbe/ipq95xx/base-files/lib/upgrade/platform.sh openwrt/target/linux/qualcommbe/ipq95xx/base-files/lib/upgrade/platform.sh
+              fi
+            else
+              cp -r custom/target/linux/qualcommbe/* openwrt/target/linux/qualcommbe/
+            fi
             # Force strip debug symbols in target config-6.18
             sed -i 's/CONFIG_DEBUG_INFO=y/# CONFIG_DEBUG_INFO is not set\nCONFIG_DEBUG_INFO_NONE=y/g' openwrt/target/linux/qualcommbe/config-6.18 2>/dev/null || true
             sed -i 's/CONFIG_DEBUG_BUGVERBOSE=y/# CONFIG_DEBUG_BUGVERBOSE is not set/g' openwrt/target/linux/qualcommbe/config-6.18 2>/dev/null || true
@@ -144,18 +288,28 @@ jobs:
             sed -i 's/CONFIG_ARM64_PTR_AUTH_KERNEL=y/# CONFIG_ARM64_PTR_AUTH_KERNEL is not set/g' openwrt/target/linux/qualcommbe/config-6.18 2>/dev/null || true
             sed -i 's/CONFIG_ARM64_GCS=y/# CONFIG_ARM64_GCS is not set/g' openwrt/target/linux/qualcommbe/config-6.18 2>/dev/null || true
             sed -i 's/CONFIG_ARM64_SVE=y/# CONFIG_ARM64_SVE is not set/g' openwrt/target/linux/qualcommbe/config-6.18 2>/dev/null || true
-          elif [ "${{ matrix.target }}" = "mediatek" ]; then
+          elif [ "$MATRIX_TARGET" = "mediatek" ]; then
+            rm -rf openwrt/files/lib/firmware/ath11k openwrt/files/lib/firmware/IPQ9574
             mkdir -p openwrt/target/linux/mediatek/dts/ openwrt/target/linux/mediatek/patches-6.18/
             cp -r custom/target/linux/mediatek/* openwrt/target/linux/mediatek/
           fi
 
       - name: Register Device Profiles
         if: steps.target_check.outputs.should_build == 'true'
+        env:
+          DEVICE_SCRIPT: ${{ matrix.device_script }}
+          MK_FILE: ${{ matrix.mk_file }}
         run: |
-          python3 "custom/.github/scripts/${{ matrix.device_script }}" "openwrt/${{ matrix.mk_file }}"
+          python3 "custom/.github/scripts/${DEVICE_SCRIPT}" "openwrt/${MK_FILE}"
 
       - name: Configure Feeds and Kconfig
         if: steps.target_check.outputs.should_build == 'true'
+        env:
+          SEMVER: ${{ needs.version.outputs.semver }}
+          BUILD_NUM: ${{ needs.version.outputs.build_num }}
+          TAG_NAME: ${{ needs.version.outputs.tag_name }}
+          CHANNEL: ${{ needs.version.outputs.channel }}
+          MATRIX_TARGET: ${{ matrix.target }}
         run: |
           cd openwrt
           ./scripts/feeds update -a
@@ -164,20 +318,21 @@ jobs:
           
           # Populate release version and build timestamp in banner
           NOW=$(date -u "+%Y-%m-%d %H:%M UTC")
-          sed -i "s/VERSION_PLACEHOLDER/${{ needs.version.outputs.semver }}/g" files/etc/banner package/base-files/files/etc/banner 2>/dev/null || true
-          sed -i "s/#BUILD_NUM_PLACEHOLDER/#${{ github.run_number }}/g" files/etc/banner package/base-files/files/etc/banner 2>/dev/null || true
+          sed -i "s/VERSION_PLACEHOLDER/${SEMVER}/g" files/etc/banner package/base-files/files/etc/banner 2>/dev/null || true
+          sed -i "s/#BUILD_NUM_PLACEHOLDER/#${BUILD_NUM}/g" files/etc/banner package/base-files/files/etc/banner 2>/dev/null || true
           sed -i "s/BUILD_TIMESTAMP_PLACEHOLDER/${NOW}/g" files/etc/banner package/base-files/files/etc/banner 2>/dev/null || true
           
           mkdir -p files/etc package/base-files/files/etc
-          echo "VERSION=${{ needs.version.outputs.semver }}" > files/etc/maxnet_version
-          echo "BUILD=${{ github.run_number }}" >> files/etc/maxnet_version
-          echo "TAG=${{ needs.version.outputs.tag_name }}" >> files/etc/maxnet_version
+          echo "VERSION=${SEMVER}" > files/etc/maxnet_version
+          echo "BUILD=${BUILD_NUM}" >> files/etc/maxnet_version
+          echo "TAG=${TAG_NAME}" >> files/etc/maxnet_version
+          echo "CHANNEL=${CHANNEL}" >> files/etc/maxnet_version
           echo "BUILD_TIMESTAMP=${NOW}" >> files/etc/maxnet_version
           cp -f files/etc/maxnet_version package/base-files/files/etc/maxnet_version 2>/dev/null || true
           
-          python3 ../custom/.github/scripts/write_config.py .config --target "${{ matrix.target }}"
+          python3 ../custom/.github/scripts/write_config.py .config --target "${MATRIX_TARGET}"
           make defconfig
-          python3 ../custom/.github/scripts/write_config.py .config --target "${{ matrix.target }}"
+          python3 ../custom/.github/scripts/write_config.py .config --target "${MATRIX_TARGET}"
           make defconfig
 
       - name: Download Sources
@@ -194,87 +349,264 @@ jobs:
 
       - name: Harvest Binaries
         if: steps.target_check.outputs.should_build == 'true'
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_BINDIR: ${{ matrix.bindir }}
         run: |
-          mkdir -p custom/harvest/${{ matrix.target }}
-          BINDIR="openwrt/${{ matrix.bindir }}"
-          cp -r "$BINDIR"/* custom/harvest/${{ matrix.target }}/ 2>/dev/null || true
-          ls -la custom/harvest/${{ matrix.target }}/
+          mkdir -p "custom/harvest/${MATRIX_TARGET}"
+          BINDIR="openwrt/${MATRIX_BINDIR}"
+          cp -r "$BINDIR"/* "custom/harvest/${MATRIX_TARGET}/"
+          ls -la "custom/harvest/${MATRIX_TARGET}/"
 
       - name: Upload Architecture Artifact
         if: steps.target_check.outputs.should_build == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: firmware-${{ matrix.target }}
           path: custom/harvest/${{ matrix.target }}/
+          if-no-files-found: error
 
-  release:
-    name: Generate Manifest & Publish Universal Release
+  sign:
+    name: Verify & Sign Authorized Release Artifacts (usign)
     permissions:
-      contents: write
-    if: (github.event_name == 'workflow_dispatch' && inputs.publish_release == true) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      contents: read
+    environment: release-signing
+    if: >-
+      github.repository == 'ohhmax/maxnet' &&
+      github.event.repository.fork != true &&
+      github.event_name != 'pull_request' &&
+      (startsWith(github.ref, 'refs/tags/v') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_release == true && github.ref == 'refs/heads/main'))
     needs: [version, build]
     runs-on: ubuntu-22.04
     steps:
+      - name: Verify Authorized Release Ref
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$REPO" != "ohhmax/maxnet" ]; then
+            echo "Refusing to sign outside canonical repository." >&2
+            exit 1
+          fi
+          case "$GITHUB_REF" in
+            refs/tags/v[0-9]*.[0-9]*.[0-9]*)
+              echo "Authorized release tag verified: $GITHUB_REF"
+              ;;
+            refs/heads/main)
+              if [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+                echo "Refusing automatic branch signing without release tag or protected workflow_dispatch." >&2
+                exit 1
+              fi
+              echo "Authorized manual dispatch on main (gated by release-signing environment)."
+              ;;
+            *)
+              echo "Refusing to sign unauthorized ref: $GITHUB_REF" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout Exact Commit for Signing
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: custom
+          ref: ${{ github.sha }}
+
+      - name: Download Qualcomm Artifacts
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'qualcommbe'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: firmware-qualcommbe
+          path: custom/raw_binaries/qualcommbe
+
+      - name: Download MediaTek Artifacts
+        if: github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'mediatek'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: firmware-mediatek
+          path: custom/raw_binaries/mediatek
+
+      - name: Ensure OpenWrt usign Verifier/Signer
+        run: |
+          if ! command -v usign >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            if ! sudo apt-get install -y -qq usign; then
+              sudo apt-get install -y -qq cmake build-essential git
+              rm -rf /tmp/usign-src /tmp/usign-build
+              git clone https://github.com/openwrt/usign.git /tmp/usign-src
+              git -C /tmp/usign-src checkout c4c72b1b07945ee192361dc751291a7c98d6adcd
+              cmake -S /tmp/usign-src -B /tmp/usign-build -DCMAKE_BUILD_TYPE=Release
+              cmake --build /tmp/usign-build -j"$(nproc)"
+              sudo install -m 0755 /tmp/usign-build/usign /usr/local/bin/usign
+              rm -rf /tmp/usign-src /tmp/usign-build
+            fi
+          fi
+          command -v usign
+          usign -F -p custom/files/etc/maxnet_release.pub
+
+      - name: Generate Universal Manifest & Validate Canonical Images
+        env:
+          REQ_TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'all' }}
+          TAG_NAME: ${{ needs.version.outputs.tag_name }}
+        run: |
+          mkdir -p custom/raw_binaries/qualcommbe custom/raw_binaries/mediatek
+          python3 custom/.github/scripts/generate_release_manifest.py \
+            "custom/raw_binaries/qualcommbe,custom/raw_binaries/mediatek" \
+            custom/release_files \
+            "$TAG_NAME" \
+            "$REQ_TARGET"
+
+      - name: Verify Completeness & Sign Release Artifacts
+        env:
+          MAXNET_USIGN_SECRET: ${{ secrets.MAXNET_USIGN_SECRET }}
+          REQ_TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'all' }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+          qcom = ["jidu6911", "jidu6811", "jidu6711", "jidu6611", "jidu6411", "jidu6111"]
+          mtk = ["jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6201", "jidu6101", "jidu6j01"]
+          req = os.environ.get("REQ_TARGET", "all").strip().lower() or "all"
+          targets = qcom if req == "qualcommbe" else (mtk if req == "mediatek" else qcom + mtk)
+          missing = []
+          for m in targets:
+              for ext in ("sysupgrade.bin", "initramfs.itb", "factory.ubi"):
+                  p = os.path.join("custom/release_files", f"maxnet-{m}-{ext}")
+                  if not os.path.isfile(p) or os.path.getsize(p) == 0:
+                      missing.append(p)
+          if missing:
+              print("ERROR: Missing required release artifact(s):", ", ".join(missing), file=sys.stderr)
+              sys.exit(1)
+          print(f"Completeness check passed: {len(targets)} model(s) x 3 artifacts")
+          PY
+          python3 custom/.github/scripts/sign_release_artifacts.py \
+            custom/release_files \
+            --pubkey custom/files/etc/maxnet_release.pub \
+            --secret-env MAXNET_USIGN_SECRET \
+            --require-manifest
+          ls -lh custom/release_files/
+
+      - name: Upload Signed Release Bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-release
+          path: custom/release_files/
+          if-no-files-found: error
+
+  release:
+    name: Publish Signed Universal Release
+    permissions:
+      contents: write
+    if: >-
+      github.repository == 'ohhmax/maxnet' &&
+      github.event.repository.fork != true &&
+      github.event_name != 'pull_request' &&
+      (startsWith(github.ref, 'refs/tags/v') ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish_release == true && github.ref == 'refs/heads/main'))
+    needs: [version, build, sign]
+    runs-on: ubuntu-22.04
+    steps:
       - name: Checkout Custom Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: custom
           ref: main
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Download Qualcomm Artifacts
-        uses: actions/download-artifact@v4
+      - name: Download Signed Release Bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: firmware-qualcommbe
-          path: custom/raw_binaries/qualcommbe
-        continue-on-error: true
+          name: signed-release
+          path: custom/release_files
 
-      - name: Download MediaTek Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: firmware-mediatek
-          path: custom/raw_binaries/mediatek
-        continue-on-error: true
-
-      - name: Generate Universal Manifest & Standard Binaries
+      - name: Ensure usign Verifier
         run: |
-          REQ_TARGET="${{ github.event_name == 'workflow_dispatch' && inputs.target || 'all' }}"
-          python3 custom/.github/scripts/generate_release_manifest.py \
-            "custom/raw_binaries/qualcommbe,custom/raw_binaries/mediatek" \
-            custom/release_files \
-            "${{ needs.version.outputs.tag_name }}" \
-            "$REQ_TARGET"
-          ls -lh custom/release_files/
+          if ! command -v usign >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            if ! sudo apt-get install -y -qq usign; then
+              sudo apt-get install -y -qq cmake build-essential git
+              rm -rf /tmp/usign-src /tmp/usign-build
+              git clone https://github.com/openwrt/usign.git /tmp/usign-src
+              git -C /tmp/usign-src checkout c4c72b1b07945ee192361dc751291a7c98d6adcd
+              cmake -S /tmp/usign-src -B /tmp/usign-build -DCMAKE_BUILD_TYPE=Release
+              cmake --build /tmp/usign-build -j"$(nproc)"
+              sudo install -m 0755 /tmp/usign-build/usign /usr/local/bin/usign
+              rm -rf /tmp/usign-src /tmp/usign-build
+            fi
+          fi
+
+      - name: Verify All Signatures & Publish Universal Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.version.outputs.tag_name }}
+          RELEASE_TITLE: ${{ needs.version.outputs.semver }}
+          REPO: ${{ github.repository }}
+          REQ_TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'all' }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, sys
+          qcom = ["jidu6911", "jidu6811", "jidu6711", "jidu6611", "jidu6411", "jidu6111"]
+          mtk = ["jidu6801", "jidu6401", "jidu6601", "jidu6701", "jidu6201", "jidu6101", "jidu6j01"]
+          req = os.environ.get("REQ_TARGET", "all").strip().lower() or "all"
+          targets = qcom if req == "qualcommbe" else (mtk if req == "mediatek" else qcom + mtk)
+          pub = "custom/files/etc/maxnet_release.pub"
+          files = [f"maxnet-{m}-{ext}" for m in targets for ext in ("sysupgrade.bin", "initramfs.itb", "factory.ubi")]
+          files += ["sha256sums", "manifest.json"]
+          for fn in files:
+              p = os.path.join("custom/release_files", fn)
+              sig = p + ".sig"
+              if not os.path.isfile(p) or os.path.getsize(p) == 0:
+                  raise SystemExit(f"ERROR: Missing release asset: {p}")
+              if not os.path.isfile(sig) or os.path.getsize(sig) == 0:
+                  raise SystemExit(f"ERROR: Missing signature asset: {sig}")
+              rv = subprocess.run(["usign", "-V", "-q", "-p", pub, "-m", p, "-x", sig], text=True, capture_output=True)
+              if rv.returncode != 0:
+                  raise SystemExit(f"ERROR: Signature verification failed for {fn}")
+          print(f"Signature verification passed for {len(files)} asset(s)")
+          PY
+          gh release create "$TAG_NAME" custom/release_files/* \
+            --repo "$REPO" \
+            --title "$RELEASE_TITLE" \
+            --notes ""
 
       - name: Update Model Manifests & Auto-Record Release
+        env:
+          MAXNET_CHANNEL: ${{ needs.version.outputs.channel }}
+          REQ_TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.target || 'all' }}
+          TAG_NAME: ${{ needs.version.outputs.tag_name }}
+          BUILD_NUM: ${{ needs.version.outputs.build_num }}
+          SEMVER: ${{ needs.version.outputs.semver }}
+          REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
         run: |
+          if [ "$REQ_TARGET" = "qualcommbe" ]; then
+            REQ_MODELS="jidu6911,jidu6811,jidu6711,jidu6611,jidu6411,jidu6111"
+          elif [ "$REQ_TARGET" = "mediatek" ]; then
+            REQ_MODELS="jidu6801,jidu6401,jidu6601,jidu6701,jidu6201,jidu6101,jidu6j01"
+          else
+            REQ_MODELS="all"
+          fi
           python3 custom/.github/scripts/record_model_updates.py \
             custom/release_files \
-            "${{ needs.version.outputs.tag_name }}" \
-            "${{ github.run_number }}" \
-            "${{ needs.version.outputs.semver }}" \
+            "$TAG_NAME" \
+            "$BUILD_NUM" \
+            "$SEMVER" \
             custom/updates \
-            "${{ github.repository }}"
+            "$REPO" \
+            --require-models "$REQ_MODELS" \
+            --require-signatures \
+            --pubkey custom/files/etc/maxnet_release.pub
 
-          python3 custom/.github/scripts/update_seen.py custom "${{ github.event_name }}" "${{ github.actor }}" "${{ needs.version.outputs.semver }}"
+          python3 custom/.github/scripts/update_seen.py custom "$EVENT_NAME" "$ACTOR" "$SEMVER"
 
           cd custom
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add updates/ seen.json
+          [ -f docs/seen.json ] && git add docs/seen.json || true
           if ! git diff --cached --quiet; then
-            git commit -m "chore(ota): auto-record build ${{ github.run_number }} and update seen.json [skip ci]"
+            git commit -m "chore(ota): auto-record signed build ${BUILD_NUM} and update seen.json [skip ci]"
             git pull --rebase origin main
             git push origin HEAD:main
           fi
-
-      - name: Publish Universal Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ needs.version.outputs.tag_name }}
-          RELEASE_TITLE: ${{ needs.version.outputs.semver }}
-        run: |
-          gh release create "$TAG_NAME" custom/release_files/* \
-            --repo "${{ github.repository }}" \
-            --title "$RELEASE_TITLE" \
-            --notes ""

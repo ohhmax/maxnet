@@ -106,7 +106,8 @@
   </div>
   <script>
     (function(){
-      var target = window.location.protocol + '//' + window.location.hostname + '/#setting=acc-terminal-cli';
+      var host = (window.location.port && window.location.port !== '7681') ? window.location.host : window.location.hostname;
+      var target = window.location.protocol + '//' + host + '/#setting=acc-terminal-cli';
       var a = document.getElementById('webuiRedirectLink');
       if (a) a.href = target;
       setTimeout(function(){ window.location.replace(target); }, 900);

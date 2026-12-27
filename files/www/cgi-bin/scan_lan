@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — scan_lan
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Require administrator authentication & POST before loading helpers
 . /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
 require_auth
@@ -10,12 +15,32 @@ echo "Cache-Control: no-cache, no-store, must-revalidate"
 echo ""
 
 LOCK_DIR="/tmp/.maxnet_scan_lan.lock"
+LOCK_PID_FILE="$LOCK_DIR/pid"
 STAMP_FILE="/tmp/.maxnet_scan_lan.ts"
 NOW_TS=$(date +%s 2>/dev/null || echo 0)
 LAST_TS=0
 [ -f "$STAMP_FILE" ] && LAST_TS=$(cat "$STAMP_FILE" 2>/dev/null | tr -cd '0-9')
 [ -z "$LAST_TS" ] && LAST_TS=0
-if [ -d "$LOCK_DIR" ] || [ $((NOW_TS - LAST_TS)) -lt 5 ]; then
+if [ -d "$LOCK_DIR" ]; then
+    OLD_PID=""
+    [ -f "$LOCK_PID_FILE" ] && OLD_PID=$(tr -cd '0-9' < "$LOCK_PID_FILE" 2>/dev/null)
+    LOCK_AGE=$((NOW_TS - LAST_TS))
+    _pid_alive=0
+    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+        _old_cmd=$(tr '\0' ' ' < "/proc/$OLD_PID/cmdline" 2>/dev/null || true)
+        case "$_old_cmd" in
+            *scan_lan*|*ping*|*curl*) _pid_alive=1 ;;
+        esac
+    fi
+    if [ "$_pid_alive" -eq 0 ] || [ "$LOCK_AGE" -ge 60 ] || [ "$LOCK_AGE" -lt 0 ]; then
+        rm -rf "$LOCK_DIR" 2>/dev/null || true
+    else
+        echo '{"status":"ok","throttled":true,"message":"LAN scan already in progress"}'
+        exit 0
+    fi
+fi
+SCAN_AGE=$((NOW_TS - LAST_TS))
+if [ "$SCAN_AGE" -ge 0 ] && [ "$SCAN_AGE" -lt 5 ]; then
     echo '{"status":"ok","throttled":true,"message":"LAN scan already ran recently"}'
     exit 0
 fi
@@ -33,19 +58,19 @@ LAN_BCAST=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet .* brd / {print $4;
 
 # Bounded async ARP/NDP warm probe for DHCP leases, hosts, and neighbors
 (
-    trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
+    trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
     ping -c 1 -W 1 -b "$LAN_BCAST" >/dev/null 2>&1 &
     ping6 -c 2 -I br-lan ff02::1 >/dev/null 2>&1 &
     IPS=$( { awk '{print $3}' /tmp/dhcp.leases 2>/dev/null; \
              awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/ {print $1}' /etc/hosts /tmp/hosts/mesh.hosts 2>/dev/null; \
-             ip -4 neigh show dev br-lan 2>/dev/null | awk '{print $1}'; \
+             ip -4 neigh show dev br-lan 2>/dev/null | awk '!/FAILED|INCOMPLETE/ {print $1}'; \
              echo "$LAN_IP"; } | sort -u )
     _cnt=0
     for ip in $IPS; do
         case "$ip" in
-            ""|"127.0.0.1"|"$LAN_IP") continue ;;
+            ""|"127.0.0.1"|"$LAN_IP"|10.200.0.*) continue ;;
         esac
-        ping -c 1 -W 1 "$ip" >/dev/null 2>&1 &
+        ping -c 1 -W 1 -- "$ip" >/dev/null 2>&1 &
         _cnt=$((_cnt + 1))
         if [ $((_cnt % 16)) -eq 0 ]; then
             wait
@@ -55,6 +80,8 @@ LAN_BCAST=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet .* brd / {print $4;
     # Refresh NetBIOS & mDNS hostnames via local Go daemon (replaces missing nmblookup)
     curl -sS --max-time 2 "http://127.0.0.1:7682/mesh/local/lan_names?probe=1" >/dev/null 2>&1 || true
     rm -f /tmp/maxnet_status_cache.time 2>/dev/null || true
-) >/dev/null 2>&1 &
+) </dev/null >/dev/null 2>&1 &
+_SCAN_BG_PID=$!
+printf '%s\n' "$_SCAN_BG_PID" > "${LOCK_PID_FILE}.tmp.$$" 2>/dev/null && mv -f "${LOCK_PID_FILE}.tmp.$$" "$LOCK_PID_FILE" 2>/dev/null || rm -f "${LOCK_PID_FILE}.tmp.$$" 2>/dev/null
 
 echo '{"status": "ok", "message": "LAN dual-stack IPv4/IPv6 Layer 2 & 3 scan triggered"}'

@@ -1,6 +1,10 @@
+# In repeater mode, Interface/DirectInterface are cleared so SSH remains reachable over phy*-sta*
+# (e.g. mesh/admin LAN); access is restricted by nftables table maxnet_repeater_guard
+# to RFC1918 IPv4, fe80::/10, and fc00::/7 (public 2000::/3 and non-RFC1918 dropped).
+# DirectInterface binds directly to br-lan so IPv4 + IPv6 work with zero boot address race.
 config dropbear 'main'
 	option enable '1'
-	option Interface 'lan'
+	option DirectInterface 'lan'
 	option PasswordAuth 'on'
 	option RootPasswordAuth 'on'
 	option RootLogin '1'

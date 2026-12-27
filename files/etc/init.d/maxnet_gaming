@@ -1,0 +1,114 @@
+#!/bin/sh /etc/rc.common
+# ==============================================================================
+# MAXNET Router OS — maxnet_gaming
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+START=95
+
+UCI_CFG="maxnet_gaming"
+NFT_TABLE="maxnet_gaming"
+
+get_cfg() {
+    uci -q get "${UCI_CFG}.main.${1}" 2>/dev/null || printf '%s' "$2"
+}
+
+get_wan_iface() {
+    local d
+    d=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+    [ -z "$d" ] && d=$(uci -q get network.wan.device 2>/dev/null || echo "wan")
+    printf '%s' "$d"
+}
+
+start() {
+    [ -f "/etc/config/$UCI_CFG" ] || return 0
+    local en prof bb cake up dscp bbr tfo ecn udp rps wan_if cores mask target interval ecn_opt diffserv f
+    en=$(get_cfg enabled 1)
+    [ "$en" = "1" ] || return 0
+
+    prof=$(get_cfg profile balanced)
+    bb=$(get_cfg bufferbloat_guard 1)
+    cake=$(get_cfg cake_enabled 0)
+    up=$(get_cfg up_mbps 0 | tr -cd '0-9'); [ -z "$up" ] && up=0
+    dscp=$(get_cfg dscp_priority 1)
+    bbr=$(get_cfg tcp_bbr 1)
+    tfo=$(get_cfg tcp_fastopen 1)
+    ecn=$(get_cfg tcp_ecn 1)
+    udp=$(get_cfg udp_keepalive 1)
+    rps=$(get_cfg rps_steering 1)
+    wan_if=$(get_wan_iface)
+    cores=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
+    [ "$cores" -lt 1 ] 2>/dev/null && cores=1
+
+    target="2.5ms"; interval="100ms"
+    case "$prof" in
+        gaming|calls) target="2ms";   interval="60ms" ;;
+        streaming)    target="4ms";   interval="80ms" ;;
+        video)        target="5ms";   interval="100ms" ;;
+    esac
+
+    if [ "$bbr" = "1" ] && grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+        sysctl -qw net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || true
+    fi
+    [ "$tfo" = "1" ] && sysctl -qw net.ipv4.tcp_fastopen=3 >/dev/null 2>&1 || true
+    [ "$ecn" = "1" ] && sysctl -qw net.ipv4.tcp_ecn=2 >/dev/null 2>&1 || true
+    if [ "$udp" = "1" ]; then
+        sysctl -qw net.netfilter.nf_conntrack_udp_timeout=60 >/dev/null 2>&1 || true
+        sysctl -qw net.netfilter.nf_conntrack_udp_timeout_stream=180 >/dev/null 2>&1 || true
+    fi
+
+    if [ -n "$wan_if" ] && [ -d "/sys/class/net/$wan_if" ]; then
+        ecn_opt="noecn"; [ "$ecn" = "1" ] && ecn_opt="ecn"
+        _q_args=""
+        case "$wan_if" in
+            usb*|ncm*|rndis*|wwan*)
+                _wmtu=$(cat "/sys/class/net/$wan_if/mtu" 2>/dev/null || echo 1400)
+                case "$_wmtu" in ''|*[!0-9]*) _wmtu=1400 ;; esac
+                _q_args="quantum $((_wmtu + 14))"
+                ecn_opt="noecn"
+                ;;
+        esac
+        if [ "$cake" = "1" ] && [ "$up" -gt 0 ] 2>/dev/null; then
+            diffserv="diffserv4"; [ "$prof" = "video" ] && diffserv="besteffort"
+            tc qdisc replace dev "$wan_if" root cake bandwidth "${up}mbit" "$diffserv" nat dual-srchost wash 2>/dev/null || \
+                tc qdisc replace dev "$wan_if" root fq_codel target "$target" interval "$interval" limit 2048 flows 1024 $_q_args memory_limit 4Mb "$ecn_opt" 2>/dev/null || true
+        elif [ "$bb" = "1" ]; then
+            tc qdisc replace dev "$wan_if" root fq_codel target "$target" interval "$interval" limit 2048 flows 1024 $_q_args memory_limit 4Mb "$ecn_opt" 2>/dev/null || true
+        fi
+    fi
+
+    nft delete table inet "$NFT_TABLE" >/dev/null 2>&1 || true
+    if [ "$dscp" = "1" ]; then
+        nft -f - >/dev/null 2>&1 << EOF_NFT || true
+table inet ${NFT_TABLE} {
+    chain postrouting_dscp {
+        type filter hook postrouting priority mangle; policy accept;
+        meta l4proto udp udp dport { 3478-3481, 5060-5061, 16384-32767, 19302-19309 } ip dscp set ef
+        meta l4proto udp udp dport { 3478-3481, 5060-5061, 16384-32767, 19302-19309 } ip6 dscp set ef
+        meta l4proto udp udp dport { 3074, 7000-9000, 10000-10099, 27000-27100, 50000-50020 } ip dscp set cs5
+        meta l4proto udp udp dport { 3074, 7000-9000, 10000-10099, 27000-27100, 50000-50020 } ip6 dscp set cs5
+        meta l4proto tcp tcp dport { 1935, 2935 } ip dscp set af41
+        meta l4proto tcp tcp dport { 1935, 2935 } ip6 dscp set af41
+        meta l4proto udp udp dport { 8888, 9710 } ip dscp set af41
+        meta l4proto udp udp dport { 8888, 9710 } ip6 dscp set af41
+    }
+}
+EOF_NFT
+    fi
+
+    if [ "$rps" = "1" ]; then
+        mask=$(awk -v c="$cores" 'BEGIN { if (c >= 4) print "f"; else if (c == 2) print "3"; else print "1" }')
+        for f in /sys/class/net/lan*/queues/rx-*/rps_cpus /sys/class/net/wan/queues/rx-*/rps_cpus; do
+            [ -w "$f" ] && printf '%s' "$mask" > "$f" 2>/dev/null || true
+        done
+        if [ "$cores" -ge 4 ]; then
+            for f in /sys/class/net/usb*/queues/rx-*/rps_cpus; do
+                [ -w "$f" ] && printf '6' > "$f" 2>/dev/null || true
+            done
+        fi
+    fi
+}
+
+stop() {
+    nft delete table inet "$NFT_TABLE" >/dev/null 2>&1 || true
+}

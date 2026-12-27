@@ -1,0 +1,112 @@
+#!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — adb_files
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# MAXNET Binary File Transfer Handler for ADB (Install APK / Pull File / Push File)
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+. /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+require_auth
+
+export HOME=/root
+export ADB_VENDOR_KEYS=/root/.android
+
+ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
+SER=$(echo "$QUERY_STRING" | sed -n 's/^.*serial=\([^&]*\).*$/\1/p' | tr -cd 'a-zA-Z0-9.:_-')
+case "$SER" in -*) SER="" ;; esac
+[ -z "$SER" ] && SER=$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{print $1; exit}')
+case "$SER" in -*) SER="" ;; esac
+
+json_err() {
+    printf "Content-Type: application/json\r\nCache-Control: no-cache, no-store\r\n\r\n"
+    jq -cn --arg m "$1" '{status:"error",message:$m}'
+    exit 0
+}
+
+[ -z "$SER" ] && json_err "No authorized ADB device connected"
+
+url_decode_safe() {
+    printf '%s' "$1" | sed 's/%2F/\//gi; s/%20/ /g; s/%2D/-/gi; s/%5F/_/gi; s/%2E/./gi' | tr -cd 'a-zA-Z0-9/._ -'
+}
+
+if [ "$ACTION" = "file_pull" ]; then
+    RAW_PATH=$(echo "$QUERY_STRING" | sed -n 's/^.*path=\([^&]*\).*$/\1/p')
+    P=$(url_decode_safe "$RAW_PATH")
+    case "$P" in
+        /sdcard/*|/storage/emulated/0/*) ;;
+        *) json_err "Only /sdcard paths are allowed" ;;
+    esac
+    case "$P" in *..*) json_err "Invalid path" ;; esac
+    TMP="/tmp/adb_pull_$$"
+    trap 'rm -f "$TMP" 2>/dev/null || true' EXIT INT TERM
+    _um_ap=$(umask); umask 077
+    rm -f "$TMP"
+    timeout 25 adb -s "$SER" pull -- "$P" "$TMP" >/dev/null 2>&1 || { rm -f "$TMP"; umask "$_um_ap"; json_err "Failed to pull file from device"; }
+    [ -f "$TMP" ] || { rm -f "$TMP"; umask "$_um_ap"; json_err "File not found on device"; }
+    umask "$_um_ap"
+    BN=$(basename "$P" | tr -cd 'a-zA-Z0-9._ -')
+    case "$BN" in ''|.|..|-*) BN="download.bin" ;; esac
+    SZ=$(wc -c < "$TMP" 2>/dev/null | tr -cd '0-9')
+    printf "Content-Type: application/octet-stream\r\n"
+    printf "Content-Disposition: attachment; filename=\"%s\"\r\n" "$BN"
+    [ -n "$SZ" ] && printf "Content-Length: %s\r\n" "$SZ"
+    printf "Cache-Control: no-cache, no-store\r\n\r\n"
+    cat "$TMP"
+    rm -f "$TMP"
+    exit 0
+fi
+
+if [ "$ACTION" = "install_apk" ] || [ "$ACTION" = "file_push" ]; then
+    require_post_method
+    CL=$(printf '%s' "${CONTENT_LENGTH:-0}" | tr -cd '0-9')
+    [ -z "$CL" ] && CL=0
+    [ "$CL" -le 0 ] && json_err "Empty upload"
+    MAX_BYTES=62914560 # 60 MB safety cap
+    [ "$CL" -gt "$MAX_BYTES" ] && json_err "File too large (max 60 MB)"
+
+    TMP="/tmp/adb_up_$$"
+    [ "$ACTION" = "install_apk" ] && TMP="/tmp/adb_up_$$.apk"
+    trap 'rm -f "$TMP" 2>/dev/null || true' EXIT INT TERM
+    _um_au=$(umask); umask 077
+    head -c "$CL" > "$TMP" 2>/dev/null || { rm -f "$TMP"; umask "$_um_au"; json_err "Failed to receive upload"; }
+    umask "$_um_au"
+
+    if [ "$ACTION" = "install_apk" ]; then
+        OUT=$(timeout 60 adb -s "$SER" install -r "$TMP" 2>&1)
+        RET=$?
+        rm -f "$TMP"
+        printf "Content-Type: application/json\r\nCache-Control: no-cache, no-store\r\n\r\n"
+        if [ "$RET" -eq 0 ] && printf '%s' "$OUT" | grep -qi "Success"; then
+            jq -cn --arg o "$OUT" '{status:"ok",message:"APK installed successfully",output:$o}'
+        else
+            jq -cn --arg o "$OUT" '{status:"error",message:("Install failed: " + $o),output:$o}'
+        fi
+        exit 0
+    else
+        RAW_DIR=$(echo "$QUERY_STRING" | sed -n 's/^.*dir=\([^&]*\).*$/\1/p')
+        RAW_NAME=$(echo "$QUERY_STRING" | sed -n 's/^.*name=\([^&]*\).*$/\1/p')
+        DIR=$(url_decode_safe "$RAW_DIR")
+        NAME=$(url_decode_safe "$RAW_NAME" | tr -d '/')
+        [ -z "$DIR" ] && DIR="/sdcard/Download"
+        case "$NAME" in ''|.|..|-*|*..*) NAME="upload_$(date +%s).bin" ;; esac
+        case "$DIR" in
+            /sdcard|/sdcard/*|/storage/emulated/0|/storage/emulated/0/*) ;;
+            *) DIR="/sdcard/Download" ;;
+        esac
+        case "$DIR" in *..*) DIR="/sdcard/Download" ;; esac
+        DEST="${DIR%/}/${NAME}"
+        OUT=$(timeout 30 adb -s "$SER" push "$TMP" "$DEST" 2>&1)
+        RET=$?
+        rm -f "$TMP"
+        printf "Content-Type: application/json\r\nCache-Control: no-cache, no-store\r\n\r\n"
+        if [ "$RET" -eq 0 ]; then
+            jq -cn --arg d "$DEST" --arg o "$OUT" '{status:"ok",dest:$d,message:("Saved to " + $d),output:$o}'
+        else
+            jq -cn --arg o "$OUT" '{status:"error",message:("Upload failed: " + $o),output:$o}'
+        fi
+        exit 0
+    fi
+fi
+
+json_err "Unsupported action"

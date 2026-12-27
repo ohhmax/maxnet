@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — 40-maxnet-wwan
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET Event-Driven WWAN / WWAN6 Handler (Repeater Stage 2 relayd, IPv6 NDP relay & WISP/Router Subnet Shift)
 # Fires asynchronously on actual wwan/wwan6 ifup/ifupdate/ifdown regardless of association timing.
 
@@ -116,26 +121,38 @@ bump_wwan_gen() {
 }
 
 acquire_lock() {
-    local i=0 now mt
+    local i=0 now mt pid
     while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+        pid=$(cat "$LOCK_DIR/pid" 2>/dev/null | tr -dc '0-9')
+        if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+            rm -rf "$LOCK_DIR" 2>/dev/null || true
+            continue
+        fi
         if [ -f "$LOCK_DIR/ts" ]; then
             now=$(date +%s 2>/dev/null || echo 0)
             mt=$(cat "$LOCK_DIR/ts" 2>/dev/null || echo 0)
+            case "$mt" in ''|*[!0-9]*) mt=0 ;; esac
             if [ "$now" -gt 0 ] && [ "$((now - mt))" -ge 45 ]; then
                 rm -rf "$LOCK_DIR" 2>/dev/null || true
                 continue
             fi
+        elif [ "$i" -ge 5 ]; then
+            # Deadlock guard if previous holder died between mkdir and writing pid/ts
+            rm -rf "$LOCK_DIR" 2>/dev/null || true
+            continue
         fi
         i=$((i + 1))
         [ "$i" -ge 30 ] && return 1
         sleep 1
     done
+    printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
     date +%s > "$LOCK_DIR/ts" 2>/dev/null || true
+    trap 'release_lock' EXIT INT TERM
     return 0
 }
 
 release_lock() {
-    rm -rf "$LOCK_DIR" 2>/dev/null || true
+    [ "$(cat "$LOCK_DIR/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK_DIR" 2>/dev/null || true
 }
 
 case "$ACTION" in
@@ -167,6 +184,7 @@ case "$ACTION" in
                 type reconcile_apsta_radio_width >/dev/null 2>&1 && reconcile_apsta_radio_width >/dev/null 2>&1 || true
                 rm -f /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
                 if command -v relayd >/dev/null 2>&1 && [ -x /etc/init.d/relayd ] && ! relayd_sockets_healthy "$WWAN_IF" "$WWAN_IP"; then
+                    logger -t maxnet_wwan "relayd_sockets_healthy failed for ${WWAN_IF}/${WWAN_IP} on ${INTERFACE} ${ACTION}; restarting relayd"
                     /etc/init.d/relayd restart >/dev/null 2>&1 || true
                 fi
                 release_lock
@@ -184,34 +202,31 @@ case "$ACTION" in
                     esac
                 fi
                 WWAN_MASK=$(prefix_to_mask "$WWAN_MASK_LEN")
-                if ipv4_subnets_overlap "${LAN_IP:-10.0.0.1}" "$LAN_MASK" "$WWAN_IP" "$WWAN_MASK"; then
-                    NEW_IP=$(pick_noncolliding_lan_ip "$WWAN_IP" "$WWAN_MASK" "$LAN_IP" "$LAN_MASK")
-                    printf '%s' "$NEW_IP" > /tmp/maxnet_repeater_subnet_shifted
-                    [ "$DELAY_SEC" -gt 0 ] && sleep "$DELAY_SEC"
-                    uci -q delete network.lan.ipaddr
-                    uci -q set network.lan.ipaddr="$NEW_IP"
-                    uci -q set network.lan.netmask="255.255.255.0"
-                    uci commit network
-                    [ "$(uci -q get dhcp.lan.ignore || echo 0)" != "1" ] && sync_lan_dhcp_options "$NEW_IP"
-                    sync_router_identity_hosts "$NEW_IP" >/dev/null 2>&1 || true
-                    type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$NEW_IP" "255.255.255.0" >/dev/null 2>&1 || true
-                    /etc/init.d/network reload >/dev/null 2>&1 || true
-                    /etc/init.d/firewall reload >/dev/null 2>&1 || true
-                    /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
-                    /etc/init.d/avahi-daemon restart >/dev/null 2>&1 || true
-                    [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
-                    type kick_lan_wifi_clients_renew >/dev/null 2>&1 && kick_lan_wifi_clients_renew >/dev/null 2>&1 || true
+                if shift_lan_subnet_for_upstream "$INTERFACE" "$WWAN_IP" "$WWAN_MASK" "$DELAY_SEC"; then
                     type reconcile_apsta_radio_width >/dev/null 2>&1 && reconcile_apsta_radio_width >/dev/null 2>&1 || true
                     rm -f /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
                     release_lock
                     exit 0
                 fi
-                # Even without subnet shift, guarantee dhcp_option and fw4 NAT match active LAN IP on initial up
+                # Even without subnet shift, guarantee dhcp_option and fw4 NAT match active LAN IP; skip needless restarts on benign ifupdate
+                _dhcp_changed=0
+                _dhcp_opt_before=$(uci -q get dhcp.lan.dhcp_option 2>/dev/null || true)
                 if [ "$(uci -q get dhcp.lan.ignore || echo 0)" != "1" ]; then
                     sync_lan_dhcp_options "${LAN_IP:-10.0.0.1}"
                 fi
+                _dhcp_opt_after=$(uci -q get dhcp.lan.dhcp_option 2>/dev/null || true)
+                [ "$_dhcp_opt_before" != "$_dhcp_opt_after" ] && _dhcp_changed=1
                 if [ "$ACTION" = "ifup" ] || [ -f /tmp/maxnet_wifi_connect_pending ]; then
                     /etc/init.d/firewall reload >/dev/null 2>&1 || true
+                    if [ "$_dhcp_changed" -eq 1 ]; then
+                        logger -t maxnet_wwan "dhcp.lan.dhcp_option changed on ${INTERFACE} ${ACTION}; restarting dnsmasq"
+                        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+                    else
+                        logger -t maxnet_wwan "Initial ${INTERFACE} ${ACTION} (dhcp unchanged); reloading dnsmasq"
+                        /etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+                    fi
+                elif [ "$_dhcp_changed" -eq 1 ]; then
+                    logger -t maxnet_wwan "dhcp.lan.dhcp_option changed on ${INTERFACE} ${ACTION}; restarting dnsmasq"
                     /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
                 fi
                 type reconcile_apsta_radio_width >/dev/null 2>&1 && {

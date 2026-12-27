@@ -1,0 +1,33 @@
+From: Mahendra Mali (Max) <max@maxnet.lan>
+Date: Fri, 25 Dec 2026 21:55:00 +0530
+Subject: [PATCH] phy: qcom-qmp-pcie: fix wrong RX offset adaptor regs in ipq9574_pcie_rx_tbl
+
+In upstream drivers/phy/qualcomm/phy-qcom-qmp-pcie.c, ipq9574_pcie_rx_tbl[]
+mistakenly writes 0x73 to QSERDES_V4_RX_RX_EQU_ADAPTOR_CNTRL1 (0x0e8) and
+0x80 to QSERDES_V4_RX_RX_EQU_ADAPTOR_CNTRL2 (0x0ec), clobbering the earlier
+RX_EQU_ADAPTOR_CNTRL2 = 0x61 setting and leaving the offset adaptor registers
+unprogrammed.
+
+Both stock Jio IPQ9574 5.4.225 firmware (verified from mtd30_kernel.bin) and
+Linux's ipq6018_pcie_rx_tbl[] / ipq8074_pcie_gen3_rx_tbl[] write 0x73 to
+QSERDES_V4_RX_RX_EQ_OFFSET_ADAPTOR_CNTRL1 (0x110) and 0x80 to
+QSERDES_V4_RX_RX_OFFSET_ADAPTOR_CNTRL2 (0x114).
+
+Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-pcie.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-pcie.c
+@@ -650,8 +650,8 @@
+ 	QMP_PHY_INIT_CFG(QSERDES_V4_RX_UCDR_SO_GAIN, 0x02),
+ 	QMP_PHY_INIT_CFG(QSERDES_V4_RX_UCDR_SO_SATURATION_AND_ENABLE, 0x7f),
+ 	QMP_PHY_INIT_CFG(QSERDES_V4_RX_UCDR_PI_CONTROLS, 0x70),
+-	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_EQU_ADAPTOR_CNTRL1, 0x73),
+-	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_EQU_ADAPTOR_CNTRL2, 0x80),
++	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_EQ_OFFSET_ADAPTOR_CNTRL1, 0x73),
++	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_OFFSET_ADAPTOR_CNTRL2, 0x80),
+ 	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_10_LOW, 0x00),
+ 	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_10_HIGH, 0x02),
+ 	QMP_PHY_INIT_CFG(QSERDES_V4_RX_RX_MODE_10_HIGH2, 0xc8),

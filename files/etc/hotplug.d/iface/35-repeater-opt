@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — 35-repeater-opt
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # MAXNET Repeater High-Speed Uplink, IPv6 NDP & Datapath Runtime Optimizer
 case "$INTERFACE" in
     wwan|wwan6) ;;
@@ -15,6 +20,10 @@ if [ -z "$DEV" ] && command -v ubus >/dev/null 2>&1; then
 fi
 [ -z "$DEV" ] && DEV=$(ip -4 route show 2>/dev/null | awk '/dev (phy[0-9]+-sta[0-9]+|wlan[0-9]+)/ {for(i=1;i<=NF;i++) if($i=="dev") print $(i+1); exit}')
 [ -z "$DEV" ] && DEV=$(iw dev 2>/dev/null | awk '/Interface/{i=$2} /type managed/{print i; exit}')
+
+NCPU=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
+case "$NCPU" in ''|*[!0-9]*|0) NCPU=1 ;; esac
+RPS_MASK=$(awk -v n="$NCPU" 'BEGIN { if (n > 8) n = 8; printf "%x", (2^n) - 1 }')
 
 # Helper: enable low-latency GRO forwarding + generous TX ring + RPS/RFS across active interfaces
 tune_netdev() {
@@ -33,10 +42,33 @@ tune_netdev() {
         esac
         ethtool -K "$nd" gro on gso on 2>/dev/null || true
     fi
-    for q in /sys/class/net/"$nd"/queues/rx-*; do
-        [ -f "$q/rps_cpus" ] && echo f > "$q/rps_cpus" 2>/dev/null || true
-        [ -f "$q/rps_flow_cnt" ] && echo 16384 > "$q/rps_flow_cnt" 2>/dev/null || true
-    done
+    case "$nd" in
+        lo|br-*|tun*|tap*|veth*|tailscale*|wg*)
+            for q in /sys/class/net/"$nd"/queues/rx-*; do
+                [ -f "$q/rps_flow_cnt" ] && echo 0 > "$q/rps_flow_cnt" 2>/dev/null || true
+            done
+            ;;
+        usb*|ncm*|rndis*|wwan*)
+            _rm="$RPS_MASK"
+            [ "${NCPU:-1}" -ge 4 ] && _rm="6"
+            for q in /sys/class/net/"$nd"/queues/rx-*; do
+                [ -f "$q/rps_cpus" ] && echo "$_rm" > "$q/rps_cpus" 2>/dev/null || true
+                [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
+            done
+            ;;
+        eth*|lan[0-9]*|wan*|phy*-ap*|phy*-sta*|wlan*|wl*)
+            for q in /sys/class/net/"$nd"/queues/rx-*; do
+                [ -f "$q/rps_cpus" ] && echo "$RPS_MASK" > "$q/rps_cpus" 2>/dev/null || true
+                [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
+            done
+            ;;
+        *)
+            for q in /sys/class/net/"$nd"/queues/rx-*; do
+                [ -f "$q/rps_cpus" ] && echo "$RPS_MASK" > "$q/rps_cpus" 2>/dev/null || true
+                [ -f "$q/rps_flow_cnt" ] && echo 0 > "$q/rps_flow_cnt" 2>/dev/null || true
+            done
+            ;;
+    esac
 }
 
 sync_repeater_ipv6_uplink() {
@@ -98,7 +130,11 @@ sync_repeater_ipv6_uplink() {
                 STALE)
                     ip -6 addr change "$_a1" dev "$sta" preferred_lft 0 2>/dev/null || true
                     if [ -n "$_a2" ]; then
-                        ip -6 route del "$_a2" via "$gw_ll" dev "$sta" metric 512 2>/dev/null || true
+                        if [ -n "$gw_ll" ]; then
+                            ip -6 route del "$_a2" via "$gw_ll" dev "$sta" metric 512 2>/dev/null || true
+                        else
+                            ip -6 route del "$_a2" dev "$sta" metric 512 2>/dev/null || true
+                        fi
                         ip -6 route del default from "$_a2" dev "$sta" 2>/dev/null || true
                         ip -6 route del default from "$_a1" dev "$sta" 2>/dev/null || true
                     fi
@@ -127,8 +163,9 @@ fi
 # Stop bridger in repeater mode so relayd handles L2 ARP/IP cleanly without packet hijacking
 [ -x /etc/init.d/bridger ] && /etc/init.d/bridger stop >/dev/null 2>&1 || true
 
-# Tune br-lan, Ethernet host CPU port, and AP interfaces alongside STA uplink
-for iface in br-lan eth0 $(iw dev 2>/dev/null | awk '/Interface/ {print $2}'); do
+# Tune br-lan, Ethernet host/DSA ports (Qualcomm lan*/wan & MediaTek eth*), and AP/STA interfaces
+for iface in br-lan eth0 eth1 /sys/class/net/lan[0-9]* /sys/class/net/wan* $(iw dev 2>/dev/null | awk '/Interface/ {print $2}'); do
+    iface="${iface##*/}"
     tune_netdev "$iface"
 done
 for brp in /sys/class/net/br-lan/brif/phy* /sys/class/net/br-lan/brif/wlan* /sys/class/net/br-lan/brif/wl*; do
@@ -138,7 +175,6 @@ for brp in /sys/class/net/br-lan/brif/phy* /sys/class/net/br-lan/brif/wlan* /sys
 done
 
 sysctl -w net.core.rps_sock_flow_entries=32768 >/dev/null 2>&1 || true
-sysctl -w net.core.netdev_budget=1200 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.tcp_slow_start_after_idle=0 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null 2>&1 || true
 sysctl -w net.ipv4.conf.br-lan.rp_filter=0 >/dev/null 2>&1 || true
@@ -150,10 +186,11 @@ sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
     sysctl -w "net.ipv4.conf.${DEV}.send_redirects=0" >/dev/null 2>&1 || true
 }
 
-NCPU=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
 if [ "${NCPU:-1}" -ge 4 ]; then
-    pin_irq_by_pattern 'mt7915e|mt7996|mt76|ath11k|qcn9074' '2' 'ce[0-9]|reo2host|ppdu-end|wbm2host'
-    pin_irq_by_pattern 'mtk_eth|15100000\.ethernet|edma|nss' '1' 'ce[0-9]|reo2host|ppdu-end'
+    # Keep AHB ath11k CE/REO GIC Edge IRQs together on CPU0 (avoids CE_HOST_IE_ADDRESS RMW loss)
+    pin_irq_by_pattern 'mt7915e|mt7996|mt76' '3' 'ce[0-9]|reo2host|ppdu-end|wbm2host'
+    pin_irq_by_pattern 'qcn9074.*DP_EXT_IRQ|DP_EXT_IRQ.*qcn9074' '2'
+    pin_irq_by_pattern 'mtk_eth|15100000\.ethernet' '1-2' 'ce[0-9]|reo2host|ppdu-end'
 fi
 
 for mtk_dir in /sys/kernel/debug/ieee80211/phy*/mt76; do
@@ -173,10 +210,14 @@ for phy_dbg in /sys/kernel/debug/ieee80211/phy*; do
     [ -w "$phy_dbg/aql_threshold" ] && echo 2400 > "$phy_dbg/aql_threshold" 2>/dev/null || true
 done
 
-# Bind repeater l3_device into fw4 lan zone rules immediately after wwan gets an IP
+# Bind repeater l3_device into fw4 lan zone rules and apply repeater input guards immediately after wwan gets an IP
+if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
+    . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+    type sync_repeater_fw_guards >/dev/null 2>&1 && sync_repeater_fw_guards >/dev/null 2>&1 || true
+fi
 if [ -n "$DEV" ] && command -v nft >/dev/null 2>&1; then
     if ! nft list chain inet fw4 forward 2>/dev/null | grep -q "\"$DEV\""; then
-        ( /etc/init.d/firewall reload >/dev/null 2>&1 ) &
+        ( /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 ) &
     fi
 fi
 

@@ -1,0 +1,53 @@
+From: Mahendra Mali (Max) <max@maxnet.lan>
+Date: Sat, 26 Dec 2026 21:10:00 +0530
+Subject: [PATCH] pci: qcom: program IPQ9574 aggr_noc, AXI halt and slave window size
+
+Match stock Jio IPQ9574 5.4.225 (verified against AP-AL02-C1 DTB and
+mtd30_kernel.bin qti,pcie-ipq9574 ops_1_init):
+1. Write 0x200 to the per-controller aggr_noc register (pcie0: 0x00618088,
+   pcie1: 0x00618108) after enabling controller clocks.
+2. Program PARF_SLV_ADDR_SPACE_SIZE_V2 (0x358) = 0x08000000 (128 MiB)
+   and clear bits [4:0] of PARF_AXI_MSTR_WR_ADDR_HALT_V2 (0x1a8) to 0x1e.
+3. Also read back and log rchng rate and aggr_noc state when link is down.
+
+Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
+---
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -1236,6 +1236,36 @@
+ 	for (i = 0; i < 256; i++)
+ 		writel(0, pcie->parf + PARF_BDF_TO_SID_TABLE_N + (4 * i));
+ 
++	if (of_device_is_compatible(pci->dev->of_node, "qcom,pcie-ipq9574")) {
++		phys_addr_t aggr_phys = 0;
++		u32 halt_old, halt_new, slv_old;
++
++		/* Match stock Jio IPQ9574 (qti,pcie-ipq9574) PARF & aggr_noc setup */
++		slv_old = readl(pcie->parf + PARF_SLV_ADDR_SPACE_SIZE_V2);
++		writel(0x08000000, pcie->parf + PARF_SLV_ADDR_SPACE_SIZE_V2);
++
++		halt_old = readl(pcie->parf + PARF_AXI_MSTR_WR_ADDR_HALT_V2);
++		halt_new = (halt_old & ~0x1fU) | 0x1eU;
++		writel(halt_new, pcie->parf + PARF_AXI_MSTR_WR_ADDR_HALT_V2);
++
++		if (pci->dbi_phys_addr == 0x28000000)
++			aggr_phys = 0x00618088;
++		else if (pci->dbi_phys_addr == 0x10000000)
++			aggr_phys = 0x00618108;
++
++		if (aggr_phys) {
++			void __iomem *aggr = ioremap(aggr_phys, 4);
++			if (aggr) {
++				u32 aggr_old = readl(aggr);
++				writel(0x200, aggr);
++				dev_info(pci->dev,
++					 "IPQ9574 aggr_noc@%pa: 0x%x -> 0x%x, slv_v2: 0x%x -> 0x08000000, halt_v2: 0x%x -> 0x%x\n",
++					 &aggr_phys, aggr_old, readl(aggr), slv_old, halt_old, halt_new);
++				iounmap(aggr);
++			}
++		}
++	}
++
+ 	return 0;
+ }
+ 

@@ -1,3 +1,7 @@
+// MAXNET Router OS — usb_adb_proxy
+// Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+// Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+
 package main
 
 import (
@@ -18,12 +22,15 @@ import (
 )
 
 const (
-	usbADBProxyListenAddr = ":15600"
+	usbADBProxyListenAddr = "127.0.0.1:15600"
 	defaultADBServerAddr  = "127.0.0.1:5037"
 	defaultUSBSlotMapPath = "/tmp/usb_slot_map.json"
 	fallbackUSBDevsPath   = "/tmp/usb_devices.json"
 
-	soOriginalDst = 80 // Linux <linux/netfilter_ipv4.h> SO_ORIGINAL_DST
+	soOriginalDst        = 80 // Linux <linux/netfilter_ipv4.h> SO_ORIGINAL_DST
+	maxUSBADBProxyConns  = 64
+	usbADBIdleTimeout    = 5 * time.Minute
+	maxADBTCPIPRearmKeys = 64
 )
 
 type usbSlotEntry struct {
@@ -257,14 +264,37 @@ func writeFull(w io.Writer, b []byte) error {
 var adbTCPIPRearmMu sync.Mutex
 var adbTCPIPRearmAt = map[string]time.Time{}
 
+func isADBTCPIPRearmEnabled() bool {
+	if os.Getenv("MAXNET_ADB_AUTO_TCPIP") == "1" {
+		return true
+	}
+	if raw, err := os.ReadFile(securityPolicyFile); err == nil {
+		var doc struct {
+			USBADBAutoTCPIP bool `json:"usb_adb_auto_tcpip"`
+		}
+		if json.Unmarshal(raw, &doc) == nil {
+			return doc.USBADBAutoTCPIP
+		}
+	}
+	return false
+}
+
 func tryRearmADBTCPIP5555(ctx context.Context, adbAddr, serial string) {
+	now := time.Now()
 	adbTCPIPRearmMu.Lock()
+	if len(adbTCPIPRearmAt) > maxADBTCPIPRearmKeys {
+		for k, ts := range adbTCPIPRearmAt {
+			if now.Sub(ts) > 5*time.Minute {
+				delete(adbTCPIPRearmAt, k)
+			}
+		}
+	}
 	last := adbTCPIPRearmAt[serial]
-	if time.Since(last) < 1500*time.Millisecond {
+	if now.Sub(last) < 1500*time.Millisecond {
 		adbTCPIPRearmMu.Unlock()
 		return
 	}
-	adbTCPIPRearmAt[serial] = time.Now()
+	adbTCPIPRearmAt[serial] = now
 	adbTCPIPRearmMu.Unlock()
 
 	dialer := &net.Dialer{Timeout: 2 * time.Second}
@@ -282,6 +312,10 @@ func tryRearmADBTCPIP5555(ctx context.Context, adbAddr, serial string) {
 
 // dialADBDeviceTCP opens a raw TCP tunnel via ADB server (host:transport:<serial> -> tcp:<port>).
 func dialADBDeviceTCP(ctx context.Context, adbAddr, serial string, dstPort uint16) (net.Conn, error) {
+	return dialADBDeviceTCPWithOpt(ctx, adbAddr, serial, dstPort, false)
+}
+
+func dialADBDeviceTCPWithOpt(ctx context.Context, adbAddr, serial string, dstPort uint16, allowAutoTCPIP bool) (net.Conn, error) {
 	if serial == "" {
 		return nil, errors.New("empty ADB serial")
 	}
@@ -309,7 +343,7 @@ func dialADBDeviceTCP(ctx context.Context, adbAddr, serial string, dstPort uint1
 	}
 
 	adbConn, err := dialOnce()
-	if err != nil && dstPort == 5555 {
+	if err != nil && dstPort == 5555 && allowAutoTCPIP {
 		tryRearmADBTCPIP5555(ctx, adbAddr, serial)
 		for i := 0; i < 12; i++ {
 			select {
@@ -327,7 +361,7 @@ func dialADBDeviceTCP(ctx context.Context, adbAddr, serial string, dstPort uint1
 		return nil, err
 	}
 
-	// Clear setup deadline for long-lived streams (adb connect, scrcpy, dev HTTP servers)
+	// Clear setup deadline for long-lived streams (relayBidirectional applies idle deadlines).
 	_ = adbConn.SetDeadline(time.Time{})
 	if tcp, ok := adbConn.(*net.TCPConn); ok {
 		_ = tcp.SetNoDelay(true)
@@ -339,11 +373,12 @@ func dialADBDeviceTCP(ctx context.Context, adbAddr, serial string, dstPort uint1
 
 // USBADBProxy intercepts nft-redirected TCP streams to Virtual IPs and splices them over ADB USB.
 type USBADBProxy struct {
-	adbAddr string
-	dir     *USBSlotDirectory
+	adbAddr        string
+	dir            *USBSlotDirectory
+	autoRearmTCPIP bool
 }
 
-// NewUSBADBProxy constructs an ADB transparent TCP multiplexer.
+// NewUSBADBProxy constructs an ADB transparent TCP multiplexer (auto tcpip:5555 disabled by default).
 func NewUSBADBProxy(adbAddr string, dir *USBSlotDirectory) *USBADBProxy {
 	if adbAddr == "" {
 		adbAddr = defaultADBServerAddr
@@ -379,7 +414,7 @@ func (p *USBADBProxy) handleConnWithTarget(
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	upstream, err := dialADBDeviceTCP(ctx, p.adbAddr, serial, dstPort)
+	upstream, err := dialADBDeviceTCPWithOpt(ctx, p.adbAddr, serial, dstPort, p.autoRearmTCPIP)
 	cancel()
 	if err != nil {
 		abortClientConn(client)
@@ -403,7 +438,20 @@ func relayBidirectional(a, b net.Conn) {
 
 	copyHalf := func(dst, src net.Conn) {
 		defer wg.Done()
-		_, _ = io.Copy(dst, src)
+		buf := make([]byte, 32*1024)
+		for {
+			_ = src.SetReadDeadline(time.Now().Add(usbADBIdleTimeout))
+			n, rErr := src.Read(buf)
+			if n > 0 {
+				_ = dst.SetWriteDeadline(time.Now().Add(usbADBIdleTimeout))
+				if err := writeFull(dst, buf[:n]); err != nil {
+					break
+				}
+			}
+			if rErr != nil {
+				break
+			}
+		}
 		if tcp, ok := dst.(*net.TCPConn); ok {
 			_ = tcp.CloseWrite()
 		}
@@ -420,6 +468,7 @@ func relayBidirectional(a, b net.Conn) {
 func startUSBADBProxy() {
 	dir := NewUSBSlotDirectory(defaultUSBSlotMapPath, fallbackUSBDevsPath)
 	proxy := NewUSBADBProxy(defaultADBServerAddr, dir)
+	proxy.autoRearmTCPIP = isADBTCPIPRearmEnabled()
 
 	ln, err := net.Listen("tcp4", usbADBProxyListenAddr)
 	if err != nil {
@@ -428,12 +477,21 @@ func startUSBADBProxy() {
 	}
 	fmt.Printf("[MAXNET-ADB-PROXY] Transparent Multi-ADB TCP Multiplexer listening on %s\n", usbADBProxyListenAddr)
 
+	connSem := make(chan struct{}, maxUSBADBProxyConns)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		go proxy.HandleConn(conn)
+		select {
+		case connSem <- struct{}{}:
+			go func(c net.Conn) {
+				defer func() { <-connSem }()
+				proxy.HandleConn(c)
+			}(conn)
+		default:
+			abortClientConn(conn)
+		}
 	}
 }

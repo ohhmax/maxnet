@@ -21,26 +21,40 @@ if [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || [ "$ACTION" = "change" ]; 
     sysctl -w "net.ipv6.conf.$DEVICENAME.ndisc_notify=1" >/dev/null 2>&1 || true
     ip link set "$DEVICENAME" allmulticast on 2>/dev/null || true
 
-    sleep 1
-    ethtool -K "$DEVICENAME" gro on rx-udp-gro-forwarding off 2>/dev/null || true
-    # Steer xHCI USB 3.0 IRQ to CPU 3 (mask 8), distribute RX SoftIRQ across CPUs 1-3 (mask e, sparing CPU0 ath11k)
-    echo e > "/sys/class/net/$DEVICENAME/queues/rx-0/rps_cpus" 2>/dev/null || true
-    echo 16384 > "/sys/class/net/$DEVICENAME/queues/rx-0/rps_flow_cnt" 2>/dev/null || true
-    echo 8 > "/sys/class/net/$DEVICENAME/queues/tx-0/xps_cpus" 2>/dev/null || true
+    [ -d "/sys/class/net/$DEVICENAME/queues" ] || true
+    ethtool -K "$DEVICENAME" rx-gro-list off rx-udp-gro-forwarding off gro on gso on 2>/dev/null || true
+    _USB_XPS_MASK="8"
+    grep -qiE 'mediatek,mt7986|jiorouter,ax6000-jidu6[0-9j]01' /proc/device-tree/compatible 2>/dev/null && _USB_XPS_MASK="1"
+    # Steer xHCI IRQ & TX XPS to CPU0 (MT7986, sparing mt7915e on CPU3) or CPU3 (IPQ9574, sparing CPU0 WMI/CE).
+    for _rq in "/sys/class/net/$DEVICENAME"/queues/rx-*; do
+        [ -f "$_rq/rps_cpus" ] && echo 6 > "$_rq/rps_cpus" 2>/dev/null || true
+        [ -f "$_rq/rps_flow_cnt" ] && echo 4096 > "$_rq/rps_flow_cnt" 2>/dev/null || true
+    done
+    for _tq in "/sys/class/net/$DEVICENAME"/queues/tx-*; do
+        [ -f "$_tq/xps_cpus" ] && echo "$_USB_XPS_MASK" > "$_tq/xps_cpus" 2>/dev/null || true
+    done
 
-    # CDC-NCM aggregation fallback and QMI raw-ip alignment for high-throughput USB 5G modems
+    # Keep CDC-NCM NTB aggregation strictly inside 16KB (order-2 SKB) with tight 60us timer for lower jitter
     NCM_SYS="/sys/class/net/$DEVICENAME/cdc_ncm"
     if [ -d "$NCM_SYS" ]; then
-        echo 16384 > "$NCM_SYS/tx_max" 2>/dev/null || true
-        echo 16384 > "$NCM_SYS/rx_max" 2>/dev/null || true
-        echo 400 > "$NCM_SYS/tx_timer_usecs" 2>/dev/null || true
+        _cur_min=$(cat "$NCM_SYS/min_tx_pkt" 2>/dev/null || echo 0)
+        _safe_max=15360
+        [ "${_cur_min:-0}" -gt "$_safe_max" ] 2>/dev/null && _safe_max="$_cur_min"
+        echo "$_safe_max" > "$NCM_SYS/tx_max" 2>/dev/null || true
+        echo "$_safe_max" > "$NCM_SYS/rx_max" 2>/dev/null || true
+        echo 60 > "$NCM_SYS/tx_timer_usecs" 2>/dev/null || true
+    fi
+    if [ -d /sys/module/rndis_host/parameters ]; then
+        [ -w /sys/module/rndis_host/parameters/tx_agg_pkts ] && echo 16 > /sys/module/rndis_host/parameters/tx_agg_pkts 2>/dev/null || true
+        [ -w /sys/module/rndis_host/parameters/tx_agg_size ] && echo 15360 > /sys/module/rndis_host/parameters/tx_agg_size 2>/dev/null || true
+        [ -w /sys/module/rndis_host/parameters/tx_agg_us ] && echo 15 > /sys/module/rndis_host/parameters/tx_agg_us 2>/dev/null || true
     fi
     if [ -w "/sys/class/net/$DEVICENAME/qmi/raw_ip" ]; then
         echo Y > "/sys/class/net/$DEVICENAME/qmi/raw_ip" 2>/dev/null || true
     fi
 
     for irq in $(awk -F: '/xhci/{gsub(/ /,"",$1); print $1}' /proc/interrupts 2>/dev/null); do
-        [ -w "/proc/irq/$irq/smp_affinity" ] && echo 8 > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
+        [ -w "/proc/irq/$irq/smp_affinity" ] && echo "$_USB_XPS_MASK" > "/proc/irq/$irq/smp_affinity" 2>/dev/null || true
     done
 
     # Match carrier cellular path MTU (1400/1420) and bounded qlen (1000) to avoid rndis_host NETDEV WATCHDOG TX stalls
@@ -55,17 +69,34 @@ if [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || [ "$ACTION" = "change" ]; 
     esac
     USB_MTU=$(uci -q get "usb_wan.${USB_SEC}.mtu" || uci -q get "network.${NET_SEC:-wan_usb}.mtu" || echo 1400)
     [ -z "$USB_MTU" ] && USB_MTU=1400
-    ip link set "$DEVICENAME" mtu "$USB_MTU" qlen 160 2>/dev/null || ifconfig "$DEVICENAME" mtu "$USB_MTU" txqueuelen 160 2>/dev/null || true
+    ip link set "$DEVICENAME" mtu "$USB_MTU" qlen 1000 2>/dev/null || ifconfig "$DEVICENAME" mtu "$USB_MTU" txqueuelen 1000 2>/dev/null || true
 
-    # Lightweight low-latency SQM without unshaped CAKE ACK-filter overhead
-    tc qdisc replace dev "$DEVICENAME" root fq_codel flows 1024 quantum 1514 noecn 2>/dev/null || true
+    # Lightweight low-latency SQM tuned to live USB MTU without clobbering CAKE
+    if ! tc qdisc show dev "$DEVICENAME" 2>/dev/null | grep -q 'qdisc cake'; then
+        tc qdisc replace dev "$DEVICENAME" root fq_codel limit 2048 flows 1024 quantum "$((USB_MTU + 14))" noecn 2>/dev/null || true
+    fi
 
     # Disable USB autosuspend on controller and root hub (control=on only, avoid deprecated power/level)
     for f in /sys/bus/usb/devices/*/power/control; do echo on > "$f" 2>/dev/null; done
     for f in /sys/bus/usb/devices/*/power/autosuspend; do echo -1 > "$f" 2>/dev/null; done
 
-    # Disable USB 3.0 LPM on Samsung Galaxy device
-    echo "04e8:6864:k" > /sys/module/usbcore/parameters/quirks 2>/dev/null || true
+    # Disable USB 3.0 LPM on Samsung Galaxy devices (append without clobbering existing quirks)
+    if [ -w /sys/module/usbcore/parameters/quirks ]; then
+        if [ -r /usr/lib/maxnet/storage_auth.sh ]; then
+            . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
+        fi
+        for _qk in 04e8:685d:k 04e8:6864:k 04e8:6863:k 04e8:6860:k; do
+            if type append_usb_param_quirk >/dev/null 2>&1; then
+                append_usb_param_quirk /sys/module/usbcore/parameters/quirks "$_qk"
+            else
+                _cur_q=$(cat /sys/module/usbcore/parameters/quirks 2>/dev/null | tr -d ' \t\r\n')
+                case ",${_cur_q}," in
+                    *",${_qk},"*) ;;
+                    *) [ -n "$_cur_q" ] && printf '%s,%s\n' "$_cur_q" "$_qk" > /sys/module/usbcore/parameters/quirks 2>/dev/null || printf '%s\n' "$_qk" > /sys/module/usbcore/parameters/quirks 2>/dev/null || true ;;
+                esac
+            fi
+        done
+    fi
 
     # Re-apply IPv6 sysctls after interface setup before ifup invokes netifd
     sysctl -w "net.ipv6.conf.$DEVICENAME.accept_ra=2" >/dev/null 2>&1 || true
@@ -75,9 +106,13 @@ if [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || [ "$ACTION" = "change" ]; 
     sysctl -w "net.ipv6.conf.$DEVICENAME.proxy_ndp=1" >/dev/null 2>&1 || true
     ip link set "$DEVICENAME" allmulticast on 2>/dev/null || true
 
-    if [ -n "$NET_SEC" ]; then
-        ifup "$NET_SEC" 2>/dev/null || true
-        [ "$NET_SEC" = "wan_usb" ] && ifup wan_usb6 2>/dev/null || true
+    if [ -n "$NET_SEC" ] && { [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ]; }; then
+        (
+            if ubus -t 2 list "network.interface.${NET_SEC}" >/dev/null 2>&1; then
+                ifup "$NET_SEC" 2>/dev/null || true
+                [ "$NET_SEC" = "wan_usb" ] && ifup wan_usb6 2>/dev/null || true
+            fi
+        ) </dev/null >/dev/null 2>&1 &
     fi
 fi
 exit 0

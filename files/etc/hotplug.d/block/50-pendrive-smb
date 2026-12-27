@@ -53,33 +53,46 @@ case "$ACTION" in
         [ -f "/tmp/maxnet_ejected_${DEVNAME}" ] && exit 0
 
         KVER=$(uname -r 2>/dev/null)
+        [ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
+        type apply_persisted_usb_storage_quirks >/dev/null 2>&1 && apply_persisted_usb_storage_quirks || true
         lsmod | grep -q usb_storage || insmod "/lib/modules/${KVER}/usb-storage.ko" 2>/dev/null || modprobe usb-storage 2>/dev/null || true
         lsmod | grep -q fuse || insmod "/lib/modules/${KVER}/fuse.ko" 2>/dev/null || modprobe fuse 2>/dev/null || true
 
         MOUNT_DIR="/mnt/storage/${DEVNAME}"
         ST_LOCK="/tmp/.maxnet_storage.lock"
         _lk=0
+        _got_lock=0
         while ! mkdir "$ST_LOCK" 2>/dev/null; do
+            _pid_lk=$(cat "$ST_LOCK/pid" 2>/dev/null | tr -dc '0-9')
+            if [ -n "$_pid_lk" ] && ! kill -0 "$_pid_lk" 2>/dev/null; then
+                rm -rf "$ST_LOCK" 2>/dev/null || true
+                continue
+            fi
             if [ -f "$ST_LOCK/ts" ]; then
                 _now_lk=$(date +%s 2>/dev/null || echo 0)
                 _ts_lk=$(cat "$ST_LOCK/ts" 2>/dev/null || echo 0)
-                if [ "$_now_lk" -gt 0 ] && [ $((_now_lk - _ts_lk)) -ge 45 ] 2>/dev/null; then
+                if [ "$_now_lk" -gt 0 ] && [ $((_now_lk - _ts_lk)) -ge 60 ] 2>/dev/null; then
                     rm -rf "$ST_LOCK" 2>/dev/null || true
                     continue
                 fi
             fi
             _lk=$((_lk + 1))
-            [ "$_lk" -ge 15 ] && { rm -rf "$ST_LOCK" 2>/dev/null || true; break; }
+            if [ "$_lk" -ge 30 ]; then
+                exit 0
+            fi
             sleep 1
         done
+        _got_lock=1
+        printf '%s\n' "$$" > "$ST_LOCK/pid" 2>/dev/null || true
         date +%s > "$ST_LOCK/ts" 2>/dev/null || true
+        trap '[ "$_got_lock" = "1" ] && [ "$(cat "$ST_LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$ST_LOCK" 2>/dev/null || true' EXIT INT TERM
         # Skip if already mounted elsewhere (e.g. user /etc/config/fstab) or already at target
         if grep -qs " ${MOUNT_DIR} " /proc/mounts; then
-            rm -rf "$ST_LOCK" 2>/dev/null || true
+            [ "$(cat "$ST_LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$ST_LOCK" 2>/dev/null || true
             exit 0
         fi
         if awk -v dev="$DEVPATH" '$1 == dev && index($2, "/mnt/storage/") != 1 && $2 != "/mnt/storage" && $2 != "/mnt/pendrive" { found=1; exit } END { exit !found }' /proc/mounts 2>/dev/null; then
-            rm -rf "$ST_LOCK" 2>/dev/null || true
+            [ "$(cat "$ST_LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$ST_LOCK" 2>/dev/null || true
             [ -x /usr/bin/maxnet_storage_manager.sh ] && /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
             exit 0
         fi
@@ -109,6 +122,12 @@ case "$ACTION" in
             ext2|ext3|ext4)
                 mount -t "$FSTYPE" -o rw,noatime "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || \
                 mount -t ext4 -o rw,noatime "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || true
+                if grep -qs " ${MOUNT_DIR} " /proc/mounts && awk -v mp="$MOUNT_DIR" '$2==mp && $4 ~ /(^|,)ro(,|$)/ {found=1} END{exit !found}' /proc/mounts 2>/dev/null; then
+                    umount "$MOUNT_DIR" 2>/dev/null || true
+                    command -v e2fsck >/dev/null 2>&1 && e2fsck -p "$DEVPATH" >/dev/null 2>&1 || true
+                    mount -t "$FSTYPE" -o rw,noatime "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || \
+                    mount -t ext4 -o rw,noatime "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || true
+                fi
                 ;;
             f2fs)
                 mount -t f2fs -o rw,noatime "$DEVPATH" "$MOUNT_DIR" 2>/dev/null || true
@@ -120,20 +139,17 @@ case "$ACTION" in
 
         if grep -qs " ${MOUNT_DIR} " /proc/mounts; then
             DISK_BASE=$(printf '%s' "$DEVNAME" | sed -E 's/^(sd[a-z]+)[0-9]+$/\1/; s/^(nvme[0-9]+n[0-9]+)p[0-9]+$/\1/')
-            if [ -w "/sys/block/${DISK_BASE}/queue/read_ahead_kb" ]; then
-                echo 2048 > "/sys/block/${DISK_BASE}/queue/read_ahead_kb" 2>/dev/null || true
-            fi
-            if [ -r "/sys/block/${DISK_BASE}/queue/max_hw_sectors_kb" ] && [ -w "/sys/block/${DISK_BASE}/queue/max_sectors_kb" ]; then
-                HW_MAX=$(cat "/sys/block/${DISK_BASE}/queue/max_hw_sectors_kb" 2>/dev/null || echo 120)
-                [ "$HW_MAX" -gt 1024 ] 2>/dev/null && HW_MAX=1024
-                [ "$HW_MAX" -ge 120 ] 2>/dev/null && echo "$HW_MAX" > "/sys/block/${DISK_BASE}/queue/max_sectors_kb" 2>/dev/null || true
+            if type tune_usb_block_device >/dev/null 2>&1; then
+                tune_usb_block_device "$DISK_BASE"
+            elif [ -w "/sys/block/${DISK_BASE}/queue/read_ahead_kb" ]; then
+                echo 512 > "/sys/block/${DISK_BASE}/queue/read_ahead_kb" 2>/dev/null || true
             fi
             chmod 0775 /mnt/storage "$MOUNT_DIR" 2>/dev/null || true
-            rm -rf /tmp/.maxnet_storage.lock 2>/dev/null || true
+            [ "$(cat "$ST_LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$ST_LOCK" 2>/dev/null || true
             [ -x /usr/bin/maxnet_storage_manager.sh ] && /usr/bin/maxnet_storage_manager.sh --update >/dev/null 2>&1 || true
-            logger -t pendrive-smb "Mounted $DEVPATH (${FSTYPE:-auto}) to $MOUNT_DIR (readahead 2048KB)"
+            logger -t pendrive-smb "Mounted $DEVPATH (${FSTYPE:-auto}) to $MOUNT_DIR"
         else
-            rm -rf /tmp/.maxnet_storage.lock 2>/dev/null || true
+            [ "$(cat "$ST_LOCK/pid" 2>/dev/null)" = "$$" ] && rm -rf "$ST_LOCK" 2>/dev/null || true
             rmdir "$MOUNT_DIR" 2>/dev/null || true
         fi
         ;;

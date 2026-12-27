@@ -1,0 +1,124 @@
+<!-- MAXNET Router OS — Panel: acc-firmware | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- DEDICATED FIRMWARE & OS UPDATES ACCORDION -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-firmware">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-firmware')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#38bdf8;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              </div>
+              <span class="acc-main-title">Firmware Updates</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge" id="fwHeaderChannelBadge">OTA</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              
+              <!-- 1. AUTO UPDATE TOGGLE (ON TOP, DEFAULT ENABLED) -->
+              <div class="setting-section-header">Update Settings</div>
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Auto Update</span>
+                  <span class="setting-label-sub" id="autoUpdateSubText">Automatically download, verify, and install tested updates</span>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="autoUpdateToggle" checked onchange="toggleAutoUpdate(this.checked)">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- 1B. BETA TESTER CHANNEL TOGGLE (OPT-IN EARLY GITHUB BUILDS, DEFAULT OFF) -->
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Beta Tester</span>
+                  <span class="setting-label-sub" id="betaTesterSubText">Receive early GitHub builds for testing before public rollout</span>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="betaTesterToggle" onchange="toggleBetaTesterChannel(this.checked)">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- 2. ONLINE FIRMWARE UPDATE STATUS WITH ROUND BUTTON -->
+              <div class="setting-section-header">Firmware Actions</div>
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold" id="fwStatusMainLabel">Firmware Update</span>
+                  <span class="setting-label-sub" id="fwStatusSubtitle">
+                    Installed: <strong id="fwCurrentVerBadge" style="color:var(--text-main); font-family:var(--font-mono);">v2.2.59</strong> &bull; <span id="fwModelVal">MAXNET Gateway AX6000</span>
+                  </span>
+                </div>
+                <div class="setting-control-col" style="display:flex; align-items:center; gap:8px;">
+                  <button type="button" class="round-action-btn" id="btnCheckFwPage" title="Check for Updates" onclick="checkLatestFirmwareUpdate(true)" style="width:34px; height:34px;">
+                    <svg id="iconCheckFwPage" viewBox="0 0 24 24"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- NOTIFICATION ROW WHEN ONLINE UPDATE IS READY -->
+              <div id="rowFwUpgradeAction" class="mn-banner-info" style="display:none;">
+                <div style="display:flex; flex-direction:column; gap:3px;">
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <span class="card-badge" id="fwChannelBadge" style="background:#0284c7; color:#fff; font-weight:800; font-size:10px; padding:2px 7px;">NEW RELEASE</span>
+                    <strong id="fwLatestVerVal" style="font-size:13px; color:#38bdf8; font-family:var(--font-mono);">v2.2.59</strong>
+                  </div>
+                  <span id="fwSysupgradeSub" style="font-size:11.5px; color:var(--text-dim);">
+                    Verified update available (<span id="fwSizeVal">29.40 MB</span>)
+                  </span>
+                </div>
+                <button type="button" class="mh-btn btn-primary" id="btnFwFlashDirect" onclick="openFirmwareFlashModal()" style="min-width:110px; font-weight:800; padding:8px 18px; font-size:12px;">
+                  UPDATE NOW
+                </button>
+              </div>
+
+              <!-- 3. CHOOSE FIRMWARE ROW (CLICK TO SELECT .bin FILE) -->
+              <input type="file" id="manualFwFileInput" accept=".bin" style="display:none;" onchange="onManualFirmwareSelected(event)">
+
+              <div class="setting-row-item setting-clickable-row" id="rowChooseFirmware" onclick="document.getElementById('manualFwFileInput').click()">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Choose Firmware</span>
+                  <span class="setting-label-sub" id="dispFwFileSub">Select local .bin firmware file</span>
+                </div>
+                <div class="setting-control-col" style="display:flex; align-items:center; gap:8px;">
+                  <!-- Green tick / spinner icon -->
+                  <span id="dispFwFileCheckIcon" style="display:none; width:28px; height:28px; border-radius:50%; background:rgba(16,185,129,0.15); color:#10b981; align-items:center; justify-content:center;">
+                    <svg viewBox="0 0 24 24" style="width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:3;"><polyline points="20 6 9 17 4 12"/></svg>
+                  </span>
+                  <svg id="dispFwFileArrow" class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+
+              <!-- 3b. CHOOSE SIGNATURE ROW (REQUIRED DETACHED usign .sig FILE) -->
+              <input type="file" id="manualFwSigInput" accept=".sig" style="display:none;" onchange="onManualFirmwareSigSelected(event)">
+
+              <div class="setting-row-item setting-clickable-row" id="rowChooseFirmwareSig" onclick="document.getElementById('manualFwSigInput').click()">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Choose Signature (.sig)</span>
+                  <span class="setting-label-sub" id="dispFwSigSub">Required usign detached signature file</span>
+                </div>
+                <div class="setting-control-col" style="display:flex; align-items:center; gap:8px;">
+                  <span id="dispFwSigCheckIcon" style="display:none; width:28px; height:28px; border-radius:50%; background:rgba(16,185,129,0.15); color:#10b981; align-items:center; justify-content:center;">
+                    <svg viewBox="0 0 24 24" style="width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:3;"><polyline points="20 6 9 17 4 12"/></svg>
+                  </span>
+                  <svg id="dispFwSigArrow" class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+
+              <!-- 4. UPDATE NOW BUTTON (VISIBLE ONLY AFTER VERIFICATION GREEN TICK) -->
+              <div id="manualFwActionBox" style="display:none; padding-top:6px; padding-bottom:6px;">
+                <button type="button" id="btnManualUpdateNow" onclick="openManualFlashModal()" class="mn-btn mn-btn-primary" style="width:100%; height:42px; margin-top:10px;">
+                  <svg viewBox="0 0 24 24" style="width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:2.3; margin-right:6px;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  UPDATE NOW
+                </button>
+              </div>
+
+            </div>
+          </div>
+        </div>
+

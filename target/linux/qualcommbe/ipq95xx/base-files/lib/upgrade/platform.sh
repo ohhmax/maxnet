@@ -51,12 +51,17 @@ platform_check_image() {
 	local board_clean="${board//,/_}"
 
 	case "$board" in
-	jio,jidu6*11*|jiorouter,ax6000-jidu6*11*)
-		nand_do_platform_check "jio_jidu6911" "$1" || \
+	jio,jidu6811|jiorouter,ax6000-jidu6j11-6811)
 		nand_do_platform_check "jio_jidu6811" "$1" || \
-		nand_do_platform_check "jio_jidu6611" "$1" || \
-		nand_do_platform_check "jio_jidu6411" "$1" || \
-		nand_do_platform_check "jio_jidu6111" "$1" || \
+		nand_do_platform_check "jiorouter_ax6000-jidu6j11-6811" "$1"
+		return $?
+		;;
+	jio,jidu6911|jiorouter,ax6000-jidu6j11-6911)
+		nand_do_platform_check "jio_jidu6911" "$1" || \
+		nand_do_platform_check "jiorouter_ax6000-jidu6j11-6911" "$1"
+		return $?
+		;;
+	jio,jidu6*11*|jiorouter,ax6000-jidu6*11*)
 		nand_do_platform_check "$board_clean" "$1" || \
 		nand_do_platform_check "$board" "$1"
 		return $?
@@ -64,7 +69,8 @@ platform_check_image() {
 	*)
 		if grep -q '"ubi"' /proc/mtd 2>/dev/null; then
 			nand_do_platform_check "$board_clean" "$1" || \
-			nand_do_platform_check "$board" "$1" || return 0
+			nand_do_platform_check "$board" "$1"
+			return $?
 		else
 			return 0
 		fi

@@ -1,16 +1,23 @@
 #!/bin/sh
 # ==============================================================================
-# MAXNET ASYNCHRONOUS OTA WORKER (Zero-Sig, Multi-Gate Verified Sysupgrade)
+# MAXNET Router OS — maxnet_ota_worker
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# ==============================================================================
+# MAXNET ASYNCHRONOUS OTA WORKER (usign-Verified, Multi-Gate Sysupgrade)
 # Downloads, verifies, snapshots fallback config, and executes sysupgrade with:
 # 1. Atomic Lock Guard (prevents concurrent/corrupted OTA runs)
-# 2. HTTPS Mirror Enforcement (no plaintext HTTP OTA)
-# 3. Exact Hardware Board Compatibility Verification
-# 4. Anti-Rollback Guard
-# 5. Pre-Download /tmp RAM/Tmpfs Space Check (image + 24 MB headroom)
-# 6. Minimum Size & Anti-HTML Error Page Check
-# 7. Strict SHA-256 Hash Verification against Manifest
-# 8. Mandatory `sysupgrade -T` Platform Compatibility Validation
-# 9. Pre-Upgrade Config Snapshot (/etc/maxnet_ota_prebackup.tar.gz) & Boot Health Watchdog Flag
+# 2. HTTPS GitHub Allowlist + Hop-by-Hop Redirect Re-Validation
+# 3. Mandatory usign Signature Verification (ALL modes; zero unsigned fallback)
+# 4. Exact Hardware Board Compatibility Verification
+# 5. Anti-Rollback & Minimum Version Guard
+# 6. Pre-Download /tmp RAM/Tmpfs Space Check (image + 24 MB headroom)
+# 7. Exact Size, Minimum Size & Anti-HTML Error Page Check
+# 8. Optional/Required Signed sha256sums Manifest Consistency Check
+# 9. Strict SHA-256 Hash Verification against Manifest
+# 10. Mandatory `sysupgrade -T` Platform Compatibility Validation
+# 11. Pre-Upgrade Config Snapshot (/etc/maxnet_ota_prebackup.tar.gz) & Boot Health Watchdog Flag
 # ==============================================================================
 
 ACTION="$1"
@@ -21,9 +28,18 @@ LATEST_TAG="$5"
 LATEST_BUILD="$6"
 MIN_VER="$7"
 EXPECTED_MODEL="$8"
+SIG_URL="${9:-${MAXNET_OTA_SIG_URL:-}}"
+SUMS_URL="${MAXNET_OTA_SUMS_URL:-}"
+SUMS_SIG_URL="${MAXNET_OTA_SUMS_SIG_URL:-}"
+REQUIRE_MANIFEST="${MAXNET_OTA_REQUIRE_MANIFEST:-0}"
+RELEASE_PUB="/etc/maxnet_release.pub"
 
 STATUS_FILE="/tmp/ota_status.json"
 DL_FILE="/tmp/sysupgrade-download.bin"
+SIG_FILE="/tmp/sysupgrade-download.sig"
+SUMS_FILE="/tmp/sysupgrade-sha256sums"
+SUMS_SIG_FILE="/tmp/sysupgrade-sha256sums.sig"
+HDR_FILE="/tmp/sysupgrade-dl.hdr"
 FINAL_FILE="/tmp/sysupgrade.bin"
 LOG_FILE="/tmp/sysupgrade.log"
 LOCK_DIR="/tmp/maxnet_ota.lock"
@@ -52,10 +68,105 @@ mark_auto_failed() {
 }
 
 cleanup_lock_and_tmp() {
-    rm -f "$DL_FILE" /tmp/sysupgrade-test.log 2>/dev/null || true
+    if [ -n "${CURL_PID:-}" ] && kill -0 "$CURL_PID" 2>/dev/null; then
+        kill "$CURL_PID" 2>/dev/null || true
+    fi
+    rm -f "$DL_FILE" "$SIG_FILE" "$SUMS_FILE" "$SUMS_SIG_FILE" "$HDR_FILE" /tmp/sysupgrade-test.log 2>/dev/null || true
     if [ -f "$LOCK_PID_FILE" ] && [ "$(cat "$LOCK_PID_FILE" 2>/dev/null)" = "$$" ]; then
         rm -rf "$LOCK_DIR" 2>/dev/null || true
     fi
+}
+
+is_allowed_ota_url() {
+    local u="$1" rest host
+    case "$u" in
+        https://*) rest="${u#https://}" ;;
+        *) return 1 ;;
+    esac
+    case "$rest" in
+        ""|/*|*' '*|*'	'*|*\\*) return 1 ;;
+    esac
+    host="${rest%%/*}"
+    host="${host%%\?*}"
+    host="${host%%#*}"
+    case "$host" in
+        *@*|*:*) return 1 ;;
+    esac
+    host=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
+    case "$host" in
+        github.com|objects.githubusercontent.com|raw.githubusercontent.com|release-assets.githubusercontent.com)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# Resolve redirects hop-by-hop and validate every target against the HTTPS GitHub allowlist
+resolve_ota_redirect_url() {
+    local cur="$1" hops=0 max_hops=5 loc code rc
+    RESOLVED_OTA_URL=""
+    while [ "$hops" -lt "$max_hops" ]; do
+        is_allowed_ota_url "$cur" || return 1
+        rm -f "$HDR_FILE" 2>/dev/null || true
+        code=$(curl -sS -I --proto '=https' --max-redirs 0 --connect-timeout 8 --max-time 15 -D "$HDR_FILE" -o /dev/null -w '%{http_code}' -- "$cur" 2>/dev/null || echo "000")
+        rc=$?
+        [ "$rc" -eq 0 ] || return 1
+        case "$code" in
+            200)
+                RESOLVED_OTA_URL="$cur"
+                rm -f "$HDR_FILE" 2>/dev/null || true
+                return 0
+                ;;
+            301|302|303|307|308)
+                loc=$(awk 'tolower($1)=="location:"{sub(/^[Ll][Oo][Cc][Aa][Tt][Ii][Oo][Nn]:[ \t]*/,""); sub(/\r$/,""); print; exit}' "$HDR_FILE" 2>/dev/null || true)
+                rm -f "$HDR_FILE" 2>/dev/null || true
+                [ -n "$loc" ] || return 1
+                case "$loc" in
+                    https://*) cur="$loc" ;;
+                    *) return 1 ;;
+                esac
+                hops=$((hops + 1))
+                ;;
+            *)
+                rm -f "$HDR_FILE" 2>/dev/null || true
+                return 1
+                ;;
+        esac
+    done
+    rm -f "$HDR_FILE" 2>/dev/null || true
+    return 1
+}
+
+download_github_small_file() {
+    local url="$1" dest="$2" max_bytes="$3"
+    local eff_url="" sz=0
+    resolve_ota_redirect_url "$url" || return 1
+    eff_url="$RESOLVED_OTA_URL"
+    curl -f -sS --proto '=https' --max-redirs 0 --retry 2 --connect-timeout 8 --max-time 30 --max-filesize "$max_bytes" -o "$dest" -- "$eff_url" >/dev/null 2>&1 || return 1
+    [ -s "$dest" ] || return 1
+    sz=$(wc -c < "$dest" 2>/dev/null || echo 0)
+    case "$sz" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$sz" -gt 0 ] && [ "$sz" -le "$max_bytes" ] || return 1
+    return 0
+}
+
+version_lt() {
+    awk -v a="$1" -v b="$2" '
+        function norm(v, out, n, i) {
+            gsub(/^[vV]/, "", v)
+            gsub(/[^0-9.].*$/, "", v)
+            n = split(v, out, ".")
+            for (i = 1; i <= 4; i++) out[i] = (i <= n && out[i] != "") ? out[i] + 0 : 0
+        }
+        BEGIN {
+            norm(a, av); norm(b, bv)
+            for (i = 1; i <= 4; i++) {
+                if (av[i] < bv[i]) exit 0
+                if (av[i] > bv[i]) exit 1
+            }
+            exit 1
+        }
+    '
 }
 
 acquire_lock() {
@@ -80,17 +191,61 @@ if ! acquire_lock; then
 fi
 trap cleanup_lock_and_tmp EXIT INT TERM
 
-# 0. Pre-flight URL & Hash Validation (Fail Closed)
-case "$BIN_URL" in
-    https://*) ;;
-    *)
-        set_status "error" 0 "Security error: Firmware download URL missing or non-HTTPS. Upgrade aborted." 0 0
+# 0. Pre-flight URL Allowlist, Mandatory usign Signature Policy & Hash Validation (Fail Closed)
+if ! is_allowed_ota_url "$BIN_URL"; then
+    set_status "error" 0 "Security error: Firmware download URL must use HTTPS on an approved GitHub release host. Upgrade aborted." 0 0
+    exit 1
+fi
+
+if [ -z "$SIG_URL" ] || ! is_allowed_ota_url "$SIG_URL"; then
+    set_status "error" 0 "Security error: A valid HTTPS GitHub firmware signature URL (.sig) is required for all OTA updates. Unsigned firmware rejected." 0 0
+    mark_auto_failed
+    exit 1
+fi
+
+if ! command -v usign >/dev/null 2>&1; then
+    set_status "error" 0 "Security error: usign verifier is missing on this router. Cannot verify firmware signature; upgrade aborted." 0 0
+    mark_auto_failed
+    exit 1
+fi
+
+if [ ! -s "$RELEASE_PUB" ]; then
+    set_status "error" 0 "Security error: Trusted release public key (/etc/maxnet_release.pub) is missing. Upgrade aborted." 0 0
+    mark_auto_failed
+    exit 1
+fi
+
+if [ "$REQUIRE_MANIFEST" = "1" ]; then
+    if [ -z "$SUMS_URL" ] || ! is_allowed_ota_url "$SUMS_URL" || [ -z "$SUMS_SIG_URL" ] || ! is_allowed_ota_url "$SUMS_SIG_URL"; then
+        set_status "error" 0 "Security error: Signed sha256sums manifest and signature URL are required by policy. Upgrade aborted." 0 0
+        mark_auto_failed
         exit 1
-        ;;
-esac
+    fi
+fi
+
+if [ -n "$SUMS_URL" ] && ! is_allowed_ota_url "$SUMS_URL"; then
+    set_status "error" 0 "Security error: Manifest sha256sums URL outside HTTPS GitHub allowlist. Upgrade aborted." 0 0
+    exit 1
+fi
+if [ -n "$SUMS_SIG_URL" ] && ! is_allowed_ota_url "$SUMS_SIG_URL"; then
+    set_status "error" 0 "Security error: Manifest sha256sums.sig URL outside HTTPS GitHub allowlist. Upgrade aborted." 0 0
+    exit 1
+fi
 
 if [ -z "$EXPECTED_SUM" ]; then
     set_status "error" 0 "Security error: Manifest does not provide an expected SHA-256 checksum. Aborting upgrade." 0 0
+    exit 1
+fi
+
+EXP_LOWER=$(echo "$EXPECTED_SUM" | tr 'A-Z' 'a-z' | tr -d ' \r\n\t')
+case "$EXP_LOWER" in
+    *[!0-9a-f]*)
+        set_status "error" 0 "Security error: Expected SHA-256 checksum contains invalid characters. Aborting upgrade." 0 0
+        exit 1
+        ;;
+esac
+if [ "${#EXP_LOWER}" -ne 64 ]; then
+    set_status "error" 0 "Security error: Expected SHA-256 checksum has invalid length (${#EXP_LOWER}). Aborting upgrade." 0 0
     exit 1
 fi
 
@@ -102,13 +257,16 @@ DEV_KEY=""
 case "$BOARD_NAME" in
     *6911*) DEV_KEY="jidu6911" ;;
     *6811*) DEV_KEY="jidu6811" ;;
+    *6711*) DEV_KEY="jidu6711" ;;
     *6611*) DEV_KEY="jidu6611" ;;
     *6411*) DEV_KEY="jidu6411" ;;
     *6111*) DEV_KEY="jidu6111" ;;
+    *6j11*) DEV_KEY="jidu6j11" ;;
     *6401*) DEV_KEY="jidu6401" ;;
     *6801*) DEV_KEY="jidu6801" ;;
     *6601*) DEV_KEY="jidu6601" ;;
     *6701*) DEV_KEY="jidu6701" ;;
+    *6201*) DEV_KEY="jidu6201" ;;
     *6101*) DEV_KEY="jidu6101" ;;
     *6j01*) DEV_KEY="jidu6j01" ;;
     *) DEV_KEY="unknown" ;;
@@ -125,20 +283,41 @@ if [ -n "$EXPECTED_MODEL" ] && [ "$EXPECTED_MODEL" != "unknown" ]; then
 fi
 
 # 2. Anti-Rollback Guard
-CURRENT_BUILD=$(grep '^BUILD=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"' | tr -d "'")
+CURRENT_BUILD=$(grep '^BUILD=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"' | tr -d "'" | tr -d ' \r\n' | sed 's/[^0-9].*//')
 [ -z "$CURRENT_BUILD" ] && CURRENT_BUILD=$(grep -o '#[0-9]*' /etc/banner 2>/dev/null | tr -d '#' | head -n 1)
 case "$CURRENT_BUILD" in ''|*[!0-9]*) CURRENT_BUILD=0 ;; esac
 case "$LATEST_BUILD" in ''|*[!0-9]*) LATEST_BUILD=0 ;; esac
 
-if [ "$LATEST_BUILD" -gt 0 ] && [ "$CURRENT_BUILD" -gt 0 ]; then
+if [ "$CURRENT_BUILD" -gt 0 ]; then
+    if [ "$LATEST_BUILD" -le 0 ]; then
+        set_status "error" 0 "Anti-Rollback Protection: Missing or invalid incoming build number. Upgrade rejected." 0 0
+        mark_auto_failed
+        exit 1
+    fi
     if [ "$LATEST_BUILD" -lt "$CURRENT_BUILD" ]; then
         set_status "error" 0 "Anti-Rollback Protection: Incoming build #$LATEST_BUILD is older than running build #$CURRENT_BUILD. Upgrade rejected." 0 0
+        mark_auto_failed
+        exit 1
+    fi
+    if [ "${MAXNET_OTA_SOURCE:-manual}" = "auto" ] && [ "$LATEST_BUILD" -eq "$CURRENT_BUILD" ]; then
+        set_status "error" 0 "Auto-update skipped: Incoming build #$LATEST_BUILD matches running build #$CURRENT_BUILD." 0 0
+        exit 1
+    fi
+fi
+
+# 2a. Minimum Version Gate (MIN_VER enforcement)
+CURRENT_VER=$(grep '^VERSION=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"' | tr -d "' ")
+[ -z "$CURRENT_VER" ] && CURRENT_VER=$(grep -oE 'v[0-9]+\.[0-9]+(\.[0-9]+)?' /etc/banner 2>/dev/null | head -n 1 | tr -d 'vV')
+if [ -n "$MIN_VER" ] && [ -n "$CURRENT_VER" ]; then
+    if version_lt "$CURRENT_VER" "$MIN_VER"; then
+        set_status "error" 0 "Minimum version gate: Running v${CURRENT_VER} is older than required v${MIN_VER}. Please upgrade incrementally." 0 0
+        mark_auto_failed
         exit 1
     fi
 fi
 
 # 2b. Pre-Download /tmp Tmpfs Space Check (requires firmware size + 24 MB safety headroom)
-rm -f "$DL_FILE" "$FINAL_FILE" "$LOG_FILE" 2>/dev/null || true
+rm -f "$DL_FILE" "$SIG_FILE" "$SUMS_FILE" "$SUMS_SIG_FILE" "$FINAL_FILE" "$LOG_FILE" 2>/dev/null || true
 case "$EXPECTED_SIZE" in ''|*[!0-9]*) EXPECTED_SIZE=0 ;; esac
 EST_BYTES="${EXPECTED_SIZE:-0}"
 [ "$EST_BYTES" -gt 0 ] || EST_BYTES=41943040
@@ -150,30 +329,40 @@ if [ "$TMP_AVAIL_KB" -lt "$REQ_KB" ]; then
     exit 1
 fi
 
-# 3. Download binary with progress monitoring
+# 2c. Resolve redirect target hop-by-hop before downloading firmware image
+EFF_BIN_URL=""
+if ! resolve_ota_redirect_url "$BIN_URL"; then
+    set_status "error" 0 "Security error: Firmware download URL or redirect target failed HTTPS GitHub allowlist verification. Upgrade aborted." 0 0
+    exit 1
+fi
+EFF_BIN_URL="$RESOLVED_OTA_URL"
+
+# 3. Download binary with progress monitoring (no blind redirects)
 set_status "downloading" 5 "Downloading firmware from verified release mirror..." 0 "${EXPECTED_SIZE:-0}"
 
-curl -f -L --retry 3 --connect-timeout 10 --max-time 600 -o "$DL_FILE" "$BIN_URL" >/dev/null 2>&1 &
+curl -f --proto '=https' --max-redirs 0 --retry 3 --connect-timeout 10 --max-time 600 -o "$DL_FILE" -- "$EFF_BIN_URL" >/dev/null 2>&1 &
 CURL_PID=$!
 
 while kill -0 "$CURL_PID" 2>/dev/null; do
     if [ -f "$DL_FILE" ]; then
         CUR_SIZE=$(wc -c < "$DL_FILE" 2>/dev/null || echo 0)
+        case "$CUR_SIZE" in ''|*[!0-9]*) CUR_SIZE=0 ;; esac
         if [ "${EXPECTED_SIZE:-0}" -gt 0 ]; then
-            PCT=$(( (CUR_SIZE * 75) / EXPECTED_SIZE + 5 ))
-            [ "$PCT" -gt 80 ] && PCT=80
-            CUR_MB=$(awk "BEGIN {printf \"%.1f\", $CUR_SIZE/1048576}")
-            TOT_MB=$(awk "BEGIN {printf \"%.1f\", $EXPECTED_SIZE/1048576}")
-            set_status "downloading" "$PCT" "Downloading firmware ($CUR_MB MB / $TOT_MB MB)..." "$CUR_SIZE" "$EXPECTED_SIZE"
+            read -r PCT CUR_MB TOT_MB <<EOF
+$(awk -v c="$CUR_SIZE" -v t="$EXPECTED_SIZE" 'BEGIN { p = int((c * 75.0) / t) + 5; if (p > 80) p = 80; if (p < 5) p = 5; printf "%d %.1f %.1f", p, c/1048576.0, t/1048576.0 }')
+EOF
+            set_status "downloading" "${PCT:-5}" "Downloading firmware (${CUR_MB:-0.0} MB / ${TOT_MB:-0.0} MB)..." "$CUR_SIZE" "$EXPECTED_SIZE"
         else
-            set_status "downloading" 35 "Downloading firmware ($(( CUR_SIZE / 1048576 )) MB)..." "$CUR_SIZE" 0
+            CUR_MB=$(awk -v c="$CUR_SIZE" 'BEGIN { printf "%.1f", c/1048576.0 }')
+            set_status "downloading" 35 "Downloading firmware (${CUR_MB:-0.0} MB)..." "$CUR_SIZE" 0
         fi
     fi
-    sleep 1
+    sleep 3
 done
 
 wait "$CURL_PID"
 CURL_RET=$?
+CURL_PID=""
 
 if [ "$CURL_RET" -ne 0 ] || [ ! -f "$DL_FILE" ]; then
     set_status "error" 0 "Download failed (network timeout or HTTP error code $CURL_RET)" 0 0
@@ -183,6 +372,12 @@ fi
 ACTUAL_SIZE=$(wc -c < "$DL_FILE" 2>/dev/null || echo 0)
 if [ "$ACTUAL_SIZE" -lt 10485760 ]; then
     set_status "error" 0 "Downloaded image is invalid or truncated ($ACTUAL_SIZE bytes)" 0 0
+    mark_auto_failed
+    exit 1
+fi
+
+if [ "${EXPECTED_SIZE:-0}" -gt 0 ] && [ "$ACTUAL_SIZE" -ne "$EXPECTED_SIZE" ]; then
+    set_status "error" 0 "Integrity failure: Firmware size mismatch (expected $EXPECTED_SIZE, got $ACTUAL_SIZE bytes). Upgrade aborted." 0 0
     mark_auto_failed
     exit 1
 fi
@@ -197,11 +392,54 @@ case "$HEAD_TXT" in
         ;;
 esac
 
-# 4. SHA-256 Cryptographic Integrity Verification (Strict Enforcement)
-set_status "verifying" 84 "Verifying SHA-256 cryptographic hash against manifest..." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
+# 4. Mandatory Cryptographic usign Signature Verification (ALL modes; before SHA-256 & flashing)
+set_status "verifying" 84 "Verifying release signature with embedded usign key..." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
+if ! download_github_small_file "$SIG_URL" "$SIG_FILE" 4096; then
+    set_status "error" 0 "Security error: Failed to download valid firmware signature file (.sig). Upgrade aborted." 0 0
+    mark_auto_failed
+    exit 1
+fi
+if ! head -n 1 "$SIG_FILE" 2>/dev/null | grep -q '^untrusted comment:'; then
+    set_status "error" 0 "Security error: Downloaded signature file is malformed. Upgrade aborted." 0 0
+    mark_auto_failed
+    exit 1
+fi
+if ! usign -V -q -p "$RELEASE_PUB" -m "$DL_FILE" -x "$SIG_FILE" >/dev/null 2>&1; then
+    set_status "error" 0 "Security error: Invalid firmware signature! Image failed usign verification and was rejected." 0 0
+    mark_auto_failed
+    exit 1
+fi
 
+# 4b. Signed sha256sums Manifest Consistency Verification (when URLs supplied or required)
+if [ -n "$SUMS_URL" ] || [ -n "$SUMS_SIG_URL" ]; then
+    set_status "verifying" 86 "Verifying signed release sha256sums manifest..." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
+    if [ -z "$SUMS_URL" ] || [ -z "$SUMS_SIG_URL" ]; then
+        set_status "error" 0 "Security error: Incomplete sha256sums manifest URL pair. Upgrade aborted." 0 0
+        mark_auto_failed
+        exit 1
+    fi
+    if ! download_github_small_file "$SUMS_URL" "$SUMS_FILE" 65536 || ! download_github_small_file "$SUMS_SIG_URL" "$SUMS_SIG_FILE" 4096; then
+        set_status "error" 0 "Security error: Failed to download sha256sums manifest or signature. Upgrade aborted." 0 0
+        mark_auto_failed
+        exit 1
+    fi
+    if ! usign -V -q -p "$RELEASE_PUB" -m "$SUMS_FILE" -x "$SUMS_SIG_FILE" >/dev/null 2>&1; then
+        set_status "error" 0 "Security error: sha256sums manifest signature failed usign verification. Upgrade aborted." 0 0
+        mark_auto_failed
+        exit 1
+    fi
+    BIN_BASENAME=$(basename "$BIN_URL")
+    SUMS_DIGEST=$(awk -v f="$BIN_BASENAME" '{ fn=$2; sub(/^\*/, "", fn); if (fn == f) { print tolower($1); exit } }' "$SUMS_FILE" 2>/dev/null)
+    if [ -z "$SUMS_DIGEST" ] || [ "$SUMS_DIGEST" != "$EXP_LOWER" ]; then
+        set_status "error" 0 "Security error: Release manifest sha256sums mismatch for $BIN_BASENAME. Upgrade aborted." 0 0
+        mark_auto_failed
+        exit 1
+    fi
+fi
+
+# 4c. SHA-256 Cryptographic Integrity Verification (Strict Enforcement)
+set_status "verifying" 88 "Verifying SHA-256 cryptographic hash against manifest..." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
 ACTUAL_SUM=$(sha256sum "$DL_FILE" 2>/dev/null | awk '{print $1}')
-EXP_LOWER=$(echo "$EXPECTED_SUM" | tr 'A-Z' 'a-z' | tr -d ' \r\n\t')
 ACT_LOWER=$(echo "$ACTUAL_SUM" | tr 'A-Z' 'a-z' | tr -d ' \r\n\t')
 if [ -z "$ACT_LOWER" ] || [ "$EXP_LOWER" != "$ACT_LOWER" ]; then
     set_status "error" 0 "Integrity failure: SHA-256 mismatch (expected $EXPECTED_SUM, got $ACTUAL_SUM). Aborting flash." 0 0
@@ -227,23 +465,30 @@ fi
 # 6. Pre-Upgrade Known-Good Config Snapshot & Boot Health Watchdog Marker
 if [ "$ACTION" != "flash_clean" ]; then
     set_status "verifying" 94 "Creating known-good config backup & fallback point..." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
-    sysupgrade -b "${PREBACKUP_FILE}.tmp.$$" >/dev/null 2>&1 \
-        && mv -f "${PREBACKUP_FILE}.tmp.$$" "$PREBACKUP_FILE" 2>/dev/null \
-        || rm -f "${PREBACKUP_FILE}.tmp.$$" 2>/dev/null
-    jq -cn --arg prev "$CURRENT_BUILD" --arg target "$LATEST_BUILD" --arg ver "$LATEST_TAG" \
-        --arg src "${MAXNET_OTA_SOURCE:-manual}" --argjson ts "$(date +%s)" \
-        '{prev_build:$prev,target_build:$target,target_ver:$ver,source:$src,ts:$ts}' > "${PENDING_FILE}.tmp.$$" 2>/dev/null \
-        && mv -f "${PENDING_FILE}.tmp.$$" "$PENDING_FILE" 2>/dev/null \
-        || rm -f "${PENDING_FILE}.tmp.$$" 2>/dev/null
+    (
+        umask 077
+        sysupgrade -b "${PREBACKUP_FILE}.tmp.$$" >/dev/null 2>&1 \
+            && chmod 600 "${PREBACKUP_FILE}.tmp.$$" 2>/dev/null \
+            && mv -f "${PREBACKUP_FILE}.tmp.$$" "$PREBACKUP_FILE" 2>/dev/null \
+            || rm -f "${PREBACKUP_FILE}.tmp.$$" 2>/dev/null
+    )
+    (
+        umask 077
+        jq -cn --arg prev "$CURRENT_BUILD" --arg target "$LATEST_BUILD" --arg ver "$LATEST_TAG" \
+            --arg src "${MAXNET_OTA_SOURCE:-manual}" --argjson ts "$(date +%s)" \
+            '{prev_build:$prev,target_build:$target,target_ver:$ver,source:$src,ts:$ts}' > "${PENDING_FILE}.tmp.$$" 2>/dev/null \
+            && chmod 600 "${PENDING_FILE}.tmp.$$" 2>/dev/null \
+            && mv -f "${PENDING_FILE}.tmp.$$" "$PENDING_FILE" 2>/dev/null \
+            || rm -f "${PENDING_FILE}.tmp.$$" 2>/dev/null
+    )
     sync
 fi
 
 mv "$DL_FILE" "$FINAL_FILE"
-chmod +x "$FINAL_FILE"
 rm -f "$FAILED_BUILD_FILE"
 
 if [ "${MAXNET_OTA_DRY_RUN:-0}" = "1" ]; then
-    set_status "verified_dry_run" 100 "Dry run passed: SHA-256 hash, sysupgrade -T, and config fallback verified." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
+    set_status "verified_dry_run" 100 "Dry run passed: usign signature, SHA-256 hash, sysupgrade -T, and config fallback verified." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
     rm -f "$FINAL_FILE" "$PENDING_FILE"
     exit 0
 fi

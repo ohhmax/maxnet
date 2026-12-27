@@ -1,60 +1,73 @@
-# Multi-Gigabit Multi-Core RPS/XPS, GRO, Hardware Offload & IRQ Tuning (MAXNET Optimized)
-sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
-sysctl -w net.core.rps_sock_flow_entries=32768 >/dev/null 2>&1 || true
-sysctl -w net.core.netdev_max_backlog=8192 >/dev/null 2>&1 || true
-sysctl -w net.core.netdev_budget=600 >/dev/null 2>&1 || true
-sysctl -w net.core.netdev_budget_usecs=4000 >/dev/null 2>&1 || true
-sysctl -w net.core.gro_normal_batch=16 >/dev/null 2>&1 || true
-sysctl -w net.core.skb_defer_max=128 >/dev/null 2>&1 || true
-sysctl -w net.core.optmem_max=262144 >/dev/null 2>&1 || true
-sysctl -w net.core.rmem_default=262144 >/dev/null 2>&1 || true
-sysctl -w net.core.wmem_default=262144 >/dev/null 2>&1 || true
-sysctl -w net.core.rmem_max=16777216 >/dev/null 2>&1 || true
-sysctl -w net.core.wmem_max=16777216 >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_rmem="4096 262144 16777216" >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_wmem="4096 262144 16777216" >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_notsent_lowat=131072 >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_fastopen=3 >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_ecn=2 >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_tw_reuse=1 >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_fin_timeout=15 >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_mtu_probing=1 >/dev/null 2>&1 || true
-sysctl -w net.ipv4.tcp_slow_start_after_idle=0 >/dev/null 2>&1 || true
-sysctl -w net.netfilter.nf_flowtable_tcp_timeout=300 >/dev/null 2>&1 || true
-sysctl -w net.netfilter.nf_flowtable_udp_timeout=60 >/dev/null 2>&1 || true
-sysctl -w vm.compaction_proactiveness=50 >/dev/null 2>&1 || true
-sysctl -w vm.extfrag_threshold=200 >/dev/null 2>&1 || true
+# Recover any interrupted atomic operation-mode switch before services settle
+if [ -d /etc/config/.opmode_txn ]; then
+    logger -t maxnet_opmode "Interrupted opmode transaction detected on boot; rolling back /etc/config"
+    for _txf in network dhcp wireless firewall maxnet_mesh; do
+        [ -s "/etc/config/.opmode_txn/$_txf" ] && cp -f "/etc/config/.opmode_txn/$_txf" "/etc/config/$_txf" 2>/dev/null || true
+    done
+    rm -rf /etc/config/.opmode_txn 2>/dev/null || true
+    sync
+    /etc/init.d/network reload >/dev/null 2>&1 || true
+    /etc/init.d/firewall reload >/dev/null 2>&1 || true
+    /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+    /sbin/wifi reload >/dev/null 2>&1 || true
+fi
 
-# Apply LAN reliability, storage & L4 multipath routing
-sysctl -p /etc/sysctl.d/99-lan-reliability.conf 2>/dev/null || true
-[ -f /etc/sysctl.d/99-maxnet-storage.conf ] && sysctl -p /etc/sysctl.d/99-maxnet-storage.conf 2>/dev/null || true
+# Multi-Gigabit Multi-Core RPS/XPS, GRO, Hardware Offload & IRQ Tuning (MAXNET Optimized)
+# Authoritative sysctl values are consolidated in /etc/sysctl.conf (avoid conflicting overrides).
+sysctl -e -p /etc/sysctl.conf >/dev/null 2>&1 || true
+
+# Apply LAN reliability & storage configs (non-conflicting keys only; -e skips absent usb* netdevs)
+sysctl -e -p /etc/sysctl.d/99-lan-reliability.conf 2>/dev/null || true
+[ -f /etc/sysctl.d/99-maxnet-storage.conf ] && sysctl -e -p /etc/sysctl.d/99-maxnet-storage.conf 2>/dev/null || true
 [ -d /sys/class/net/br-lan/bridge ] && echo 0 > /sys/class/net/br-lan/bridge/multicast_snooping 2>/dev/null || true
 
-# Maximize CPU Scaling Governor & fast schedutil ramp for burst throughput
+# Maximize CPU Scaling Governor with balanced schedutil ramp (keeps idle cool)
 for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
     [ -f "$g" ] && echo schedutil > "$g" 2>/dev/null
 done
-[ -w /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us ] && echo 250 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us 2>/dev/null || true
+[ -w /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us ] && echo 1000 > /sys/devices/system/cpu/cpufreq/schedutil/rate_limit_us 2>/dev/null || true
 
-# On fixed-voltage (1.075V) Qualcomm IPQ95xx platforms, set a 1.2 GHz floor to eliminate 936 MHz PLL transition stalls
-if grep -qiE 'qcom,ipq9574|jio,jidu6911|jio,jidu6811' /proc/device-tree/compatible 2>/dev/null; then
-    if grep -qw "1200000" /sys/devices/system/cpu/cpufreq/policy0/scaling_available_frequencies 2>/dev/null; then
-        [ -w /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq ] && echo 1200000 > /sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq 2>/dev/null || true
+# Allow cpufreq idle floor so router stays cool at low load unless user pins governor in tuning JSON
+for _pol in /sys/devices/system/cpu/cpufreq/policy*; do
+    if [ -r "$_pol/cpuinfo_min_freq" ] && [ -w "$_pol/scaling_min_freq" ]; then
+        cat "$_pol/cpuinfo_min_freq" > "$_pol/scaling_min_freq" 2>/dev/null || true
     fi
-fi
+done
 
 # Enforce PCIe Gen3 L0 performance state (disable L0s/L1 wakeup latency on QCN9074 / PCIe radios)
 [ -w /sys/module/pcie_aspm/parameters/policy ] && echo performance > /sys/module/pcie_aspm/parameters/policy 2>/dev/null || true
 
 # Multi-Core RPS, XPS, TX queue depth & UDP GRO forwarding across all netdevs
+_USB_XPS_MASK="8"
+grep -qiE 'mediatek,mt7986|jiorouter,ax6000-jidu6[0-9j]01' /proc/device-tree/compatible 2>/dev/null && _USB_XPS_MASK="1"
 for dev_q in /sys/class/net/*/queues; do
     [ -d "$dev_q" ] || continue
     dev_name="${dev_q#/sys/class/net/}"
     dev_name="${dev_name%/queues}"
-    for q in "$dev_q"/rx-*; do
-        [ -f "$q/rps_cpus" ] && echo f > "$q/rps_cpus" 2>/dev/null || true
-        [ -f "$q/rps_flow_cnt" ] && echo 16384 > "$q/rps_flow_cnt" 2>/dev/null || true
-    done
+    _rps_mask="f"
+    case "$dev_name" in
+        lo|br-*) ;;
+        usb*|ncm*|rndis*|wwan*) _rps_mask="6" ;;
+    esac
+    case "$dev_name" in
+        lo|br-*|tun*|tap*|veth*|tailscale*|wg*)
+            for q in "$dev_q"/rx-*; do
+                [ -f "$q/rps_flow_cnt" ] && echo 0 > "$q/rps_flow_cnt" 2>/dev/null || true
+            done
+            ;;
+        usb*|ncm*|rndis*|wwan*|eth*|lan[0-9]*|wan*|phy*-ap*|phy*-sta*|wlan*|wl*)
+            for q in "$dev_q"/rx-*; do
+                [ -f "$q/rps_cpus" ] && echo "$_rps_mask" > "$q/rps_cpus" 2>/dev/null || true
+                [ -f "$q/rps_flow_cnt" ] && echo 4096 > "$q/rps_flow_cnt" 2>/dev/null || true
+            done
+            ;;
+        *)
+            for q in "$dev_q"/rx-*; do
+                [ -f "$q/rps_cpus" ] && echo "$_rps_mask" > "$q/rps_cpus" 2>/dev/null || true
+                [ -f "$q/rps_flow_cnt" ] && echo 0 > "$q/rps_flow_cnt" 2>/dev/null || true
+            done
+            ;;
+    esac
     tx_cnt=$(ls -d "$dev_q"/tx-* 2>/dev/null | wc -l)
     if [ "$tx_cnt" -ge 4 ]; then
         idx=0
@@ -74,8 +87,11 @@ for dev_q in /sys/class/net/*/queues; do
                 ethtool -K "$dev_name" gro on gso on 2>/dev/null || true
             fi
             ;;
-        usb*)
-            ip link set dev "$dev_name" txqueuelen 160 2>/dev/null || true
+        usb*|ncm*|rndis*|wwan*)
+            for q in "$dev_q"/tx-*; do
+                [ -f "$q/xps_cpus" ] && echo "$_USB_XPS_MASK" > "$q/xps_cpus" 2>/dev/null || true
+            done
+            ip link set dev "$dev_name" txqueuelen 1000 2>/dev/null || true
             command -v ethtool >/dev/null 2>&1 && ethtool -K "$dev_name" rx-gro-list off rx-udp-gro-forwarding off gro on gso on 2>/dev/null || true
             ;;
         phy*|wlan*)
@@ -113,8 +129,9 @@ pin_irqs_by_pattern() {
     done
 }
 
-# Pin USB xHCI controller IRQ to CPU 3 (Mask 0x8)
-pin_irqs_by_pattern 'xhci' "8"
+# Pin USB xHCI controller IRQ: CPU0 (Mask 0x1) on MediaTek MT7986 (avoids collision with mt7915e on CPU3);
+# CPU3 (Mask 0x8) on Qualcomm IPQ9574 (keeps AHB edge WMI/CE IRQs isolated on CPU0).
+pin_irqs_by_pattern 'xhci' "$_USB_XPS_MASK"
 
 # Qualcomm IPQ9574 / QCN9074: Spread EDMA Ethernet rings (Level) & PCI DP_EXT_IRQ rings across cores
 # Keep AHB GIC Edge WMI/REO interrupts (ce*, reo2host*, ppdu-end*) on CPU0 to avoid missed edge IRQs
@@ -122,30 +139,149 @@ pin_irqs_by_pattern 'rxdesc_' "1 2 4 8"
 pin_irqs_by_pattern 'txcmpl_' "1 2 4 8"
 pin_irqs_by_pattern 'DP_EXT_IRQ' "2 4 8"
 
-# MediaTek Filogic MT7986: Isolate 15100000.ethernet queues (CPU1/CPU2) from mt7915e Wi-Fi (CPU3) & WED
+# MediaTek Filogic MT7986: Strictly isolate mt7915e Wi-Fi (CPU3) from Ethernet/WED (CPU1/CPU2)
 pin_irqs_by_pattern '15100000\.ethernet' "2 4"
-pin_irqs_by_pattern 'mt7915e' "8 4"
-pin_irqs_by_pattern 'mtk_eth|wed|mtk_wed|wo_fwdl|wo_irq' "8 2 4"
+pin_irqs_by_pattern 'mt7915e' "8"
+pin_irqs_by_pattern 'mtk_eth|\bwed\b|mtk_wed|wo_fwdl|wo_irq' "4 2"
 
-# Protect essential control-plane and administrative services (uhttpd, dropbear, netifd, hostapd)
+# Protect essential control-plane services without risking kernel OOM deadlock (-1000)
+# Run two quick passes (t+5s and t+20s) to catch late START=99 daemons such as wsdd2
 (
-    sleep 5
-    for p in procd ubusd netifd dnsmasq hostapd wpa_supplicant odhcpd uhttpd dropbear; do
-        for pid in $(pidof "$p" 2>/dev/null); do
-            echo -1000 > "/proc/$pid/oom_score_adj" 2>/dev/null || true
+    for _oom_wait in 5 15; do
+        sleep "$_oom_wait"
+        for p in procd ubusd netifd hostapd wpa_supplicant; do
+            for pid in $(pidof "$p" 2>/dev/null); do
+                echo -500 > "/proc/$pid/oom_score_adj" 2>/dev/null || true
+            done
+        done
+        for p in dnsmasq dropbear odhcpd relayd; do
+            for pid in $(pidof "$p" 2>/dev/null); do
+                echo -200 > "/proc/$pid/oom_score_adj" 2>/dev/null || true
+            done
+        done
+        for p in uhttpd maxnet_wsd; do
+            for pid in $(pidof "$p" 2>/dev/null); do
+                echo -100 > "/proc/$pid/oom_score_adj" 2>/dev/null || true
+            done
+        done
+        # Go/remote-access daemons kept killable before kernel stalls
+        for pid in $(pidof tailscaled 2>/dev/null); do
+            echo 0 > "/proc/$pid/oom_score_adj" 2>/dev/null || true
+        done
+        # Optional background services (wsdd2 included to drop inherited -1000/-500)
+        for p in smbd dufs wsdd2; do
+            for pid in $(pidof "$p" 2>/dev/null); do
+                echo 100 > "/proc/$pid/oom_score_adj" 2>/dev/null || true
+            done
         done
     done
-    # Optional background services
-    for p in tailscaled smbd dufs; do
-        for pid in $(pidof "$p" 2>/dev/null); do
-            echo 200 > "/proc/$pid/oom_score_adj" 2>/dev/null || true
-        done
-    done
-) &
+) </dev/null >/dev/null 2>&1 &
+
+# MediaTek MT7986A boot-time USB recovery (NEVER toggle port disable on an already-enumerated phone,
+# otherwise Android drops USB tethering back to Charging Only right after reboot!).
+if grep -qiE 'mediatek,mt7986|jiorouter,ax6000-jidu6[0-9j]01' /proc/device-tree/compatible 2>/dev/null; then
+    (
+        _has_usb_net() {
+            for _d in /sys/class/net/usb[0-5] /sys/class/net/ncm* /sys/class/net/rndis*; do
+                [ -d "$_d" ] && return 0
+            done
+            return 1
+        }
+        sleep 8
+        if _has_usb_net; then
+            ubus -t 2 list network.interface.wan_usb >/dev/null 2>&1 && /sbin/ifup wan_usb >/dev/null 2>&1 || true
+            ubus -t 2 list network.interface.wan_usb6 >/dev/null 2>&1 && /sbin/ifup wan_usb6 >/dev/null 2>&1 || true
+        else
+            # Check if ANY non-root-hub USB device is already enumerated (e.g., phone waiting for driver/ADB tether)
+            _has_usb_dev=0
+            for _vid in /sys/bus/usb/devices/*/idVendor; do
+                [ -r "$_vid" ] || continue
+                _v=$(cat "$_vid" 2>/dev/null || true)
+                [ -n "$_v" ] && [ "$_v" != "1d6b" ] && { _has_usb_dev=1; break; }
+            done
+            if [ "$_has_usb_dev" -eq 0 ]; then
+                # Truly empty/hung bus after reboot: single gentle port signaling pulse
+                for pdis in /sys/bus/usb/devices/*/usb*-port*/disable; do
+                    [ -w "$pdis" ] && echo 1 > "$pdis" 2>/dev/null || true
+                done
+                sleep 1
+                for pdis in /sys/bus/usb/devices/*/usb*-port*/disable; do
+                    [ -w "$pdis" ] && echo 0 > "$pdis" 2>/dev/null || true
+                done
+            fi
+            # Wait briefly for late driver bind (cdc_ncm/rndis_host) and bring up wan_usb if present
+            sleep 6
+            if _has_usb_net; then
+                ubus -t 2 list network.interface.wan_usb >/dev/null 2>&1 && /sbin/ifup wan_usb >/dev/null 2>&1 || true
+                ubus -t 2 list network.interface.wan_usb6 >/dev/null 2>&1 && /sbin/ifup wan_usb6 >/dev/null 2>&1 || true
+            fi
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+fi
+
+# Re-apply persisted MAXNET kernel tuning overrides if configured
+if [ -s /etc/maxnet_kernel_tuning.json ] && command -v jq >/dev/null 2>&1; then
+    _gov=$(jq -r '.governor // empty' /etc/maxnet_kernel_tuning.json 2>/dev/null)
+    case "$_gov" in
+        performance|schedutil|ondemand|powersave|conservative|userspace)
+            for _gf in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+                [ -w "$_gf" ] && echo "$_gov" > "$_gf" 2>/dev/null || true
+            done
+            ;;
+    esac
+    _aspm=$(jq -r '.pcie_aspm // empty' /etc/maxnet_kernel_tuning.json 2>/dev/null)
+    case "$_aspm" in
+        default|performance|powersave|powersupersave)
+            [ -w /sys/module/pcie_aspm/parameters/policy ] && echo "$_aspm" > /sys/module/pcie_aspm/parameters/policy 2>/dev/null || true
+            ;;
+    esac
+    _tcp=$(jq -r '.tcp_congestion // empty' /etc/maxnet_kernel_tuning.json 2>/dev/null)
+    case "$_tcp" in
+        bbr|cubic|reno|vegas|westwood)
+            sysctl -w "net.ipv4.tcp_congestion_control=$_tcp" >/dev/null 2>&1 || true
+            ;;
+    esac
+    _swp=$(jq -r '.swappiness // empty' /etc/maxnet_kernel_tuning.json 2>/dev/null)
+    case "$_swp" in ''|*[!0-9]*) ;; *) sysctl -w "vm.swappiness=$_swp" >/dev/null 2>&1 || true ;; esac
+fi
 
 # Storage drivers and pendrive auto-mount
 KVER=$(uname -r 2>/dev/null)
 insmod "/lib/modules/${KVER}/usb-storage.ko" 2>/dev/null || modprobe usb-storage 2>/dev/null || true
 insmod "/lib/modules/${KVER}/fuse.ko" 2>/dev/null || modprobe fuse 2>/dev/null || true
+
+# Re-assert repeater input guards & br-lan encrypted DNS guard on boot
+if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
+    . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+    type sync_repeater_fw_guards >/dev/null 2>&1 && sync_repeater_fw_guards >/dev/null 2>&1 || true
+    type sync_encrypted_dns_fw >/dev/null 2>&1 && sync_encrypted_dns_fw >/dev/null 2>&1 || true
+fi
+
+# Start Cloudflared safely (zero argv token leak, low RAM cap) only when both enabled & auto_boot are true
+if [ -x /usr/bin/cloudflared ] && [ -s /etc/maxnet_cloudflared.json ] && command -v jq >/dev/null 2>&1; then
+    if [ "$(jq -r 'if (.enabled == true and .auto_boot == true) then "1" else "0" end' /etc/maxnet_cloudflared.json 2>/dev/null)" = "1" ]; then
+        _cf_mode=$(jq -r '.mode // "token"' /etc/maxnet_cloudflared.json 2>/dev/null)
+        _cf_proto=$(jq -r '.protocol // "auto"' /etc/maxnet_cloudflared.json 2>/dev/null)
+        _cf_eip=$(jq -r '.edge_ip_version // ""' /etc/maxnet_cloudflared.json 2>/dev/null)
+        _cf_qt=$(jq -r '.quick_target // "https://127.0.0.1:443"' /etc/maxnet_cloudflared.json 2>/dev/null)
+        _cf_tok=$(jq -r '.token // ""' /etc/maxnet_cloudflared.json 2>/dev/null)
+        _cf_args="tunnel --no-autoupdate --loglevel warn"
+        case "$_cf_proto" in quic|http2|auto) _cf_args="$_cf_args --protocol $_cf_proto" ;; esac
+        case "$_cf_eip" in 4|6) _cf_args="$_cf_args --edge-ip-version $_cf_eip" ;; esac
+        if [ "$_cf_mode" = "quick" ]; then
+            case "$_cf_qt" in
+                http://*|https://*)
+                    case "$_cf_qt" in *:7681*|*:7682*|*:8080*|*:5001*|*:5037*|*:15600*|*:5354*) _cf_qt="" ;; esac
+                    if [ -n "$_cf_qt" ]; then
+                        case "$_cf_qt" in https://127.0.0.1*|https://localhost*|https://\[::1\]*) _cf_args="$_cf_args --no-tls-verify" ;; esac
+                        ( umask 077; GOGC=25 GOMEMLIMIT=24MiB /usr/bin/cloudflared $_cf_args --url "$_cf_qt" </dev/null >/tmp/cf_quick.log 2>&1 & echo $! > /tmp/cf_quick.pid )
+                    fi
+                    ;;
+            esac
+        elif [ -n "$_cf_tok" ]; then
+            ( umask 077; mkdir -p /etc/cloudflared /var/log; printf '%s' "$_cf_tok" > /etc/cloudflared/token; chmod 600 /etc/cloudflared/token; GOGC=25 GOMEMLIMIT=24MiB /usr/bin/cloudflared $_cf_args --logfile /var/log/cloudflared.log run --token-file /etc/cloudflared/token </dev/null >/dev/null 2>&1 & echo $! > /tmp/cf_token.pid )
+        fi
+    fi
+fi
 
 exit 0

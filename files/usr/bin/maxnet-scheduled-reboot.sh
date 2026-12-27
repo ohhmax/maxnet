@@ -1,4 +1,9 @@
 #!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — maxnet-scheduled-reboot
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
 # Daily reboot scheduler; only acts on explicit persistent UCI enablement.
 CFG_CACHE="/tmp/.maxnet_reboot_cfg.cache"
 ENABLED=""

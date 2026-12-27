@@ -1,0 +1,1841 @@
+<!-- MAXNET Router OS — Shell & Home | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+
+</head>
+<body>
+
+  <!-- ==================== 1. FULL-PAGE MONOCHROME MINIMALIST LOGIN ==================== -->
+  <div id="loginScreen" class="login-screen-shell" style="display:none; height:100dvh; max-height:100dvh; width:100%; flex-direction:column; justify-content:space-between; padding:20px 24px; box-sizing:border-box; overflow:hidden;">
+
+    <!-- TOP BAR -->
+    <div style="display:flex; align-items:center; justify-content:space-between; width:100%; max-width:1160px; margin:0 auto;">
+      <div style="display:flex; align-items:center; gap:10px;">
+        <svg class="topo-brand-logo maxnet-router-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="MAXNET Router Logo" style="width:28px; height:auto; flex-shrink:0;">
+          <g class="router-m-group">
+            <g fill="none" stroke-linecap="round">
+              <circle class="wifi-dot mono-fill" cx="240" cy="144" r="6" />
+              <path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5" />
+              <path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5" />
+              <path class="wifi-arc-3 mono-stroke" d="M 197 101 A 60 60 0 0 1 283 101" stroke-width="6.5" />
+            </g>
+            <rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)" />
+            <rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)" />
+            <path class="mono-fill" d="M 108 248 L 130 112 L 160 112 L 240 196 L 320 112 L 350 112 L 372 248 L 340 248 L 324 148 L 240 230 L 156 148 L 140 248 Z" />
+            <polygon class="cutout-fill" points="107,204 152,177 150,186 105,213" />
+            <path class="data-pulse" d="M 144 126 L 240 214 L 336 126" />
+            <rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19" />
+            <rect class="cutout-fill" x="122" y="259" width="36" height="8" rx="4" />
+            <circle class="cutout-fill led-1" cx="314" cy="263" r="2.8" />
+            <circle class="cutout-fill led-2" cx="327" cy="263" r="2.8" />
+            <circle class="cutout-fill led-3" cx="340" cy="263" r="2.8" />
+            <circle class="cutout-fill led-pwr" cx="356" cy="263" r="4.2" />
+            <rect class="mono-fill" x="128" y="285" width="26" height="4" rx="2" />
+            <rect class="mono-fill" x="326" y="285" width="26" height="4" rx="2" />
+          </g>
+        </svg>
+        <div style="display:flex; flex-direction:column; gap:2px;">
+          <span id="loginDeviceHostTitle" style="font-size:15px; font-weight:900; letter-spacing:1.5px; font-family:var(--font-mono); color:var(--text-main); text-transform:uppercase;">MAXNET</span>
+        </div>
+      </div>
+      <button type="button" onclick="toggleTheme()" class="btn-header-action" title="Toggle Theme" aria-label="Toggle Theme">
+        <svg class="svg-icon" viewBox="0 0 24 24" style="width:14px; height:14px;"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.07" x2="5.64" y2="17.66"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+      </button>
+    </div>
+
+    <!-- CENTER LOGIN MODULE -->
+    <div class="mn-login-card">
+      <div style="text-align:center; margin-bottom:8px; display:flex; flex-direction:column; align-items:center; gap:12px;">
+        <div style="width:64px; height:auto; filter:drop-shadow(0 8px 20px rgba(0,0,0,0.45));">
+          <svg class="maxnet-router-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="MAXNET Gateway">
+            <g class="router-m-group">
+              <g fill="none" stroke-linecap="round">
+                <circle class="wifi-dot mono-fill" cx="240" cy="144" r="6" />
+                <path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5" />
+                <path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5" />
+                <path class="wifi-arc-3 mono-stroke" d="M 197 101 A 60 60 0 0 1 283 101" stroke-width="6.5" />
+              </g>
+              <rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)" />
+              <rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)" />
+              <path class="mono-fill" d="M 108 248 L 130 112 L 160 112 L 240 196 L 320 112 L 350 112 L 372 248 L 340 248 L 324 148 L 240 230 L 156 148 L 140 248 Z" />
+              <polygon class="cutout-fill" points="107,204 152,177 150,186 105,213" />
+              <path class="data-pulse" d="M 144 126 L 240 214 L 336 126" />
+              <rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19" />
+              <rect class="cutout-fill" x="122" y="259" width="36" height="8" rx="4" />
+              <circle class="cutout-fill led-1" cx="314" cy="263" r="2.8" />
+              <circle class="cutout-fill led-2" cx="327" cy="263" r="2.8" />
+              <circle class="cutout-fill led-3" cx="340" cy="263" r="2.8" />
+              <circle class="cutout-fill led-pwr" cx="356" cy="263" r="4.2" />
+              <rect class="mono-fill" x="128" y="285" width="26" height="4" rx="2" />
+              <rect class="mono-fill" x="326" y="285" width="26" height="4" rx="2" />
+            </g>
+          </svg>
+        </div>
+        <h2 style="font-size:20px; font-weight:900; font-family:var(--font-mono); color:var(--text-main); margin:0; letter-spacing:1px; text-transform:uppercase;">Login</h2>
+      </div>
+
+      <div id="loginErrMsg" class="mn-alert-danger" style="display:none; text-align:center;"></div>
+
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <div class="mh-form-group" style="margin:0;">
+          <label class="mh-label" for="loginUser" style="font-size:10px; text-transform:uppercase; letter-spacing:0.8px;">Username</label>
+          <input type="text" class="mh-input" id="loginUser" name="username" aria-label="Username" value="root" autocomplete="username" style="width:100%; box-sizing:border-box;">
+        </div>
+        <div class="mh-form-group" style="margin:0;">
+          <label class="mh-label" for="loginPass" style="font-size:11px; text-transform:uppercase; letter-spacing:0.7px;">Password</label>
+          <div class="pppoe-password-input-wrap">
+            <input type="password" class="mh-input" id="loginPass" name="password" aria-label="Password" placeholder="Enter password" autocomplete="current-password" onkeydown="if(event.key==='Enter')submitLogin()" style="width:100%; box-sizing:border-box;">
+            <button type="button" class="pppoe-password-reveal" onclick="const i=document.getElementById('loginPass'); if(i){i.type=i.type==='password'?'text':'password';}" title="Show password" aria-label="Show password">
+              <svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+          <div id="loginRootPassHint" style="display:none; color:var(--mn-warn); font-size:11px; line-height:1.45; margin-top:6px;">First-time setup: create a root password (minimum 8 characters) to unlock WebUI and SSH.</div>
+        </div>
+        <div class="mh-form-group" id="loginConfirmPassGroup" style="display:none; margin:0;">
+          <label class="mh-label" for="loginPassConfirm" style="font-size:11px; text-transform:uppercase; letter-spacing:0.7px;">Confirm Password</label>
+          <div class="pppoe-password-input-wrap">
+            <input type="password" class="mh-input" id="loginPassConfirm" name="password_confirm" aria-label="Confirm Password" placeholder="Re-enter password" autocomplete="new-password" onkeydown="if(event.key==='Enter')submitLogin()" style="width:100%; box-sizing:border-box;">
+            <button type="button" class="pppoe-password-reveal" onclick="const i=document.getElementById('loginPassConfirm'); if(i){i.type=i.type==='password'?'text':'password';}" title="Show confirm password" aria-label="Show confirm password">
+              <svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <button class="login-submit-btn" id="btnLogin" onclick="submitLogin()" style="margin-top:4px;">
+        Sign In
+      </button>
+      <p id="loginCertNotice" style="font-size:11px; line-height:1.45; color:var(--text-muted); text-align:center; margin:8px 0 0;">Your browser may warn about this connection because the router uses a self-signed certificate. This is normal for a local router.</p>
+    </div>
+
+    <!-- CLEAN EMPTY FOOTER PLACEHOLDER (NO BOTTOM BAR) -->
+    <div style="display:none;" id="loginFooter">
+      <div id="loginDevicesList"></div>
+      <div id="loginHealthContainer"><span id="loginHealthDot"></span><span id="loginOverallHealthBadge">GOOD</span></div>
+      <div id="loginSnapshotTs"></div>
+    </div>
+
+  </div>
+
+  <!-- ==================== 2. MAIN DASHBOARD VIEWPORT ==================== -->
+  <div class="app-viewport" id="dashboardContainer" style="display:none;">
+
+    <!-- ==================== TAB 1: OVERVIEW ==================== -->
+    <div id="tabOverview" class="tab-page">
+      <div class="usb-bw-container">
+
+        <!-- TOP BAR: Host Brand Meta on Left, Canvas Controls on Right (Zero Canvas Overlap) -->
+        <div class="topo-top-bar" id="persistentTopBar">
+          <div class="topo-brand-meta">
+            <svg class="topo-brand-logo maxnet-router-mark" id="topbarBrandIcon" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="MAXNET Router Logo" style="width:28px; height:auto; flex-shrink:0;">
+              <g class="router-m-group">
+                <g fill="none" stroke-linecap="round">
+                  <circle class="wifi-dot mono-fill" cx="240" cy="144" r="6" />
+                  <path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5" />
+                  <path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5" />
+                  <path class="wifi-arc-3 mono-stroke" d="M 197 101 A 60 60 0 0 1 283 101" stroke-width="6.5" />
+                </g>
+                <rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)" />
+                <rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)" />
+                <path class="mono-fill" d="M 108 248 L 130 112 L 160 112 L 240 196 L 320 112 L 350 112 L 372 248 L 340 248 L 324 148 L 240 230 L 156 148 L 140 248 Z" />
+                <polygon class="cutout-fill" points="107,204 152,177 150,186 105,213" />
+                <path class="data-pulse" d="M 144 126 L 240 214 L 336 126" />
+                <rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19" />
+                <rect class="cutout-fill" x="122" y="259" width="36" height="8" rx="4" />
+                <circle class="cutout-fill led-1" cx="314" cy="263" r="2.8" />
+                <circle class="cutout-fill led-2" cx="327" cy="263" r="2.8" />
+                <circle class="cutout-fill led-3" cx="340" cy="263" r="2.8" />
+                <circle class="cutout-fill led-pwr" cx="356" cy="263" r="4.2" />
+                <rect class="mono-fill" x="128" y="285" width="26" height="4" rx="2" />
+                <rect class="mono-fill" x="326" y="285" width="26" height="4" rx="2" />
+              </g>
+            </svg>
+            <div class="topo-brand-text-col">
+              <span class="topo-brand-title" id="dashBrandTitle">MAXNET</span>
+              <span class="topo-brand-subtitle" id="headerVer">v2.2.59</span>
+            </div>
+          </div>
+
+          <!-- TOPOLOGY CANVAS CONTROLS (RESET + THEME + NOTIFICATIONS + MENU) -->
+          <div class="topo-toolbar" role="toolbar" aria-label="Topology Controls">
+            <button type="button" class="topo-tool-btn" onclick="resetTopologyZoom()" id="btnResetTopoView" title="Reset View (100%)" aria-label="Reset Topology View">
+              <svg viewBox="0 0 24 24" class="topo-tool-icon"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+            </button>
+            <button type="button" class="topo-tool-btn mncw-top-lock-btn" onclick="toggleCustomWidgetsLock()" id="btnCwLockTop" style="display:none;" title="Unlock to edit widgets" aria-label="Toggle widget edit mode" aria-pressed="false">
+              <svg viewBox="0 0 24 24" class="topo-tool-icon"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </button>
+            <button class="topo-tool-btn" onclick="toggleTheme()" id="btnTopoThemeToggle" title="Toggle Theme (Dark / Light)" aria-label="Toggle Theme">
+              <svg viewBox="0 0 24 24" class="topo-tool-icon" id="topoThemeSun" style="display:none;"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+              <svg viewBox="0 0 24 24" class="topo-tool-icon" id="topoThemeMoon"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            </button>
+            <button class="topo-tool-btn" onclick="toggleNotificationCenter()" id="btnTopoNotifications" title="Notifications" aria-label="Notifications" style="position:relative;">
+              <svg viewBox="0 0 24 24" class="topo-tool-icon"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              <span id="topoNotificationBadge" class="topo-badge-count" style="display:none;">0</span>
+            </button>
+            <button class="topo-tool-btn topo-menu-btn" onclick="toggleSettingsMenu()" id="btnTopoMenu" title="Settings" aria-label="Settings">
+              <svg viewBox="0 0 24 24" class="topo-tool-icon"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="topoMainView">
+        <div id="mnCustomCanvas" class="mncw-canvas" aria-label="Custom home widgets canvas"></div>
+        <div id="mnCustomDock" class="mncw-dock" style="display:none;">
+          <button type="button" id="mnCustomAddBtn" class="mncw-fab-add" style="display:none;" onclick="openWidgetLibrary()" title="Add widget" aria-label="Add widget">
+            <span class="mncw-fab-orb" aria-hidden="true"><svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></span>
+            <span class="mncw-fab-lbl">Add Widget</span>
+          </button>
+        </div>
+        <div class="bw-box is-topo-loading" id="topoBwBox">
+          <div id="topoLoadingOverlay" class="topo-loading-overlay" aria-live="polite" aria-label="Loading Topology">
+            <div class="topo-loading-logo">
+              <svg class="maxnet-router-mark" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Loading MAXNET Topology">
+                <g class="router-m-group">
+                  <g fill="none" stroke-linecap="round">
+                    <circle class="wifi-dot mono-fill" cx="240" cy="144" r="6" />
+                    <path class="wifi-arc-1 mono-stroke" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6.5" />
+                    <path class="wifi-arc-2 mono-stroke" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6.5" />
+                    <path class="wifi-arc-3 mono-stroke" d="M 197 101 A 60 60 0 0 1 283 101" stroke-width="6.5" />
+                  </g>
+                  <rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)" />
+                  <rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)" />
+                  <path class="mono-fill" d="M 108 248 L 130 112 L 160 112 L 240 196 L 320 112 L 350 112 L 372 248 L 340 248 L 324 148 L 240 230 L 156 148 L 140 248 Z" />
+                  <polygon class="cutout-fill" points="107,204 152,177 150,186 105,213" />
+                  <path class="data-pulse" d="M 144 126 L 240 214 L 336 126" />
+                  <rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19" />
+                  <rect class="cutout-fill" x="122" y="259" width="36" height="8" rx="4" />
+                  <circle class="cutout-fill led-1" cx="314" cy="263" r="2.8" />
+                  <circle class="cutout-fill led-2" cx="327" cy="263" r="2.8" />
+                  <circle class="cutout-fill led-3" cx="340" cy="263" r="2.8" />
+                  <circle class="cutout-fill led-pwr" cx="356" cy="263" r="4.2" />
+                  <rect class="mono-fill" x="128" y="285" width="26" height="4" rx="2" />
+                  <rect class="mono-fill" x="326" y="285" width="26" height="4" rx="2" />
+                </g>
+              </svg>
+            </div>
+            <div class="topo-loading-meta">
+              <span class="topo-loading-title">MAXNET</span>
+              <span class="topo-loading-sub" id="topoLoadingText">Loading network topology...</span>
+              <div class="topo-loading-bar-wrap">
+                <div class="topo-loading-bar-fill"></div>
+              </div>
+            </div>
+          </div>
+          <svg id="usbBwSvg" role="img" aria-label="End-to-End Multi-Link Bandwidth Pipeline"></svg>
+        </div>
+
+        <!-- REAL-TIME ROUTER TELEMETRY DOCK (0 CPU LOAD, REAL-TIME CPU %, PURE RAM %, ZRAM, AVG TEMP) -->
+        <div class="topo-telemetry-dock" id="topoTelemetryDock">
+          <div class="topo-tele-item" title="CPU Processor Load">
+            <svg style="width:13px;height:13px;stroke:#38bdf8;fill:none;stroke-width:2;" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 6h3M1 9h3m-3 6h3"/></svg>
+            <span>CPU</span>
+            <span class="topo-tele-val" id="topoDockCpu" style="color:#38bdf8;">--%</span>
+          </div>
+          <div class="topo-tele-sep"></div>
+          <div class="topo-tele-item" title="Pure Physical RAM Hardware Usage">
+            <svg style="width:13px;height:13px;stroke:#10b981;fill:none;stroke-width:2;" viewBox="0 0 24 24"><path d="M6 19v-3m4 3v-6m4 3v-2m4 5V5"/><rect x="2" y="3" width="20" height="18" rx="2"/></svg>
+            <span>RAM</span>
+            <span class="topo-tele-val" id="topoDockRam" style="color:#10b981;">--%</span>
+          </div>
+          <div class="topo-tele-sep"></div>
+          <div class="topo-tele-item" title="ZRAM Compressed Dynamic Swap Memory Pool">
+            <svg style="width:13px;height:13px;stroke:#a855f7;fill:none;stroke-width:2;" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+            <span>ZRAM</span>
+            <span class="topo-tele-val" id="topoDockZram" style="color:#a855f7;">--</span>
+          </div>
+          <div class="topo-tele-sep"></div>
+          <div class="topo-tele-item" title="Core SoC Temperature">
+            <svg style="width:13px;height:13px;stroke:#f59e0b;fill:none;stroke-width:2;" viewBox="0 0 24 24"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>
+            <span>TEMP</span>
+            <span class="topo-tele-val" id="topoDockTemp" style="color:#f59e0b;">--°C</span>
+          </div>
+        </div>
+        </div><!-- /topoMainView -->
+
+        <!-- ==================== NETWORK OBSERVATORY (ZERO MENU BAR, OVERVIEW-DRIVEN, SETTINGS-MATCHED) ==================== -->
+        <div id="observatoryMainView" class="lo-root obs-shell-root" style="display:none;" aria-label="Network Overview">
+          <div class="obs-shell">
+            <!-- V2RAY DNS SHIELD HONEST NOTICE -->
+            <div id="loDnsNotice" class="obs-notice" style="display:none;"></div>
+
+            <!-- ============ VIEW 1: OVERVIEW (ONLY ENTRY POINT — ZERO MENU BAR, NO HARDWARE MODEL) ============ -->
+            <section id="loViewHome" class="obs-view">
+              <div class="setting-section-header">Internet &amp; Speed</div>
+              <div class="mn-surface-group obs-summary-card">
+                <div class="obs-sum-top">
+                  <div class="obs-sum-left">
+                    <div class="obs-sum-status" id="loNetStatusLine">
+                      <span class="obs-dot"></span><span>Checking internet...</span>
+                    </div>
+                    <div class="obs-sum-model" id="loRouterSub">Home network is ready</div>
+                  </div>
+                  <div class="obs-sum-ping">
+                    <b id="loHeroPingNum">--</b><span>ms</span>
+                  </div>
+                </div>
+
+                <div class="obs-ping-row" id="loPingPills"></div>
+
+                <div class="obs-speed-row">
+                  <div class="obs-spd-item">
+                    <span class="obs-spd-lbl">Download</span>
+                    <b style="color:#10b981;">↓ <span id="loNowRx">0</span> <small>Mbps</small></b>
+                  </div>
+                  <div class="obs-spd-item">
+                    <span class="obs-spd-lbl">Upload</span>
+                    <b style="color:#0ea5e9;">↑ <span id="loNowTx">0</span> <small>Mbps</small></b>
+                  </div>
+                  <div class="obs-spd-item">
+                    <span class="obs-spd-lbl">Today</span>
+                    <b id="loTrafficTotal">0 MB</b>
+                  </div>
+                </div>
+
+                <div class="obs-chart-toolbar">
+                  <span class="obs-muted" id="loTrafficSub">Collecting speed data...</span>
+                  <div class="obs-seg" id="loRangeSeg">
+                    <button type="button" class="is-active" data-lo-range="live" onclick="setObsRange('live')">Live</button>
+                    <button type="button" data-lo-range="1h" onclick="setObsRange('1h')">1h</button>
+                    <button type="button" data-lo-range="24h" onclick="setObsRange('24h')">24h</button>
+                  </div>
+                </div>
+
+                <div class="obs-main-chart-wrap">
+                  <svg id="loTrafficChart" viewBox="0 0 760 180" preserveAspectRatio="none"></svg>
+                </div>
+                <div class="obs-axis-times" id="loAxisTimes"></div>
+              </div>
+
+              <div class="setting-section-header">Explore</div>
+              <div class="mn-surface-group">
+                <button type="button" class="obs-nav-row" onclick="setObsView('devices')">
+                  <div class="snc-left">
+                    <div class="snc-icon-box" style="color:#10b981;">
+                      <svg viewBox="0 0 24 24"><rect x="2" y="4" width="14" height="10" rx="2"/><path d="M8 14v4M5 18h6"/><rect x="16" y="10" width="6" height="10" rx="1.2"/></svg>
+                    </div>
+                    <div class="snc-info">
+                      <span class="snc-title">Devices</span>
+                      <span class="snc-desc" id="obsRowDevDesc">See connected devices &amp; websites</span>
+                    </div>
+                  </div>
+                  <div class="snc-right">
+                    <span class="obs-row-val" id="obsRowDevVal">0 online</span>
+                    <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </button>
+
+                <button type="button" class="obs-nav-row" onclick="setObsView('live')">
+                  <div class="snc-left">
+                    <div class="snc-icon-box" style="color:#0ea5e9;">
+                      <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                    </div>
+                    <div class="snc-info">
+                      <span class="snc-title">Live Traffic</span>
+                      <span class="snc-desc" id="obsRowLiveDesc">Apps and websites active right now</span>
+                    </div>
+                  </div>
+                  <div class="snc-right">
+                    <span class="obs-row-val" id="obsRowLiveVal">0 active</span>
+                    <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </button>
+
+                <button type="button" class="obs-nav-row" onclick="setObsView('globe')">
+                  <div class="snc-left">
+                    <div class="snc-icon-box" style="color:#8b5cf6;">
+                      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+                    </div>
+                    <div class="snc-info">
+                      <span class="snc-title">World Map</span>
+                      <span class="snc-desc" id="obsRowGlobeDesc">Countries receiving your traffic</span>
+                    </div>
+                  </div>
+                  <div class="snc-right">
+                    <span class="obs-row-val" id="obsRowGlobeVal">0</span>
+                    <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </button>
+
+                <button type="button" class="obs-nav-row" onclick="openSettingPage('acc-adblock')">
+                  <div class="snc-left">
+                    <div class="snc-icon-box" style="color:#f59e0b;">
+                      <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                    </div>
+                    <div class="snc-info">
+                      <span class="snc-title">Ad Blocker</span>
+                      <span class="snc-desc" id="obsRowDnsDesc">Block ads, trackers &amp; unwanted sites</span>
+                    </div>
+                  </div>
+                  <div class="snc-right">
+                    <span class="obs-pill" id="loDnsPill">Off</span>
+                    <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </button>
+              </div>
+
+              <div class="setting-section-header">Popular Websites</div>
+              <div class="mn-surface-group obs-pad-sm">
+                <div id="loTopAppsGrid" class="obs-apps-strip">
+                  <div class="obs-empty">Visited websites will show here</div>
+                </div>
+              </div>
+
+              <div class="setting-section-header">Wi-Fi</div>
+              <div class="mn-surface-group" id="loHomeRadios">
+                <div class="obs-empty">Checking Wi-Fi bands...</div>
+              </div>
+
+              <div class="setting-section-header">System</div>
+              <div class="mn-surface-group">
+                <button type="button" class="obs-nav-row" onclick="setObsView('perf')">
+                  <div class="snc-left">
+                    <div class="snc-icon-box" style="color:#06b6d4;">
+                      <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+                    </div>
+                    <div class="snc-info">
+                      <span class="snc-title">Router Health</span>
+                      <span class="snc-desc" id="obsRowSysDesc">CPU, memory &amp; temperature</span>
+                    </div>
+                  </div>
+                  <div class="snc-right">
+                    <span class="obs-row-val" id="loRouterUptime">up --</span>
+                    <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                  </div>
+                </button>
+
+                <div class="obs-static-row">
+                  <div class="snc-left">
+                    <div class="snc-icon-box" style="color:#94a3b8;">
+                      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>
+                    </div>
+                    <div class="snc-info">
+                      <span class="snc-title">Internet IP</span>
+                      <span class="snc-desc" id="obsRowWanDesc">--</span>
+                    </div>
+                  </div>
+                  <div class="snc-right">
+                    <span class="obs-row-val" id="loRouterFoot">MAXNET OS</span>
+                  </div>
+                </div>
+              </div>
+
+              <div id="loApsSection" style="display:none;">
+                <div class="setting-section-header">Connected Routers</div>
+                <div class="mn-surface-group" id="loApsGrid"></div>
+              </div>
+            </section>
+
+            <!-- ============ VIEW 2: LIVE TRAFFIC (FIXED TOP BAR + FIXED SEARCH BAR) ============ -->
+            <section id="loViewLive" class="obs-view obs-has-sticky-search" style="display:none;">
+              <div class="obs-sticky-subbar">
+                <div class="obs-subbar-inner">
+                  <div class="obs-subbar-title-row">
+                    <button type="button" class="settings-back-btn" onclick="setObsView('home')" aria-label="Back">
+                      <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                    </button>
+                    <div class="settings-subnav-divider"></div>
+                    <span class="snc-title" style="flex:1;">Live Traffic</span>
+                    <span class="obs-muted" id="loLiveCountLabel"></span>
+                  </div>
+                  <div class="obs-search-row" style="margin:8px 0 0;">
+                    <input type="text" id="loLiveSearch" class="obs-input" placeholder="Search website, device or country..." oninput="renderObsLiveTable(true)">
+                    <select id="loLiveProto" class="obs-select" onchange="renderObsLiveTable(true)">
+                      <option value="ALL">All</option>
+                      <option value="TCP">TCP</option>
+                      <option value="UDP">UDP</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+              <div class="mn-surface-group">
+                <div id="loLiveList" class="obs-live-list">
+                  <div class="obs-empty">Loading live traffic...</div>
+                </div>
+              </div>
+            </section>
+
+            <!-- ============ VIEW 3: FLOW DETAIL (DEDICATED SECTION — NO POPUP!) ============ -->
+            <section id="loViewFlowDetail" class="obs-view obs-has-sticky-bar" style="display:none;">
+              <div class="obs-sticky-subbar">
+                <div class="obs-subbar-inner">
+                  <div class="obs-subbar-title-row">
+                    <button type="button" class="settings-back-btn" onclick="goBackFromObsFlowDetail()" aria-label="Back">
+                      <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                    </button>
+                    <div class="settings-subnav-divider"></div>
+                    <span class="snc-title" id="obsFlowDetailTitle" style="flex:1;">Connection Detail</span>
+                  </div>
+                </div>
+              </div>
+              <div id="obsFlowDetailBody"></div>
+            </section>
+
+            <!-- ============ VIEW 4: DEVICES (FIXED TOP BAR + FIXED SEARCH BAR) ============ -->
+            <section id="loViewDevices" class="obs-view obs-has-sticky-search-chips" style="display:none;">
+              <div class="obs-sticky-subbar">
+                <div class="obs-subbar-inner">
+                  <div class="obs-subbar-title-row">
+                    <button type="button" class="settings-back-btn" onclick="setObsView('home')" aria-label="Back">
+                      <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                    </button>
+                    <div class="settings-subnav-divider"></div>
+                    <span class="snc-title" style="flex:1;">Devices</span>
+                    <span class="obs-muted" id="loDevCountLabel"></span>
+                  </div>
+                  <div class="obs-search-row" style="margin:8px 0 6px;">
+                    <input type="text" id="loDevicesSearch" class="obs-input" placeholder="Search device name or IP..." oninput="renderObsDevicesView(true)">
+                  </div>
+                  <div class="obs-filter-chips" id="loDevicesFilters" style="margin:0;">
+                    <button type="button" class="is-active" data-lo-df="all" onclick="setObsDevFilter('all')">All</button>
+                    <button type="button" data-lo-df="online" onclick="setObsDevFilter('online')">Online</button>
+                    <button type="button" data-lo-df="offline" onclick="setObsDevFilter('offline')">Offline</button>
+                    <button type="button" data-lo-df="5G" onclick="setObsDevFilter('5G')">5 GHz</button>
+                    <button type="button" data-lo-df="2.4G" onclick="setObsDevFilter('2.4G')">2.4 GHz</button>
+                    <button type="button" data-lo-df="Wired" onclick="setObsDevFilter('Wired')">Wired</button>
+                  </div>
+                </div>
+              </div>
+              <div class="mn-surface-group" id="loDevicesList">
+                <div class="obs-empty">Loading devices...</div>
+              </div>
+            </section>
+
+            <!-- ============ VIEW 5: DEVICE DETAIL (DEDICATED SECTION — NO POPUP!) ============ -->
+            <section id="loViewDeviceDetail" class="obs-view obs-has-sticky-bar" style="display:none;">
+              <div class="obs-sticky-subbar">
+                <div class="obs-subbar-inner">
+                  <div class="obs-subbar-title-row">
+                    <button type="button" class="settings-back-btn" onclick="goBackFromObsDeviceDetail()" aria-label="Back">
+                      <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                    </button>
+                    <div class="settings-subnav-divider"></div>
+                    <span class="snc-title" id="obsDevDetailTitle" style="flex:1;">Device</span>
+                  </div>
+                </div>
+              </div>
+              <div id="obsDevDetailBody"></div>
+            </section>
+
+            <!-- ============ VIEW 6: WI-FI (FIXED BACK BAR) ============ -->
+            <section id="loViewRadios" class="obs-view obs-has-sticky-bar" style="display:none;">
+              <div class="obs-sticky-subbar">
+                <div class="obs-subbar-inner">
+                  <div class="obs-subbar-title-row">
+                    <button type="button" class="settings-back-btn" onclick="setObsView('home')" aria-label="Back">
+                      <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                    </button>
+                    <div class="settings-subnav-divider"></div>
+                    <span class="snc-title" style="flex:1;">Wi-Fi</span>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-section-header">Signal Quality</div>
+              <div class="mn-surface-group obs-pad-md" id="loWifiHealthBody">
+                <div class="obs-empty">Checking Wi-Fi quality...</div>
+              </div>
+              <div class="setting-section-header">Bands &amp; Channels</div>
+              <div id="loRadiosFullGrid" class="obs-radios-stack"></div>
+            </section>
+
+            <!-- ============ VIEW 7: 3D WORLD MAP (FIXED BACK BAR, FLAGS + NAMES, SILKY INERTIA) ============ -->
+            <section id="loViewGlobe" class="obs-view obs-has-sticky-bar" style="display:none;">
+              <div class="obs-sticky-subbar">
+                <div class="obs-subbar-inner">
+                  <div class="obs-subbar-title-row">
+                    <button type="button" class="settings-back-btn" onclick="setObsView('home')" aria-label="Back">
+                      <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                    </button>
+                    <div class="settings-subnav-divider"></div>
+                    <span class="snc-title" style="flex:1;">World Map</span>
+                    <span class="obs-pill" id="mxGlobeCountBadge">0</span>
+                  </div>
+                </div>
+              </div>
+              <div class="mn-surface-group obs-pad-md">
+                <div class="obs-muted" id="mxGlobeOriginSub" style="margin-bottom:6px;">Drag to spin · Tap a country to focus</div>
+                <div class="obs-globe-stage">
+                  <canvas id="mxMainGlobeCanvas"></canvas>
+                </div>
+              </div>
+
+              <div class="setting-section-header">Active Countries</div>
+              <div class="mn-surface-group" id="mxGlobeCountryList">
+                <div class="obs-empty">Finding countries...</div>
+              </div>
+            </section>
+
+            <!-- ============ VIEW 8: ROUTER HEALTH (FIXED BACK BAR) ============ -->
+            <section id="loViewPerf" class="obs-view obs-has-sticky-bar" style="display:none;">
+              <div class="obs-sticky-subbar">
+                <div class="obs-subbar-inner">
+                  <div class="obs-subbar-title-row">
+                    <button type="button" class="settings-back-btn" onclick="setObsView('home')" aria-label="Back">
+                      <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                    </button>
+                    <div class="settings-subnav-divider"></div>
+                    <span class="snc-title" style="flex:1;">Router Health</span>
+                    <div class="obs-seg" id="loPerfRangeSeg">
+                      <button type="button" class="is-active" data-lo-range="live" onclick="setObsRange('live')">Live</button>
+                      <button type="button" data-lo-range="1h" onclick="setObsRange('1h')">1h</button>
+                      <button type="button" data-lo-range="24h" onclick="setObsRange('24h')">24h</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="mn-surface-group obs-pad-md">
+                <div class="obs-perf-kpis" id="loPerfKpis"></div>
+              </div>
+
+              <div class="setting-section-header">CPU Usage</div>
+              <div class="mn-surface-group obs-pad-md">
+                <div class="obs-perf-legend">
+                  <span><i style="background:#06b6d4;"></i>Net</span>
+                  <span><i style="background:#f59e0b;"></i>Wi-Fi</span>
+                  <span><i style="background:#10b981;"></i>VPN</span>
+                  <span><i style="background:#8b5cf6;"></i>CF</span>
+                  <span><i style="background:#eab308;"></i>MAXNET</span>
+                  <span><i style="background:#64748b;"></i>Other</span>
+                </div>
+                <div class="obs-main-chart-wrap" style="height:180px;">
+                  <svg id="loCpuStackedChart" viewBox="0 0 760 180" preserveAspectRatio="none"></svg>
+                </div>
+              </div>
+
+              <div class="setting-section-header">Memory Usage</div>
+              <div class="mn-surface-group obs-pad-md">
+                <div class="obs-row-between" style="margin-bottom:6px;">
+                  <span class="obs-muted">Used RAM</span>
+                  <span class="obs-muted" id="loMemChartMax">--</span>
+                </div>
+                <div class="obs-main-chart-wrap" style="height:125px;">
+                  <svg id="loMemChart" viewBox="0 0 760 125" preserveAspectRatio="none"></svg>
+                </div>
+              </div>
+
+              <div class="setting-section-header">Storage &amp; Limits</div>
+              <div class="mn-surface-group" id="loHealthKvs"></div>
+            </section>
+          </div>
+        </div>
+
+        <!-- DEVICE WEBSITE VISITS & TRAFFIC DRILLDOWN MODAL -->
+        <div id="obsDeviceModalOverlay" class="android-modal-overlay" style="display:none;" onclick="if(event.target===this)closeObsDeviceModal()">
+          <div class="android-modal-card lo-dev-modal">
+            <div class="android-modal-header" style="align-items:center; gap:10px;">
+              <div style="display:flex; align-items:center; gap:10px; min-width:0; flex:1;">
+                <div id="loDevModalIcon"></div>
+                <div style="min-width:0; flex:1;">
+                  <div class="android-modal-title" id="loDevModalName">Device</div>
+                  <div class="android-modal-desc" id="loDevModalSub" style="font-family:var(--font-mono); font-size:11px;"></div>
+                </div>
+              </div>
+              <button type="button" class="round-action-btn" onclick="closeObsDeviceModal()" aria-label="Close" style="width:28px; height:28px; min-width:28px;">
+                <svg viewBox="0 0 24 24" style="width:14px; height:14px;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
+            <div class="android-modal-body" id="loDevModalBody" style="padding:14px 16px; max-height:68vh; overflow-y:auto; display:flex; flex-direction:column; gap:12px;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- BADA RICH FLOATING TOPOLOGY TOOLTIP -->
+    <div id="topoHoverTooltip" class="topo-tooltip" style="display:none;"></div>
+
+    <!-- ==================== TAB 2: SETTINGS ==================== -->
+        <!-- ==================== TAB 2: SETTINGS ==================== -->
+    <div id="tabSettings" class="tab-page" style="display:none;">
+
+      <!-- VIEW 1: SETTINGS HOME VIEW (GRID OF 13 NAV CARDS) -->
+      <div id="settingsHomeView" class="settings-shell">
+
+        <!-- INSTANT SETTINGS SEARCH BAR (WITH BACK BUTTON & DIVIDER) -->
+        <div class="settings-search-wrap">
+          <div class="settings-search-bar">
+            <button type="button" class="settings-back-btn" onclick="switchTab('overview')" title="Back to Topology">
+              <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+            </button>
+            <div class="settings-subnav-divider"></div>
+            <svg class="svg-icon settings-search-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" id="settingsSearchInput" class="settings-search-input" placeholder="Search" oninput="filterSettingsSearch(this.value)">
+            <button type="button" id="settingsSearchClear" class="settings-search-clear" onclick="clearSettingsSearch()" style="display:none;">✕</button>
+          </div>
+        </div>
+
+        <!-- SETTINGS REBOOT REQUIRED BANNER -->
+        <div id="settingsRebootBanner" class="settings-reboot-banner" style="display:none;">
+          <div class="settings-reboot-banner-left">
+            <div class="settings-reboot-banner-icon">
+              <svg viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            </div>
+            <div class="settings-reboot-banner-info">
+              <div class="settings-reboot-banner-title">Restart Required</div>
+              <div class="settings-reboot-banner-sub" id="settingsRebootReason">Some configuration changes require a gateway restart.</div>
+            </div>
+          </div>
+          <div class="settings-reboot-banner-actions">
+            <button type="button" class="settings-reboot-now-btn" onclick="promptPendingRebootModal()">REBOOT NOW</button>
+          </div>
+        </div>
+
+        <!-- SETTINGS NAV TILES GRID -->
+        <div class="settings-grid mn-hub-grid" id="settingsGrid">
+          <div class="mn-hub-section" data-group="Home Screen">
+            <div class="mn-hub-hdr-wrap"><div class="setting-section-header">Home Screen</div></div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-home-view" onclick="openSettingPage('acc-home-view')" data-search="home screen home view default topology custom widgets dashboard canvas background dots transparent layout">
+                <div class="snc-left">
+                  <div class="snc-icon-box" style="color:#38bdf8;">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="3" y1="15" x2="21" y2="15"/></svg>
+                  </div>
+                  <div class="snc-info">
+                    <span class="snc-title">Home Screen</span>
+                    <span class="snc-desc" id="dashModeValSub">Default widget layout</span>
+                  </div>
+                </div>
+                <div class="snc-right" style="gap:8px;">
+                  <span class="card-badge emerald" id="hvModeBadge" style="font-size:9px; padding:2px 7px;">DEFAULT</span>
+                  <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mn-hub-section" data-group="Network &amp; Internet">
+            <div class="mn-hub-hdr-wrap"><div class="setting-section-header">Network &amp; Internet</div></div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-operation-mode" onclick="openSettingPage('acc-operation-mode')" data-search="operation mode router role main mesh node access point ap bridge vlan wisp repeater wireless uplink wifi scan dhcp static">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#10b981;">
+                <svg viewBox="0 0 24 24"><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6.01 18H6M10.01 18H10"/><path d="M15 10v4"/><path d="M17.84 7.17a4 4 0 0 0-5.66 0"/><path d="M20.66 4.34a8 8 0 0 0-11.31 0"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Operation Mode</span>
+                <span class="snc-desc" id="descCardOpMode">Main Router &bull; Switch mode</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-access-points" onclick="openSettingPage('acc-mesh-network')" data-search="mesh network nodes roaming backhaul pairing clients telemetry">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#a855f7;">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2L6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Mesh Nodes</span>
+                <span class="snc-desc" id="descCardAccessPoints">0 Online</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-network" onclick="openSettingPage('acc-network')" data-search="lan wan network interfaces ipv4 ipv6 dhcp gateway ip subnet mask dns nameservers dot doh encrypted dns stubby tls https cloudflare quad9 adguard nextdns lease pool slaac dhcpv6 ula flow offloading acceleration ppe mss mtu wan as lan use wan port as lan 5th lan static custom mac clone link physical ethernet usb0 br-lan">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#38bdf8;">
+                <svg viewBox="0 0 24 24"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">LAN &amp; WAN</span>
+                <span class="snc-desc">IP, DHCP, DNS &amp; WAN</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-usb-wan" onclick="openSettingPage('acc-usb-wan')" data-search="usb tethering multi-device load balancing rndis ncm ecm 4g 5g modem failover watchdog dongle usb0 usb1">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:var(--mn-accent, #10b981);">
+                <svg viewBox="0 0 24 24"><circle cx="10" cy="7" r="1.2"/><circle cx="4" cy="20" r="1.2"/><path d="M4.8 19.2 19 5"/><path d="m21 3-3 1 2 2Z"/><path d="M9.3 7.7 5 12l2 5"/><path d="m10 14 5 2 3.5-3.5"/><path d="m18 12 1-1 1 1-1 1Z"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">USB Tethering</span>
+                <span class="snc-desc">Phones, dongles &amp; Multi-WAN</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-pppoe" onclick="openSettingPage('acc-pppoe')" data-search="pppoe broadband wan lan port isp dialer client server 172.0.0.1 credentials access concentrator ac chap pap pppd">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#06b6d4;">
+                <svg viewBox="0 0 24 24"><rect x="2" y="7" width="6.5" height="9" rx="1.2"/><path d="M4 10v2.2M6.5 10v2.2"/><path d="M3.8 7V4.6h2.9V7"/><rect x="15.5" y="7" width="6.5" height="9" rx="1.2"/><path d="M17.5 10v2.2M20 10v2.2"/><path d="M17.3 7V4.6h2.9V7"/><path d="M5.25 16v2a2.8 2.8 0 0 0 2.8 2.8h7.9a2.8 2.8 0 0 0 2.8-2.8v-2"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">PPPoE Broadband</span>
+                <span class="snc-desc">ISP dialer &amp; server</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-gaming" onclick="openSettingPage('acc-gaming')" data-search="gaming streaming live video call voice qos bufferbloat low ping latency dscp cake fq_codel bbr fastopen ecn rps">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#ec4899;">
+                <svg viewBox="0 0 24 24"><line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><circle cx="15" cy="12" r="0.8" fill="currentColor" stroke="none"/><circle cx="18" cy="10" r="0.8" fill="currentColor" stroke="none"/><path d="M17.32 5H6.68a4 4 0 0 0-3.98 3.59c-.1.8-.7 5.86-.7 7.41a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.41-1.41A2 2 0 0 1 9.83 16h4.34a2 2 0 0 1 1.42.59L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.55-.6-6.61-.7-7.41A4 4 0 0 0 17.32 5z"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Gaming &amp; Streaming</span>
+                <span class="snc-desc">Low-latency QoS &amp; priority</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+            </div>
+          </div>
+          <div class="mn-hub-section" data-group="Wireless &amp; Devices">
+            <div class="mn-hub-hdr-wrap"><div class="setting-section-header">Wireless &amp; Devices</div></div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-wifi" onclick="openSettingPage('acc-wifi')" data-search="wifi wireless hotspot clients stations analytics signal quality noise channel map 2.4ghz 5ghz ssid password wpa2 wpa3 txpower bandwidth devices ap radio">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#10b981;">
+                <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Wi-Fi</span>
+                <span class="snc-desc">2.4 &amp; 5 GHz radios</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-lan-clients" onclick="openSettingPage('acc-lan-clients')" data-search="device manager dhcp clients connected devices leases ip mac ports block hostname allocation">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#10b981;">
+                <svg viewBox="0 0 24 24"><path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-4"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="11" rx="2"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Device Manager</span>
+                <span class="snc-desc">Clients &amp; traffic controls</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-adb-device" onclick="openSettingPage('acc-adb-device')" data-search="adb devices android debugging phone handset hardware controls usb tethering tcpip wireless port forwarding">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#38bdf8;">
+                <svg viewBox="0 0 24 24"><path d="M7 10a5 5 0 0 1 10 0v6a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 7 16z"/><path d="M8.5 4.5 10 6.5M15.5 4.5 14 6.5"/><path d="M4 11v4M20 11v4"/><path d="M10 17.5V21M14 17.5V21"/><line x1="7" y1="12.5" x2="17" y2="12.5"/><circle cx="10" cy="10" r="0.7" fill="currentColor" stroke="none"/><circle cx="14" cy="10" r="0.7" fill="currentColor" stroke="none"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">ADB Devices</span>
+                <span class="snc-desc">USB &amp; LAN Android control</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+            </div>
+          </div>
+          <div class="mn-hub-section" data-group="Monitoring &amp; Analytics">
+            <div class="mn-hub-hdr-wrap"><div class="setting-section-header">Monitoring &amp; Analytics</div></div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-live-traffic" onclick="openSettingPage('acc-live-traffic')" data-search="internet traffic live connections websites domains dns map global world globe 3d earth countries geo flags upload download sort filter real time">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#0ea5e9;">
+                <svg viewBox="0 0 24 24"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Internet Traffic</span>
+                <span class="snc-desc">Live flows, DNS &amp; map</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-sys-info" onclick="openSettingPage('acc-sys-info')" data-search="device health hardware led button gpio usb vbus power kernel system build version ram zram temp storage">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#38bdf8;">
+                <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" ry="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Device &amp; Hardware</span>
+                <span class="snc-desc">Health, LEDs, USB, GPIO &amp; build</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+            </div>
+          </div>
+          <div class="mn-hub-section" data-group="VPN &amp; Remote Access">
+            <div class="mn-hub-hdr-wrap"><div class="setting-section-header">VPN &amp; Remote Access</div></div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-tailscale" onclick="openSettingPage('acc-tailscale')" data-search="tailscale vpn funnel wireguard remote access mesh exit node subnet router auth key cidr magicdns">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#38bdf8;">
+                <svg viewBox="0 0 24 24" fill="currentColor" stroke="none">
+                  <circle cx="6" cy="6" r="2" opacity="0.35"/>
+                  <circle cx="12" cy="6" r="2" opacity="0.35"/>
+                  <circle cx="18" cy="6" r="2" opacity="0.35"/>
+                  <circle cx="6" cy="12" r="2"/>
+                  <circle cx="12" cy="12" r="2"/>
+                  <circle cx="18" cy="12" r="2"/>
+                  <circle cx="6" cy="18" r="2" opacity="0.35"/>
+                  <circle cx="12" cy="18" r="2"/>
+                  <circle cx="18" cy="18" r="2" opacity="0.35"/>
+                </svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Tailscale</span>
+                <span class="snc-desc">Mesh VPN &amp; remote access</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card vpn-card-disabled" id="card-cloudflare" onclick="handleVpnHubCardClick('acc-cloudflare','cloudflared')" data-search="cloudflare cloudflared zero trust argo tunnel warp quick tunnel">
+                <div class="snc-left">
+                  <div class="snc-icon-box" style="color:#f38020;">
+                    <svg viewBox="0 0 24 24" fill="currentColor" stroke="none">
+                      <path d="M16.95 16.5H6.35a3.35 3.35 0 0 1-.4-6.67 4.7 4.7 0 0 1 9.05-1.2 3.35 3.35 0 0 1 4.1 2.75 2.7 2.7 0 0 1-.55 5.12c-.52.08-1.06 0-1.6 0Z"/>
+                      <path d="M21.2 14.3a2.2 2.2 0 0 0-2-1.2h-.3c.05.45.05.92-.05 1.38.45.02.88.24 1.15.6.28.36.32.83.12 1.24-.2.42-.62.68-1.08.68h.75a2.1 2.1 0 0 0 1.41-2.7Z" opacity="0.72"/>
+                    </svg>
+                  </div>
+                  <div class="snc-info">
+                    <span class="snc-title">Cloudflare</span>
+                    <span class="snc-desc" id="cfHubDesc">Not installed</span>
+                  </div>
+                </div>
+                <div class="snc-right">
+                  <button type="button" class="vpn-hub-install-btn" id="cfHubInstallBtn" onclick="event.stopPropagation(); installVpnSuitePkg('cloudflared', this)" title="Install Cloudflare" aria-label="Install Cloudflare">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  </button>
+                  <svg class="snc-arrow" id="cfHubArrow" style="display:none;" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+              <div class="settings-nav-card vpn-card-disabled" id="card-v2ray" onclick="handleVpnHubCardClick('acc-v2ray','v2ray-core')" data-search="v2ray xray vless vmess trojan shadowsocks qr proxy vpn client server">
+                <div class="snc-left">
+                  <div class="snc-icon-box" style="color:#6366f1;">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M3.5 5.5L12 20l8.5-14.5" stroke-width="2.2"/>
+                      <path d="M7.5 5.5L12 13.5l4.5-8" opacity="0.85"/>
+                      <line x1="3.5" y1="5.5" x2="10.2" y2="5.5"/>
+                      <line x1="13.8" y1="5.5" x2="20.5" y2="5.5"/>
+                    </svg>
+                  </div>
+                  <div class="snc-info">
+                    <span class="snc-title">V2Ray</span>
+                    <span class="snc-desc" id="v2rayHubDesc">Not installed</span>
+                  </div>
+                </div>
+                <div class="snc-right">
+                  <button type="button" class="vpn-hub-install-btn" id="v2rayHubInstallBtn" onclick="event.stopPropagation(); installVpnSuitePkg('v2ray-core', this)" title="Install V2Ray" aria-label="Install V2Ray">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  </button>
+                  <svg class="snc-arrow" id="v2rayHubArrow" style="display:none;" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+              <div id="hubInstalledVpnRows" style="display:contents;"></div>
+            </div>
+          </div>
+          <div class="mn-hub-section" data-group="Security &amp; Controls">
+            <div class="mn-hub-hdr-wrap"><div class="setting-section-header">Security &amp; Controls</div></div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-security" onclick="openSettingPage('acc-security')" data-search="security ssh https password login timeout brute force protection">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#f59e0b;">
+                <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Security</span>
+                <span class="snc-desc">Password, HTTPS &amp; SSH</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-firewall" onclick="openSettingPage('acc-firewall')" data-search="firewall ipv6 p2p public nat66 spi ping syn flood flow offload ports">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#f97316;">
+                <svg viewBox="0 0 24 24"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Firewall</span>
+                <span class="snc-desc">Zones, IPv6 &amp; inbound rules</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-adblock" onclick="openSettingPage('acc-adblock')" data-search="ad blocker adblock dns shield trackers malware adult social block website parental schedule">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#f59e0b;">
+                <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11.5" r="3.4"/><line x1="9.6" y1="13.9" x2="14.4" y2="9.1"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Ad Blocker</span>
+                <span class="snc-desc" id="descCardAdblock">DNS ads &amp; tracker shield</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-daypart" onclick="openSettingPage('acc-daypart')" data-search="traffic rules profiles bandwidth speed limit data quota day parting schedule parental control block website time template custom message attempts logs">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#fb7185;">
+                <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2.1" fill="var(--card-bg, #0d1522)"/><circle cx="15" cy="12" r="2.1" fill="var(--card-bg, #0d1522)"/><circle cx="10" cy="18" r="2.1" fill="var(--card-bg, #0d1522)"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Traffic Rules</span>
+                <span class="snc-desc" id="descCardDaypart">Speed, quotas &amp; schedules</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+            </div>
+          </div>
+          <div class="mn-hub-section" data-group="Storage &amp; Software">
+            <div class="mn-hub-hdr-wrap"><div class="setting-section-header">Storage &amp; Software</div></div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-smb-storage" onclick="openSettingPage('acc-smb-storage')" data-search="storage manager samba smb dufs personal cloud nas share usb drive disk mount file sharing windows mac">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#c084fc;">
+                <svg viewBox="0 0 24 24"><line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Storage Manager</span>
+                <span class="snc-desc">Cloud, Samba &amp; USB drives</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-services" onclick="openSettingPage('acc-services')" data-search="service manager services plugins daemons background apps cpu ram zram memory running transmission aria2 nginx caddy adguard third party">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#8b5cf6;">
+                <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Service Manager</span>
+                <span class="snc-desc">Running daemons &amp; RAM</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <span class="card-badge" id="svcHubBadge" style="display:none;">0 RUNNING</span>
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-packages" onclick="openSettingPage('acc-packages')" data-search="package manager packages software opkg apk install uninstall update upgrade repository storage space">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#38bdf8;">
+                <svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Package Manager</span>
+                <span class="snc-desc">Install &amp; remove packages</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+            </div>
+          </div>
+          <div class="mn-hub-section" data-group="Alerts &amp; Notifications">
+            <div class="mn-hub-hdr-wrap"><div class="setting-section-header">Alerts &amp; Notifications</div></div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-notifications" onclick="openSettingPage('acc-notifications')" data-search="notifications alerts logs events errors cpu spike pppoe dhcp new devices firmware updates">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#f59e0b;">
+                <svg viewBox="0 0 24 24"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Notifications</span>
+                <span class="snc-desc">System &amp; device alerts</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-webhooks" onclick="openSettingPage('acc-webhooks')" data-search="webhooks alerts push telegram discord ntfy forward bot token chat id">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#0ea5e9;">
+                <svg viewBox="0 0 24 24"><path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Webhooks</span>
+                <span class="snc-desc">Telegram, Discord &amp; ntfy</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-event-triggers" onclick="openSettingPage('acc-event-triggers')" data-search="event triggers alert routing system webhook cloudflare v2ray notification rules">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#f59e0b;">
+                <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Event Triggers</span>
+                <span class="snc-desc">Alert &amp; webhook routing</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-webui" onclick="openSettingPage('acc-webui')" data-search="interface webui theme accent color dark light appearance scrollbar animations dense lite mode cursor">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#a855f7;">
+                <svg viewBox="0 0 24 24"><circle cx="13.5" cy="6.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="17.5" cy="10.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="8.5" cy="7.5" r="0.8" fill="currentColor" stroke="none"/><circle cx="6.5" cy="12.5" r="0.8" fill="currentColor" stroke="none"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.65-.75 1.65-1.69 0-.44-.18-.83-.44-1.12-.29-.29-.44-.65-.44-1.13a1.64 1.64 0 0 1 1.67-1.66h2c3.05 0 5.55-2.5 5.55-5.55C21.97 6.01 17.46 2 12 2z"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Interface</span>
+                <span class="snc-desc">Themes, colors &amp; layout</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+            </div>
+          </div>
+          <div class="mn-hub-section" data-group="System &amp; Hardware">
+            <div class="mn-hub-hdr-wrap"><div class="setting-section-header">System &amp; Hardware</div></div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-system-time" onclick="openSettingPage('acc-system-time')" data-search="date time clock timezone ntp synchronize router">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#06b6d4;">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Date &amp; Time</span>
+                <span class="snc-desc">Clock, timezone &amp; NTP</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-diagnostics" onclick="openSettingPage('acc-diagnostics')" data-search="network diagnostics quality test gaming streaming video call voice call bufferbloat speed tools ping traceroute ports whois nslookup dns reachability packet loss latency">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#38bdf8;">
+                <svg viewBox="0 0 24 24"><path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M4 6h.01"/><path d="M2.29 9.62A10 10 0 1 0 21.31 8.35"/><path d="M16.24 7.76A6 6 0 1 0 8.23 16.67"/><path d="M12 18h.01"/><path d="M17.99 11.66A6 6 0 0 1 15.77 16.67"/><circle cx="12" cy="12" r="2"/><path d="m13.41 10.59 5.66-5.66"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Network Diagnostics</span>
+                <span class="snc-desc">Ping, trace, ports &amp; DNS</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-logs" onclick="openSettingPage('acc-logs')" data-search="logs system log kernel dmesg logread buffer events daemon syslog real-time">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#06b6d4;">
+                <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">System Logs</span>
+                <span class="snc-desc">Kernel dmesg &amp; logread</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-terminal-cli" onclick="openSettingPage('acc-terminal-cli')" data-search="terminal cli console bash shell root command ssh ttyd execute">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#10b981;">
+                <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Terminal</span>
+                <span class="snc-desc">Root shell console</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-firmware" onclick="openSettingPage('acc-firmware')" data-search="firmware os updates sysupgrade ota ram boot itb flash changelog sha256 version build check update release">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#38bdf8;">
+                <svg viewBox="0 0 24 24"><path d="M12 13v8l-4-4"/><path d="m12 21 4-4"/><path d="M4.39 15.27A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.44 8.28"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Update</span>
+                <span class="snc-desc">OTA firmware &amp; changelog</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-maintenance" onclick="openSettingPage('acc-maintenance')" data-search="maintenance reboot restart shutdown backup restore factory reset logcat dmesg logs">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#ef4444;">
+                <svg viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Maintenance</span>
+                <span class="snc-desc">Reboot, backup &amp; reset</span>
+              </div>
+            </div>
+            <div class="snc-right" style="display:flex; align-items:center; gap:8px;">
+              <span id="maintenanceRebootBadge" class="card-badge red" style="display:none; font-size:10px; font-weight:800; padding:2px 8px; border-radius:6px; animation:rebootPulse 2s infinite ease-in-out;">REBOOT</span>
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-device-info" onclick="openSettingPage('acc-device-info')" data-search="help support report logs guide bug issue developer max mahendra mali firmware build version kernel license source code github telegram">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#8b5cf6;">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Help &amp; Support</span>
+                <span class="snc-desc">Report, guide &amp; credits</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+            </div>
+          </div>
+          <div class="mn-hub-section" data-group="Session">
+            <div class="mn-hub-hdr-wrap"><div class="setting-section-header">Session</div></div>
+            <div class="mn-surface-group">
+              <div class="settings-nav-card" id="card-sessions" onclick="openSettingPage('acc-sessions')" data-search="active sessions devices browsers battery logged in login history revoke logout sign out">
+                <div class="snc-left">
+                  <div class="snc-icon-box" style="color:#10b981;">
+                    <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                  </div>
+                  <div class="snc-info">
+                    <span class="snc-title">Active Sessions</span>
+                    <span class="snc-desc">Logged-in browsers &amp; devices</span>
+                  </div>
+                </div>
+                <div class="snc-right">
+                  <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+              <div class="settings-nav-card snc-logout" id="card-logout" onclick="showLogoutConfirm()" data-search="logout log out sign out exit session terminate disconnect">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:var(--mn-danger);">
+                <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title" style="color:var(--mn-danger);">Log Out</span>
+                <span class="snc-desc">End admin session</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24" style="color:var(--mn-danger);"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- DOCKED FLOATING BAR FOR STAGED CHANGES IN SETTINGS HOME -->
+        <div id="settingsStagedBar" class="settings-staged-docked-bar" style="display:none;">
+          <div class="settings-staged-bar-left">
+            <div class="settings-staged-badge"><span id="settingsStagedCount">0</span></div>
+            <div class="settings-staged-bar-info">
+              <span class="settings-staged-bar-title">Unsaved Changes</span>
+              <span class="settings-staged-bar-sub" id="settingsStagedSummary">Modified settings ready to apply</span>
+            </div>
+          </div>
+          <div class="settings-staged-bar-actions">
+            <button type="button" class="settings-staged-discard-btn" onclick="discardStagedChanges()">Discard</button>
+            <button type="button" class="settings-staged-apply-btn" onclick="applyStagedChanges()">Apply Changes</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW 2: DEDICATED SETTING DETAIL PAGE VIEW -->
+      <div id="settingsDetailPageView" style="display:none;">
+        <!-- STICKY SUB-NAV BAR (CURVED BORDER, TRANSPARENT BG, ICON + TITLE) -->
+        <div class="settings-subnav-wrap">
+        <div class="settings-subnav-bar" id="settingsSubnavBar">
+          <button class="settings-back-btn" onclick="handleSettingsBack()" title="Back">
+            <svg viewBox="0 0 24 24"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+          </button>
+          <div class="settings-subnav-divider"></div>
+          <div class="settings-subnav-title-group">
+            <span class="settings-subnav-icon-wrap">
+              <span id="notifHeaderUnreadBadge" class="notif-header-unread-badge" style="display:none;">0</span>
+              <span id="settingsDetailNavIcon" class="settings-subnav-icon"></span>
+            </span>
+            <span id="settingsDetailNavTitle" class="settings-subnav-title">Settings</span>
+          </div>
+          <div id="trafficTopSearchWrap" class="tr-topbar-search-wrap" style="display:none;">
+            <input type="text" id="settingsTrafficSearch" class="tr-topbar-search-input" placeholder="Search website, device or country..." oninput="renderSettingsTrafficList(true)" autocomplete="off" enterkeyhint="search">
+            <button type="button" class="tr-filter-btn" id="trSortFilterBtn" onclick="openTrafficSortFilterModal()" title="Sort &amp; Filter" aria-label="Sort and filter traffic">
+              <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+              <span class="tr-filter-dot" id="trSortFilterDot" style="display:none;"></span>
+            </button>
+          </div>
+          <div id="notifTopSearchWrap" class="tr-topbar-search-wrap" style="display:none;">
+            <input type="text" id="notifSearchInput" class="tr-topbar-search-input" placeholder="Search IP, MAC, host, service or alert..." oninput="renderNotificationsFeed()" autocomplete="off" enterkeyhint="search">
+            <button type="button" class="tr-filter-btn" id="notifSearchClearBtn" onclick="clearNotifSearch()" style="display:none;" title="Clear search" aria-label="Clear search">
+              <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+          <div id="widgetLibTopSearchWrap" class="tr-topbar-search-wrap" style="display:none;">
+            <input type="text" id="mnWidgetLibSearch" class="tr-topbar-search-input" placeholder="Search widgets..." oninput="filterMnWidgetLib(this.value)" autocomplete="off" enterkeyhint="search">
+            <button type="button" class="tr-filter-btn" id="widgetLibSearchClearBtn" onclick="clearWidgetLibSearch()" style="display:none;" title="Clear search" aria-label="Clear search">
+              <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+          <div id="topoTopSearchWrap" class="tr-topbar-search-wrap" style="display:none;">
+            <input type="text" id="topoDevSearchInput" class="tr-topbar-search-input" placeholder="Search name, IP or MAC..." oninput="onTopoDevSearch(this.value)" autocomplete="off" enterkeyhint="search">
+            <button type="button" class="tr-filter-btn" id="topoDevSearchClear" onclick="onTopoDevSearch('')" style="display:none;" title="Clear search" aria-label="Clear search">
+              <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+          <div id="adbTopSearchWrap" class="tr-topbar-search-wrap" style="display:none;">
+            <input type="text" id="adbTopSearchInput" class="tr-topbar-search-input" placeholder="Search..." oninput="onAdbTopSearch(this.value)" autocomplete="off" enterkeyhint="search">
+            <button type="button" class="tr-filter-btn" id="adbTopSearchClearBtn" onclick="clearAdbTopSearch()" style="display:none;" title="Clear search" aria-label="Clear search">
+              <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+          <div id="dhcpTopSearchWrap" class="tr-topbar-search-wrap" style="display:none;">
+            <input type="text" id="dhcpClientsSearchInput" class="tr-topbar-search-input" placeholder="Search connected devices..." oninput="onSearchClients(this.value)" autocomplete="off" enterkeyhint="search">
+            <button type="button" class="tr-filter-btn" id="dhcpSearchClearBtn" onclick="clearDhcpClientSearch()" style="display:none;" title="Clear search" aria-label="Clear search">
+              <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+            <button type="button" class="tr-filter-btn" id="dhcpClientSortBtn" onclick="openDhcpSortModal()" title="Filter &amp; Sort Devices" aria-label="Filter and Sort Devices">
+              <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+              <span class="tr-filter-dot" id="dhcpSortFilterDot" style="display:none;"></span>
+            </button>
+          </div>
+          <div id="svcTopSearchWrap" class="tr-topbar-search-wrap" style="display:none;">
+            <input type="text" id="svcSearchInput" class="tr-topbar-search-input" placeholder="Search services..." oninput="onSearchServices(this.value)" autocomplete="off" enterkeyhint="search">
+            <button type="button" class="tr-filter-btn" id="svcSearchClearBtn" onclick="clearServiceSearch()" style="display:none;" title="Clear search" aria-label="Clear search">
+              <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+            <button type="button" class="tr-filter-btn" id="svcSortBtn" onclick="openServiceSortModal()" title="Sort Services" aria-label="Sort Services">
+              <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+            </button>
+          </div>
+          <div id="pkgInstalledTopSearchWrap" class="tr-topbar-search-wrap" style="display:none;">
+            <input type="text" id="pkgInstalledSearchInput" class="tr-topbar-search-input" placeholder="Search installed packages..." oninput="onSearchInstalledPackages(this.value)" autocomplete="off" enterkeyhint="search">
+            <button type="button" class="tr-filter-btn" id="pkgInstalledSearchClearBtn" onclick="clearInstalledPkgSearch()" style="display:none;" title="Clear search" aria-label="Clear search">
+              <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+          <div id="pkgInstallTopSearchWrap" class="tr-topbar-search-wrap" style="display:none;">
+            <input type="text" id="pkgSearchInput" class="tr-topbar-search-input" placeholder="Search packages to install..." oninput="handlePackageSearchInput(this.value)" autocomplete="off" enterkeyhint="search">
+            <button type="button" class="tr-filter-btn" id="pkgSearchClearBtn" onclick="clearPackageSearch()" style="display:none;" title="Clear search" aria-label="Clear search">
+              <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+          <div class="settings-subnav-right" id="settingsDetailNavRight" style="margin-left:auto; display:flex; align-items:center; gap:8px;">
+            <div class="settings-page-actions" id="settingsPageActions" style="display:none;">
+              <button type="button" class="settings-page-action" id="settingsSaveAction" onclick="saveCurrentSettingPage()" style="display:none;" title="Save changes" aria-label="Save changes">
+                <svg viewBox="0 0 24 24"><path d="M5 3h12l4 4v14H3V3z"/><path d="M7 3v6h10V3M7 21v-7h10v7"/></svg>
+              </button>
+              <button type="button" class="settings-page-action" id="pppoeSubscriberAddAction" onclick="openSettingModal('pppoe_user_add')" style="display:none;" title="Add subscriber" aria-label="Add subscriber">
+                <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M3 21v-2a6 6 0 0 1 12 0v2M19 8v8M15 12h8"/></svg>
+              </button>
+              <button type="button" class="settings-page-action tr-icon-plain" id="topoSearchToggleAction" onclick="expandTopoTopSearch()" style="display:none; position:relative;" title="Search devices" aria-label="Search devices">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span class="tr-filter-dot" id="topoSearchCollapsedDot" style="display:none;"></span>
+              </button>
+              <div class="topo-more-menu-wrap" id="topoMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="topoMoreMenuAction" onclick="toggleTopoMoreMenu(event)" title="More topology actions" aria-label="More topology actions" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="topoMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none;">
+                  <button type="button" role="menuitem" onclick="closeTopoMoreMenu(); runTopologyAutoDetectNow();">
+                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    <span>Auto-Detect / Reset</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeTopoMoreMenu(); openExportTopologyModal();">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                    <span>Export JSON</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeTopoMoreMenu(); openImportTopologyModal();">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span>Import JSON</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Show World Map</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuShowMap" onchange="updateTopologyPref('showMap', this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Conduit Glow</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuShowGlow" checked onchange="updateTopologyPref('showGlow', this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Wi-Fi Devices</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuShowWifiClients" checked onchange="updateTopologyPref('showWifiClients', this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Show Firewall</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuShowFirewall" onchange="updateTopologyPref('showFirewall', this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Show AdBlock</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuShowAdblock" onchange="updateTopologyPref('showAdblock', this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Link Speeds</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuShowSpeeds" onchange="updateTopologyPref('showSpeeds', this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Latency Badges</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuShowLatency" onchange="updateTopologyPref('showLatency', this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Offline Devices</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuShowOffline" onchange="updateTopologyPref('showOffline', this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Port Pins</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuShowAnchors" onchange="updateTopologyPref('showAnchors', this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Flow Animation</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuAnimFlow" checked onchange="updateTopologyPref('animMode', this.checked ? 'flowing' : 'off')"><span class="toggle-slider"></span></label>
+                  </div>
+                </div>
+              </div>
+              <button type="button" class="settings-page-action tr-icon-plain" id="dhcpSearchToggleAction" onclick="expandDhcpTopSearch()" style="display:none; position:relative;" title="Search devices" aria-label="Search devices">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span class="tr-filter-dot" id="dhcpSearchCollapsedDot" style="display:none;"></span>
+              </button>
+              <button type="button" class="settings-page-action tr-icon-plain" id="svcSearchToggleAction" onclick="expandSvcTopSearch()" style="display:none; position:relative;" title="Search services" aria-label="Search services">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span class="tr-filter-dot" id="svcSearchCollapsedDot" style="display:none;"></span>
+              </button>
+              <button type="button" class="settings-page-action tr-icon-plain" id="pkgSearchToggleAction" onclick="expandPkgTopSearch()" style="display:none; position:relative;" title="Search packages" aria-label="Search packages">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span class="tr-filter-dot" id="pkgSearchCollapsedDot" style="display:none;"></span>
+              </button>
+              <button type="button" class="settings-page-action tr-icon-plain dp-top-del" id="daypartEditorDeleteAction" onclick="confirmDeleteCurrentDaypartTemplate()" style="display:none;" title="Delete profile" aria-label="Delete profile">
+                <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+              </button>
+              <button type="button" class="settings-page-action tr-icon-plain dp-top-save" id="daypartEditorSaveAction" onclick="saveDaypartTemplate()" style="display:none;" title="Save profile" aria-label="Save profile">
+                <svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>
+              </button>
+              <button type="button" class="settings-page-action tr-icon-plain" id="sysInfoRefreshAction" onclick="refreshDeviceAndHealth()" style="display:none;" title="Refresh Device &amp; Hardware" aria-label="Refresh Device and Hardware">
+                <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              </button>
+              <div class="topo-more-menu-wrap" id="sysInfoMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="sysInfoMoreMenuAction" onclick="toggleSysInfoMoreMenu(event)" title="Device Protection &amp; tools" aria-label="Device Protection and tools" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="sysInfoMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:230px;">
+                  <button type="button" role="menuitem" onclick="closeSysInfoMoreMenu(); runProtectionScan();">
+                    <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                    <span>Protection Health Scan</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeSysInfoMoreMenu(); dropRouterRamCaches();">
+                    <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                    <span>Free RAM Cache</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeSysInfoMoreMenu(); exportHealthHistoryJson();">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span>Export 7-Day Log (JSON)</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeSysInfoMoreMenu(); switchDeviceHwTab('settings');">
+                    <svg viewBox="0 0 24 24"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>
+                    <span>Hardware Settings</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeSysInfoMoreMenu(); clearHealthHistory();">
+                    <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                    <span>Reset 7-Day History</span>
+                  </button>
+                </div>
+              </div>
+              <div class="topo-more-menu-wrap" id="dmDetailMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="dmDetailMoreMenuAction" onclick="toggleDmDetailMoreMenu(event)" title="Device actions" aria-label="Device actions" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="dmDetailMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:210px;">
+                  <button type="button" role="menuitem" onclick="closeDmDetailMoreMenu(); queryThisDeviceInDiagnostics();">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="3" x2="12" y2="7"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="3" y1="12" x2="7" y2="12"/><line x1="17" y1="12" x2="21" y2="12"/><circle cx="12" cy="12" r="2"/></svg>
+                    <span>Query This Device</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeDmDetailMoreMenu(); if(window._currentDhcpClientDetail) openDeviceTrafficInSettings(window._currentDhcpClientDetail);">
+                    <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                    <span>View Live Traffic</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeDmDetailMoreMenu(); scanDevicePortsInDiagnostics();">
+                    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <span>Scan Open Ports</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeDmDetailMoreMenu(); const ip=window._currentDhcpClientDetail; if(ip){const dev=(cachedClients||[]).find(x=>x.ip===ip)||{ip}; if(typeof isGatewayDevice==='function' && isGatewayDevice(dev)){showToast('Gateway IP is already static','info');}else{reserveClientStaticLease(dev.ip, dev.mac||'', (typeof getClientHostOrDnsName==='function'?getClientHostOrDnsName(dev):'')||dev.ip);}}">
+                    <svg viewBox="0 0 24 24"><path d="M12 2l3 7h7l-5.5 4 2 7L12 16l-6.5 4 2-7L2 9h7z"/></svg>
+                    <span>Reserve Static IP</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeDmDetailMoreMenu(); const ip=window._currentDhcpClientDetail; if(ip){const dev=(cachedClients||[]).find(x=>x.ip===ip)||{ip}; if(typeof isGatewayDevice==='function' && isGatewayDevice(dev)){showToast('Gateway cannot be restricted','info');}else{switchDmDetailTab('access'); openDmAddTemplateModal(dev.ip, dev.mac||'', (typeof getClientHostOrDnsName==='function'?getClientHostOrDnsName(dev):'')||dev.ip);}}">
+                    <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    <span>Add Template</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeDmDetailMoreMenu(); if(window._currentDhcpClientDetail) copyClientText(window._currentDhcpClientDetail);">
+                    <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span>Copy IP Address</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeDmDetailMoreMenu(); const dev=(cachedClients||[]).find(x=>x.ip===window._currentDhcpClientDetail); if(dev&&dev.mac) copyClientText(dev.mac);">
+                    <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span>Copy MAC Address</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeDmDetailMoreMenu(); if(window._currentDhcpClientDetail) { const dev=(cachedClients||[]).find(x=>x.ip===window._currentDhcpClientDetail)||{ip:window._currentDhcpClientDetail}; renderDhcpClientDetail(dev); }">
+                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    <span>Refresh Device</span>
+                  </button>
+                </div>
+              </div>
+              <div class="topo-more-menu-wrap" id="dhcpMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="dhcpMoreMenuAction" onclick="toggleDhcpMoreMenu(event)" title="Device Manager options" aria-label="Device Manager options" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="dhcpMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:230px;">
+                  <button type="button" role="menuitem" onclick="closeDhcpMoreMenu(); toggleDhcpIndicatorTooltip(event);">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+                    <span>Indicator Guide</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeDhcpMoreMenu(); if (typeof fetchData === 'function') fetchData();">
+                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    <span>Refresh Devices</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeDhcpMoreMenu(); openDmNewDeviceDefaultModal();">
+                    <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg>
+                    <span style="display:flex; flex-direction:column; align-items:flex-start; gap:1px;">
+                      <span>New Device Default</span>
+                      <small id="dhcpMenuDefaultSub" style="font-size:10px; color:var(--text-dim); font-weight:500;">None</small>
+                    </span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeDhcpMoreMenu(); openDhcpSortModal();">
+                    <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+                    <span>Sort &amp; Filter</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Show Offline Devices</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="dhcpMenuShowOffline" checked onchange="toggleDhcpShowOffline(this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Group Online / Offline</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="dhcpMenuGroupStatus" checked onchange="toggleDhcpGroupStatus(this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Auto-Refresh List</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="dhcpMenuAutoRefresh" checked onchange="toggleDhcpAutoRefresh(this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                </div>
+              </div>
+              <div class="topo-more-menu-wrap" id="daypartSettingsBtnWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="daypartSettingsAction" onclick="toggleDaypartSettingsMenu(event)" title="Traffic Rules options" aria-label="Traffic Rules options" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.75" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="daypartSettingsDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:240px;">
+                  <button type="button" role="menuitem" onclick="closeDaypartSettingsMenu(); confirmRestoreDefaultTemplates();">
+                    <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                    <span>Restore MaxNet Templates</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeDaypartSettingsMenu(); openDaypartCAModal();">
+                    <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                    <span>Install CA Certificate</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeDaypartSettingsMenu(); fetchDaypartSettings();">
+                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    <span>Refresh Status</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeDaypartSettingsMenu(); clearDaypartLogs('');">
+                    <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                    <span>Clear Attempt Logs</span>
+                  </button>
+                </div>
+              </div>
+              <button type="button" class="settings-page-action tr-icon-plain" id="trafficSearchToggleAction" onclick="expandTrafficTopSearch()" style="display:none; position:relative;" title="Search traffic" aria-label="Search traffic">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span class="tr-filter-dot" id="trSearchCollapsedDot" style="display:none;"></span>
+              </button>
+              <button type="button" class="settings-page-action tr-icon-plain" id="widgetLibSearchToggleAction" onclick="expandWidgetLibTopSearch()" style="display:none; position:relative;" title="Search widgets" aria-label="Search widgets">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span class="tr-filter-dot" id="widgetLibSearchCollapsedDot" style="display:none;"></span>
+              </button>
+              <div class="topo-more-menu-wrap" id="widgetLibMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="widgetLibMoreMenuAction" onclick="toggleWidgetLibMoreMenu(event)" title="Widget library actions" aria-label="Widget library actions" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.75" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="widgetLibMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:215px;">
+                  <button type="button" role="menuitem" onclick="closeWidgetLibMoreMenu(); goHomeAndEditWidgets();">
+                    <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                    <span>Edit Home Layout</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeWidgetLibMoreMenu(); openSettingPage('acc-topo-layers');">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    <span>Home Screen Settings</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeWidgetLibMoreMenu(); resetAllCustomWidgets();" style="color:#f59e0b;">
+                    <svg viewBox="0 0 24 24" style="stroke:#f59e0b;"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><polyline points="3 3 3 8 8 8"/></svg>
+                    <span>Restore Default Widgets</span>
+                  </button>
+                </div>
+              </div>
+              <button type="button" class="settings-page-action tr-icon-plain" id="notifSearchToggleAction" onclick="expandNotifTopSearch()" style="display:none; position:relative;" title="Search notifications" aria-label="Search notifications">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span class="tr-filter-dot" id="notifSearchCollapsedDot" style="display:none;"></span>
+              </button>
+              <div class="topo-more-menu-wrap" id="notifMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="notifMoreMenuAction" onclick="toggleNotifMoreMenu(event)" title="More options" aria-label="Notification options" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.75" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="notifMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:215px;">
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Browser Alerts</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="notifMenuBrowserPush" onchange="toggleBrowserPushPermission(this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" id="notifMenuMarkAllBtn" onclick="closeNotifMoreMenu(); markAllNotificationsRead();">
+                    <svg viewBox="0 0 24 24"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg>
+                    <span>Mark All Read</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeNotifMoreMenu(); openSettingModal('notif_retention');">
+                    <svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+                    <span id="disp_webui_notif_retention">Alert Retention (50)</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeNotifMoreMenu(); promptClearAllNotifications();">
+                    <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                    <span>Delete All</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeNotifMoreMenu(); openSettingPage('acc-event-triggers');">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    <span>Notification Settings</span>
+                  </button>
+                </div>
+              </div>
+              <div class="topo-more-menu-wrap" id="opModeMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="opModeMoreMenuAction" onclick="toggleOpModeMoreMenu(event)" title="Repeater actions" aria-label="Repeater actions" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.75" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="opModeMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:220px;">
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Auto-Switch Backup</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="opMenuAutoSwitch" checked onchange="setHotspotAutoSwitch(this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeOpModeMoreMenu(); openSettingModal('repeater_password');">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                    <span>Current Wi-Fi Password</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeOpModeMoreMenu(); openSettingPage('acc-wifi');">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    <span>Broadcast Wi-Fi Settings</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeOpModeMoreMenu(); disconnectRepeaterWifi();" style="color:#f87171;">
+                    <svg viewBox="0 0 24 24" style="stroke:#f87171;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    <span>Disconnect Active Wi-Fi</span>
+                  </button>
+                </div>
+              </div>
+              <button type="button" class="settings-page-action tr-icon-plain" id="logsRefreshAction" onclick="refreshLogViewer()" style="display:none;" title="Refresh Logs" aria-label="Refresh Logs">
+                <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              </button>
+              <button type="button" class="settings-page-action tr-icon-plain" id="adbSearchToggleAction" onclick="expandAdbTopSearch()" style="display:none; position:relative;" title="Search" aria-label="Search">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span class="tr-filter-dot" id="adbSearchCollapsedDot" style="display:none;"></span>
+              </button>
+              <div class="topo-more-menu-wrap" id="adbMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="adbMoreMenuAction" onclick="toggleAdbMoreMenu(event)" title="ADB actions" aria-label="ADB actions" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.75" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="adbMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:210px;">
+                  <button type="button" role="menuitem" onclick="closeAdbMoreMenu(); refreshCurrentAdbView();">
+                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    <span id="adbMenuRefreshLabel">Refresh</span>
+                  </button>
+                  <button type="button" role="menuitem" id="adbMenuInstallApkBtn" style="display:none;" onclick="closeAdbMoreMenu(); document.getElementById('adbApkFileInput')?.click();">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                    <span>Install APK</span>
+                  </button>
+                  <button type="button" role="menuitem" id="adbMenuPutFileBtn" style="display:none;" onclick="closeAdbMoreMenu(); document.getElementById('adbPushFileInput')?.click();">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                    <span>Put File</span>
+                  </button>
+                  <div class="topo-menu-divider" id="adbMenuKeysDivider" role="separator"></div>
+                  <button type="button" role="menuitem" id="adbMenuExportKeysBtn" onclick="closeAdbMoreMenu(); exportAdbKeys();">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span>Export .adbmax</span>
+                  </button>
+                  <button type="button" role="menuitem" id="adbMenuImportKeysBtn" onclick="closeAdbMoreMenu(); openImportAdbKeysModal();">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                    <span>Import .adbmax</span>
+                  </button>
+                </div>
+              </div>
+              <div class="topo-more-menu-wrap" id="wifiMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="wifiMoreMenuAction" onclick="toggleWifiMoreMenu(event)" title="Wi-Fi actions" aria-label="Wi-Fi actions" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.75" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="wifiMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:220px;">
+                  <button type="button" role="menuitem" onclick="closeWifiMoreMenu(); refreshWifiAll();">
+                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    <span>Refresh Radar &amp; Clients</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeWifiMoreMenu(); fetchWifiConfig();">
+                    <svg viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+                    <span>Reload Wi-Fi Settings</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeWifiMoreMenu(); openSettingModal('wifi5_runtime_diag');">
+                    <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                    <span>5 GHz Runtime Status</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeWifiMoreMenu(); openWifiHelpGuide();">
+                    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                    <span>Wi-Fi Help Guide</span>
+                  </button>
+                </div>
+              </div>
+              <div class="topo-more-menu-wrap" id="termMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="termMoreMenuAction" onclick="toggleTermMoreMenu(event)" title="Terminal actions" aria-label="Terminal actions" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.75" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="termMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:210px;">
+                  <button type="button" role="menuitem" onclick="closeTermMoreMenu(); clearTerminalScreen();">
+                    <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>
+                    <span>Clear Screen</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeTermMoreMenu(); copyTerminalOutput();">
+                    <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span>Copy Output</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeTermMoreMenu(); adjustTerminalFontSize(-1);">
+                    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+                    <span>Smaller Text</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeTermMoreMenu(); adjustTerminalFontSize(1);">
+                    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
+                    <span>Larger Text</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeTermMoreMenu(); sendTerminalKey('CTRL_C');">
+                    <svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                    <span>Send Ctrl+C</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeTermMoreMenu(); reconnectTerminalSession();">
+                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    <span>Reconnect Shell</span>
+                  </button>
+                </div>
+              </div>
+              <div class="topo-more-menu-wrap" id="sessionsMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="sessionsMoreMenuAction" onclick="toggleSessionsMoreMenu(event)" title="Session actions" aria-label="Session actions" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.75" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="sessionsMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:225px;">
+                  <button type="button" role="menuitem" onclick="closeSessionsMoreMenu(); fetchActiveSessions();">
+                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    <span>Refresh Sessions</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeSessionsMoreMenu(); cleanExpiredSessions();">
+                    <svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                    <span>Clean Expired Sessions</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeSessionsMoreMenu(); logoutOtherDevices();" style="color:#f59e0b;">
+                    <svg viewBox="0 0 24 24" style="stroke:#f59e0b;"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+                    <span>Log Out Other Devices</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeSessionsMoreMenu(); logoutAllSessions();" style="color:#ef4444;">
+                    <svg viewBox="0 0 24 24" style="stroke:#ef4444;"><circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+                    <span>Log Out All Devices</span>
+                  </button>
+                </div>
+              </div>
+              <div class="topo-more-menu-wrap" id="logsMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="logsMoreMenuAction" onclick="toggleLogsMoreMenu(event)" title="Log actions" aria-label="Log actions" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.75" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="logsMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:230px;">
+                  <button type="button" role="menuitem" onclick="closeLogsMoreMenu(); downloadSystemLog();">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span>Download System Log</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeLogsMoreMenu(); downloadKernelLog();">
+                    <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M12 18v-6m-3 3 3 3 3-3"/></svg>
+                    <span>Download Kernel Log</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeLogsMoreMenu(); downloadBootTraceLog();">
+                    <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                    <span>Download Boot Trace (3 Boots)</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeLogsMoreMenu(); copyVisibleLog();">
+                    <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span>Copy Visible Log</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeLogsMoreMenu(); scrollLogsToBottom(true);">
+                    <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><polyline points="19 12 12 19 5 12"/></svg>
+                    <span>Jump to Latest</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeLogsMoreMenu(); clearBootTraceLogs();" style="color:#ef4444;">
+                    <svg viewBox="0 0 24 24" style="stroke:#ef4444;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                    <span>Clear Boot Trace</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+          </div>
+          <div id="settingsSaveStatusPill" class="setting-save-pill" style="display:none;">
+            <svg class="spin-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" stroke-dasharray="32" stroke-dashoffset="12"/></svg>
+            <span id="settingsSaveStatusText">Applying changes...</span>
+          </div>
+          <div id="dhcpIndicatorTooltip" class="dhcp-ind-tooltip" style="display:none;" role="dialog" aria-label="Client Indicator Guide"></div>
+        </div>
+        </div>
+
+        <!-- SINGLE SHARED PINNED GROUP HEADER BAR (Zero overlap / zero orphan / zero half-cut across all 41 panels) -->
+        <div id="mnActiveGroupBar" class="mn-active-group-bar" aria-hidden="true">
+          <div class="mn-active-group-bar-inner" id="mnActiveGroupBarBtn" role="button" tabindex="-1" title="Scroll to section top">
+            <span class="mn-active-group-bar-left"><span id="mnActiveGroupBarDot" class="dm-group-dot" style="display:none;"></span><span id="mnActiveGroupBarText"></span></span>
+            <svg class="mn-active-group-bar-chev" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg>
+          </div>
+        </div>
+
+        <!-- SETTINGS DETAIL PANELS CONTAINER -->
+        <div class="settings-shell" id="settingsDetailContainer">
+
+          <!-- SETTINGS DETAIL REBOOT REQUIRED BANNER -->
+          <div id="settingsDetailRebootBanner" class="settings-reboot-banner settings-detail-reboot-banner" style="display:none;">
+            <div class="settings-reboot-banner-left">
+              <div class="settings-reboot-banner-icon">
+                <svg viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              </div>
+              <div class="settings-reboot-banner-info">
+                <div class="settings-reboot-banner-title">Restart Required</div>
+                <div class="settings-reboot-banner-sub" id="settingsDetailRebootReason">Some configuration changes require a gateway restart.</div>
+              </div>
+            </div>
+            <div class="settings-reboot-banner-actions">
+              <button type="button" class="settings-reboot-now-btn" onclick="promptPendingRebootModal()">REBOOT NOW</button>
+            </div>
+          </div>

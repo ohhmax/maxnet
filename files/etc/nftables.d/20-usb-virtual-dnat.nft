@@ -16,24 +16,30 @@ map usb_tether_mark_map {
 
 chain mangle_prerouting_usb_virtual {
 	type filter hook prerouting priority mangle; policy accept;
-	meta mark set ip daddr map @usb_tether_mark_map
+	iifname "br-lan" ip daddr 10.200.0.0/24 meta mark set ip daddr map @usb_tether_mark_map
 }
 
 chain mangle_output_usb_virtual {
 	type route hook output priority mangle; policy accept;
-	meta mark set ip daddr map @usb_tether_mark_map
+	ip daddr 10.200.0.0/24 meta mark set ip daddr map @usb_tether_mark_map
 }
 
 chain dstnat_usb_virtual {
 	type nat hook prerouting priority dstnat - 5; policy accept;
-	iifname "br-lan" meta l4proto tcp ip daddr @usb_adb_proxy_ips redirect to :15600
-	iifname "br-lan" dnat ip to ip daddr map @usb_tether_dnat_map
+	iifname "br-lan" ip daddr 10.200.0.0/24 meta l4proto tcp ip daddr @usb_adb_proxy_ips dnat ip to 127.0.0.1:15600
+	iifname "br-lan" ip daddr 10.200.0.0/24 dnat ip to ip daddr map @usb_tether_dnat_map
 }
 
 chain output_usb_virtual {
 	type nat hook output priority dstnat - 5; policy accept;
-	meta l4proto tcp ip daddr @usb_adb_proxy_ips redirect to :15600
-	dnat ip to ip daddr map @usb_tether_dnat_map
+	ip daddr 10.200.0.0/24 meta l4proto tcp ip daddr @usb_adb_proxy_ips dnat ip to 127.0.0.1:15600
+	ip daddr 10.200.0.0/24 dnat ip to ip daddr map @usb_tether_dnat_map
+}
+
+chain input_usb_virtual_guard {
+	type filter hook input priority filter - 5; policy accept;
+	iifname "br-lan" ip daddr 127.0.0.0/8 ct status dnat return
+	iifname "br-lan" ip daddr 127.0.0.0/8 drop
 }
 
 chain srcnat_usb_virtual {
@@ -42,4 +48,5 @@ chain srcnat_usb_virtual {
 	oifname "ncm*" ct status dnat masquerade
 	oifname "rndis*" ct status dnat masquerade
 	oifname "wwan*" ct status dnat masquerade
+	oifname "phy*-sta*" ct status dnat masquerade
 }

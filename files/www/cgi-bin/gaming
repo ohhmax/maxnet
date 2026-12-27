@@ -1,0 +1,528 @@
+#!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — gaming
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# MAXNET Gaming & Streaming Engine CGI
+# Zero-daemon kernel tuning (fq_codel / CAKE / nft DSCP / sysctl / RPS) + real 5-8s quality test
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+. /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+require_auth
+
+UCI_CFG="maxnet_gaming"
+TEST_CACHE="/tmp/maxnet_gaming_test.json"
+NFT_TABLE="maxnet_gaming"
+
+[ "$REQUEST_METHOD" = "POST" ] && POST_DATA=$(read_post_body 65536 2>/dev/null || true)
+ACTION=$(printf '%s' "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p' | tr -cd 'a-zA-Z0-9_-')
+[ -z "$ACTION" ] && ACTION=$(printf '%s' "$POST_DATA" | jq -r '.action // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9_-')
+[ -z "$ACTION" ] && ACTION="get"
+
+case "$ACTION" in
+    save|apply|test) require_post_method ;;
+esac
+
+echo "Content-Type: application/json"
+echo "Cache-Control: no-cache, no-store, must-revalidate"
+echo ""
+
+init_uci_defaults() {
+    if [ ! -f "/etc/config/$UCI_CFG" ]; then
+        cat << 'EOF' > "/etc/config/$UCI_CFG"
+config gaming 'main'
+	option enabled '1'
+	option profile 'balanced'
+	option bufferbloat_guard '1'
+	option cake_enabled '0'
+	option down_mbps '0'
+	option up_mbps '0'
+	option dscp_priority '1'
+	option tcp_bbr '1'
+	option tcp_fastopen '1'
+	option tcp_ecn '1'
+	option udp_keepalive '1'
+	option rps_steering '1'
+EOF
+    fi
+}
+
+get_cfg() {
+    uci -q get "${UCI_CFG}.main.${1}" 2>/dev/null || printf '%s' "$2"
+}
+
+get_wan_iface() {
+    local d
+    d=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+    [ -z "$d" ] && d=$(uci -q get network.wan.device 2>/dev/null || echo "wan")
+    printf '%s' "$d"
+}
+
+get_cpu_count() {
+    local c
+    c=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
+    [ "$c" -lt 1 ] 2>/dev/null && c=1
+    printf '%s' "$c"
+}
+
+apply_gaming_settings() {
+    init_uci_defaults
+    local en prof bb cake down up dscp bbr tfo ecn udp rps wan_if cores mask target interval ecn_opt
+    en=$(get_cfg enabled 1)
+    prof=$(get_cfg profile balanced)
+    bb=$(get_cfg bufferbloat_guard 1)
+    cake=$(get_cfg cake_enabled 0)
+    down=$(get_cfg down_mbps 0 | tr -cd '0-9'); [ -z "$down" ] && down=0
+    up=$(get_cfg up_mbps 0 | tr -cd '0-9'); [ -z "$up" ] && up=0
+    dscp=$(get_cfg dscp_priority 1)
+    bbr=$(get_cfg tcp_bbr 1)
+    tfo=$(get_cfg tcp_fastopen 1)
+    ecn=$(get_cfg tcp_ecn 1)
+    udp=$(get_cfg udp_keepalive 1)
+    rps=$(get_cfg rps_steering 1)
+    wan_if=$(get_wan_iface)
+    cores=$(get_cpu_count)
+
+    # Profile-tuned fq_codel targets
+    target="2.5ms"; interval="100ms"
+    case "$prof" in
+        gaming)    target="2ms";   interval="60ms" ;;
+        calls)     target="2ms";   interval="60ms" ;;
+        streaming) target="4ms";   interval="80ms" ;;
+        video)     target="5ms";   interval="100ms" ;;
+        *)         target="2.5ms"; interval="100ms" ;;
+    esac
+
+    # 1. TCP Congestion Control
+    if [ "$en" = "1" ] && [ "$bbr" = "1" ] && grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+        sysctl -qw net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1 || true
+    elif grep -qw cubic /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+        sysctl -qw net.ipv4.tcp_congestion_control=cubic >/dev/null 2>&1 || true
+    fi
+
+    # 2. TCP FastOpen
+    if [ "$en" = "1" ] && [ "$tfo" = "1" ]; then
+        sysctl -qw net.ipv4.tcp_fastopen=3 >/dev/null 2>&1 || true
+    else
+        sysctl -qw net.ipv4.tcp_fastopen=1 >/dev/null 2>&1 || true
+    fi
+
+    # 3. ECN negotiation (2 = negotiate on incoming, 0 = disabled)
+    if [ "$en" = "1" ] && [ "$ecn" = "1" ]; then
+        sysctl -qw net.ipv4.tcp_ecn=2 >/dev/null 2>&1 || true
+    else
+        sysctl -qw net.ipv4.tcp_ecn=0 >/dev/null 2>&1 || true
+    fi
+
+    # 4. UDP conntrack timeouts for stable games & calls
+    if [ "$en" = "1" ] && [ "$udp" = "1" ]; then
+        sysctl -qw net.netfilter.nf_conntrack_udp_timeout=60 >/dev/null 2>&1 || true
+        sysctl -qw net.netfilter.nf_conntrack_udp_timeout_stream=240 >/dev/null 2>&1 || true
+    else
+        sysctl -qw net.netfilter.nf_conntrack_udp_timeout=30 >/dev/null 2>&1 || true
+        sysctl -qw net.netfilter.nf_conntrack_udp_timeout_stream=120 >/dev/null 2>&1 || true
+    fi
+
+    # 5. Queue discipline (CAKE when bandwidth cap provided, else lightweight fq_codel)
+    if [ -n "$wan_if" ] && [ -d "/sys/class/net/$wan_if" ]; then
+        ecn_opt="noecn"
+        [ "$ecn" = "1" ] && ecn_opt="ecn"
+        if [ "$en" = "1" ] && [ "$cake" = "1" ] && [ "$up" -gt 0 ] 2>/dev/null; then
+            local diffserv="diffserv4"
+            [ "$prof" = "video" ] && diffserv="besteffort"
+            tc qdisc replace dev "$wan_if" root cake bandwidth "${up}mbit" "$diffserv" nat dual-srchost wash 2>/dev/null || \
+                tc qdisc replace dev "$wan_if" root fq_codel target "$target" interval "$interval" limit 2048 flows 1024 memory_limit 4Mb "$ecn_opt" 2>/dev/null || true
+        elif [ "$en" = "1" ] && [ "$bb" = "1" ]; then
+            tc qdisc replace dev "$wan_if" root fq_codel target "$target" interval "$interval" limit 2048 flows 1024 memory_limit 4Mb "$ecn_opt" 2>/dev/null || true
+        fi
+    fi
+
+    # 6. Isolated nftables DSCP marking table (never modifies fw4)
+    nft delete table inet "$NFT_TABLE" >/dev/null 2>&1 || true
+    if [ "$en" = "1" ] && [ "$dscp" = "1" ]; then
+        nft -f - >/dev/null 2>&1 << EOF_NFT || true
+table inet ${NFT_TABLE} {
+    chain postrouting_dscp {
+        type filter hook postrouting priority mangle; policy accept;
+        # Voice / Video Calls (WebRTC STUN/TURN, SIP, VoIP RTP) -> EF (46)
+        meta l4proto udp udp dport { 3478-3481, 5060-5061, 16384-32767, 19302-19309 } ip dscp set ef
+        meta l4proto udp udp dport { 3478-3481, 5060-5061, 16384-32767, 19302-19309 } ip6 dscp set ef
+        # Online Gaming real-time UDP -> CS5 (40)
+        meta l4proto udp udp dport { 3074, 7000-9000, 10000-10099, 27000-27100, 50000-50020 } ip dscp set cs5
+        meta l4proto udp udp dport { 3074, 7000-9000, 10000-10099, 27000-27100, 50000-50020 } ip6 dscp set cs5
+        # Live Streaming (RTMP / SRT) -> AF41 (34)
+        meta l4proto tcp tcp dport { 1935, 2935 } ip dscp set af41
+        meta l4proto tcp tcp dport { 1935, 2935 } ip6 dscp set af41
+        meta l4proto udp udp dport { 8888, 9710 } ip dscp set af41
+        meta l4proto udp udp dport { 8888, 9710 } ip6 dscp set af41
+    }
+}
+EOF_NFT
+    fi
+
+    # 7. Multi-Core RPS Steering (non-destructive: keeps usb* on non-IRQ cores 6 when 4 cores)
+    if [ "$en" = "1" ] && [ "$rps" = "1" ]; then
+        mask=$(awk -v c="$cores" 'BEGIN { if (c >= 4) print "f"; else if (c == 2) print "3"; else print "1" }')
+        for f in /sys/class/net/lan*/queues/rx-0/rps_cpus /sys/class/net/wan/queues/rx-0/rps_cpus /sys/class/net/br-lan/queues/rx-0/rps_cpus; do
+            [ -w "$f" ] && printf '%s' "$mask" > "$f" 2>/dev/null || true
+        done
+        if [ "$cores" -ge 4 ]; then
+            for f in /sys/class/net/usb*/queues/rx-0/rps_cpus; do
+                [ -w "$f" ] && printf '6' > "$f" 2>/dev/null || true
+            done
+        fi
+    fi
+}
+
+build_status_json() {
+    init_uci_defaults
+    local wan_if cores cur_cc avail_cc cur_tfo cur_ecn cur_udp cur_udp_s qdisc_line dscp_active last_test
+    wan_if=$(get_wan_iface)
+    cores=$(get_cpu_count)
+    cur_cc=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo "unknown")
+    avail_cc=$(sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null || echo "")
+    cur_tfo=$(sysctl -n net.ipv4.tcp_fastopen 2>/dev/null || echo "0")
+    cur_ecn=$(sysctl -n net.ipv4.tcp_ecn 2>/dev/null || echo "0")
+    cur_udp=$(sysctl -n net.netfilter.nf_conntrack_udp_timeout 2>/dev/null || echo "0")
+    cur_udp_s=$(sysctl -n net.netfilter.nf_conntrack_udp_timeout_stream 2>/dev/null || echo "0")
+    qdisc_line=$(tc qdisc show dev "$wan_if" 2>/dev/null | head -n 1 | awk '{print $2}')
+    [ -z "$qdisc_line" ] && qdisc_line="default"
+    dscp_active=false
+    nft list table inet "$NFT_TABLE" >/dev/null 2>&1 && dscp_active=true
+    last_test="null"
+    if [ -s "$TEST_CACHE" ] && jq -e . "$TEST_CACHE" >/dev/null 2>&1; then
+        last_test=$(cat "$TEST_CACHE")
+    fi
+    local has_bbr=false has_cake=false
+    printf '%s' "$avail_cc" | grep -qw bbr && has_bbr=true
+    ( [ -d /sys/module/sch_cake ] || lsmod 2>/dev/null | grep -qw sch_cake ) && has_cake=true
+
+    jq -cn \
+        --argjson enabled "$([ "$(get_cfg enabled 1)" = "1" ] && echo true || echo false)" \
+        --arg profile "$(get_cfg profile balanced)" \
+        --argjson bufferbloat_guard "$([ "$(get_cfg bufferbloat_guard 1)" = "1" ] && echo true || echo false)" \
+        --argjson cake_enabled "$([ "$(get_cfg cake_enabled 0)" = "1" ] && echo true || echo false)" \
+        --argjson down_mbps "$(get_cfg down_mbps 0 | tr -cd '0-9' | awk '{print $1+0}')" \
+        --argjson up_mbps "$(get_cfg up_mbps 0 | tr -cd '0-9' | awk '{print $1+0}')" \
+        --argjson dscp_priority "$([ "$(get_cfg dscp_priority 1)" = "1" ] && echo true || echo false)" \
+        --argjson tcp_bbr "$([ "$(get_cfg tcp_bbr 1)" = "1" ] && echo true || echo false)" \
+        --argjson tcp_fastopen "$([ "$(get_cfg tcp_fastopen 1)" = "1" ] && echo true || echo false)" \
+        --argjson tcp_ecn "$([ "$(get_cfg tcp_ecn 1)" = "1" ] && echo true || echo false)" \
+        --argjson udp_keepalive "$([ "$(get_cfg udp_keepalive 1)" = "1" ] && echo true || echo false)" \
+        --argjson rps_steering "$([ "$(get_cfg rps_steering 1)" = "1" ] && echo true || echo false)" \
+        --arg wan_if "$wan_if" \
+        --argjson cpu_cores "$cores" \
+        --arg cur_cc "$cur_cc" \
+        --argjson has_bbr "$has_bbr" \
+        --argjson has_cake "$has_cake" \
+        --argjson cur_tfo "${cur_tfo:-0}" \
+        --argjson cur_ecn "${cur_ecn:-0}" \
+        --argjson cur_udp "${cur_udp:-0}" \
+        --argjson cur_udp_s "${cur_udp_s:-0}" \
+        --arg qdisc "$qdisc_line" \
+        --argjson dscp_active "$dscp_active" \
+        --argjson last_test "$last_test" \
+        '{
+            status: "ok",
+            config: {
+                enabled: $enabled,
+                profile: $profile,
+                bufferbloat_guard: $bufferbloat_guard,
+                cake_enabled: $cake_enabled,
+                down_mbps: $down_mbps,
+                up_mbps: $up_mbps,
+                dscp_priority: $dscp_priority,
+                tcp_bbr: $tcp_bbr,
+                tcp_fastopen: $tcp_fastopen,
+                tcp_ecn: $tcp_ecn,
+                udp_keepalive: $udp_keepalive,
+                rps_steering: $rps_steering
+            },
+            runtime: {
+                wan_iface: $wan_if,
+                cpu_cores: $cpu_cores,
+                tcp_cc: $cur_cc,
+                has_bbr: $has_bbr,
+                has_cake: $has_cake,
+                tcp_fastopen: $cur_tfo,
+                tcp_ecn: $cur_ecn,
+                udp_timeout: $cur_udp,
+                udp_stream_timeout: $cur_udp_s,
+                qdisc: $qdisc,
+                dscp_active: $dscp_active
+            },
+            last_test: $last_test
+        }'
+}
+
+if [ "$ACTION" = "get" ]; then
+    build_status_json
+    exit 0
+fi
+
+if [ "$ACTION" = "save" ]; then
+    require_post_method
+    init_uci_defaults
+    set_bool() {
+        local key="$1" val
+        val=$(printf '%s' "$POST_DATA" | jq -r --arg k "$key" 'if has($k) then (if .[$k] == true or .[$k] == 1 or .[$k] == "1" then "1" else "0" end) else "" end' 2>/dev/null)
+        [ -n "$val" ] && uci -q set "${UCI_CFG}.main.${key}=${val}"
+    }
+    for k in enabled bufferbloat_guard cake_enabled dscp_priority tcp_bbr tcp_fastopen tcp_ecn udp_keepalive rps_steering; do
+        set_bool "$k"
+    done
+    PROF=$(printf '%s' "$POST_DATA" | jq -r '.profile // empty' 2>/dev/null)
+    case "$PROF" in balanced|gaming|streaming|video|calls) uci -q set "${UCI_CFG}.main.profile=${PROF}" ;; esac
+    DOWN=$(printf '%s' "$POST_DATA" | jq -r 'if has("down_mbps") then (.down_mbps | tostring) else "" end' 2>/dev/null | tr -cd '0-9')
+    UP=$(printf '%s' "$POST_DATA" | jq -r 'if has("up_mbps") then (.up_mbps | tostring) else "" end' 2>/dev/null | tr -cd '0-9')
+    [ -n "$DOWN" ] && uci -q set "${UCI_CFG}.main.down_mbps=${DOWN}"
+    [ -n "$UP" ] && uci -q set "${UCI_CFG}.main.up_mbps=${UP}"
+    uci commit "$UCI_CFG" 2>/dev/null || true
+    apply_gaming_settings
+    build_status_json
+    exit 0
+fi
+
+if [ "$ACTION" = "apply" ]; then
+    require_post_method
+    apply_gaming_settings
+    build_status_json
+    exit 0
+fi
+
+if [ "$ACTION" = "test_phase" ]; then
+    require_post_method
+    PHASE=$(printf '%s' "$POST_DATA" | jq -r '.phase // "idle"' 2>/dev/null || echo "idle")
+    PING_HOST=$(printf '%s' "$POST_DATA" | jq -r '.host // "1.1.1.1"' 2>/dev/null || echo "1.1.1.1")
+    case "$PING_HOST" in 1.1.1.1|8.8.8.8|9.9.9.9) ;; *) PING_HOST="1.1.1.1" ;; esac
+    WAN_IF=$(get_wan_iface)
+
+    parse_ping_json() {
+        awk '
+            /time=/ {
+                s = $0; sub(/.*time=/, "", s); sub(/ .*/, "", s);
+                v = s + 0;
+                n++; vals[n] = v; raw[n] = v; sum += v;
+                if (n == 1) { mn = v; mx = v; rfcj = 0; }
+                else {
+                    if (v < mn) mn = v;
+                    if (v > mx) mx = v;
+                    d = v - prev; if (d < 0) d = -d;
+                    rfcj += (d - rfcj) / 16.0;
+                }
+                prev = v;
+            }
+            /packet loss/ {
+                for (i=1;i<=NF;i++) if ($i ~ /%$/) { l = $i; gsub(/%/, "", l); loss = l + 0; }
+            }
+            END {
+                if (n == 0) { printf "{\"count\":0,\"loss_pct\":100,\"min_ms\":0,\"avg_ms\":0,\"p50_ms\":0,\"p95_ms\":0,\"max_ms\":0,\"rfc3550_jitter_ms\":0,\"samples\":[]}"; exit; }
+                for (i=1;i<=n;i++) for (j=i+1;j<=n;j++) if (vals[j]<vals[i]) { t=vals[i]; vals[i]=vals[j]; vals[j]=t; }
+                p50 = vals[int((n+1)/2)];
+                p95i = int(n * 0.95 + 0.99); if (p95i > n) p95i = n; if (p95i < 1) p95i = 1;
+                p95 = vals[p95i];
+                slist = "";
+                for (i=1;i<=n;i++) slist = (slist == "" ? "" : slist ",") sprintf("%.2f", raw[i]);
+                printf "{\"count\":%d,\"loss_pct\":%.1f,\"min_ms\":%.2f,\"avg_ms\":%.2f,\"p50_ms\":%.2f,\"p95_ms\":%.2f,\"max_ms\":%.2f,\"rfc3550_jitter_ms\":%.2f,\"samples\":[%s]}",
+                    n, loss+0, mn, sum/n, p50, p95, mx, rfcj, slist;
+            }
+        '
+    }
+
+    if [ "$PHASE" = "idle" ]; then
+        OUT=$(timeout 8 ping -c 6 -W 1 "$PING_HOST" 2>/dev/null || true)
+        if ! printf '%s' "$OUT" | grep -q 'time='; then
+            PING_HOST="8.8.8.8"
+            OUT=$(timeout 8 ping -c 6 -W 1 "$PING_HOST" 2>/dev/null || true)
+        fi
+        PJ=$(printf '%s\n' "$OUT" | parse_ping_json)
+        printf '{"status":"ok","phase":"idle","host":"%s","iface":"%s","ping":%s}\n' "$PING_HOST" "$WAN_IF" "$PJ"
+        exit 0
+    elif [ "$PHASE" = "dl" ]; then
+        TMP="/tmp/gm_ph_dl_$$"
+        rm -f "$TMP"
+        (timeout 5 ping -c 4 -W 1 "$PING_HOST" 2>/dev/null > "$TMP") &
+        PP=$!
+        DL_RAW=$(curl -s -o /dev/null --max-time 3.5 -w "%{speed_download} %{size_download} %{time_total}" "https://speed.cloudflare.com/__down?bytes=25000000" 2>/dev/null || echo "0 0 0")
+        wait "$PP" 2>/dev/null || true
+        DL_BPS=$(printf '%s' "$DL_RAW" | awk '{print $1+0}')
+        DL_BYTES=$(printf '%s' "$DL_RAW" | awk '{print $2+0}')
+        DL_TIME=$(printf '%s' "$DL_RAW" | awk '{print $3+0}')
+        DL_MBPS=$(awk -v b="$DL_BPS" 'BEGIN { printf "%.2f", (b * 8) / 1000000 }')
+        PJ=$(parse_ping_json < "$TMP" 2>/dev/null || echo '{"count":0,"loss_pct":100,"avg_ms":0,"p50_ms":0,"samples":[]}')
+        rm -f "$TMP"
+        printf '{"status":"ok","phase":"dl","host":"%s","download_mbps":%s,"bytes":%.0f,"elapsed_s":%s,"loaded_ping":%s}\n' "$PING_HOST" "$DL_MBPS" "$DL_BYTES" "$DL_TIME" "$PJ"
+        exit 0
+    elif [ "$PHASE" = "ul" ]; then
+        TMP="/tmp/gm_ph_ul_$$"
+        rm -f "$TMP"
+        (timeout 5 ping -c 4 -W 1 "$PING_HOST" 2>/dev/null > "$TMP") &
+        PP=$!
+        UL_RAW=$(dd if=/dev/zero bs=65536 count=128 2>/dev/null | curl -s -o /dev/null --max-time 3.5 -X POST --data-binary @- -H "Content-Type: application/octet-stream" -w "%{speed_upload} %{size_upload} %{time_total}" "https://speed.cloudflare.com/__up" 2>/dev/null || echo "0 0 0")
+        wait "$PP" 2>/dev/null || true
+        UL_BPS=$(printf '%s' "$UL_RAW" | awk '{print $1+0}')
+        UL_BYTES=$(printf '%s' "$UL_RAW" | awk '{print $2+0}')
+        UL_TIME=$(printf '%s' "$UL_RAW" | awk '{print $3+0}')
+        UL_MBPS=$(awk -v b="$UL_BPS" 'BEGIN { printf "%.2f", (b * 8) / 1000000 }')
+        PJ=$(parse_ping_json < "$TMP" 2>/dev/null || echo '{"count":0,"loss_pct":100,"avg_ms":0,"p50_ms":0,"samples":[]}')
+        rm -f "$TMP"
+        printf '{"status":"ok","phase":"ul","host":"%s","upload_mbps":%s,"bytes":%.0f,"elapsed_s":%s,"loaded_ping":%s}\n' "$PING_HOST" "$UL_MBPS" "$UL_BYTES" "$UL_TIME" "$PJ"
+        exit 0
+    elif [ "$PHASE" = "save" ]; then
+        printf '%s\n' "$POST_DATA" | jq -c '.result // empty' > "$TEST_CACHE" 2>/dev/null || true
+        echo '{"status":"ok"}'
+        exit 0
+    fi
+    echo '{"status":"error","message":"Invalid phase"}'
+    exit 0
+fi
+
+if [ "$ACTION" = "test" ]; then
+    require_post_method
+    WAN_IF=$(get_wan_iface)
+    PING_HOST="1.1.1.1"
+    # Phase 1: Idle ICMP probe (~3.1s, 4 spaced packets — BusyBox ping requires integer interval)
+    IDLE_OUT=$(timeout 6 ping -c 4 -W 1 "$PING_HOST" 2>/dev/null || true)
+    if ! printf '%s' "$IDLE_OUT" | grep -q 'time='; then
+        PING_HOST="8.8.8.8"
+        IDLE_OUT=$(timeout 6 ping -c 4 -W 1 "$PING_HOST" 2>/dev/null || true)
+    fi
+
+    # Parse idle ping stats (avg ms, jitter = mean abs diff between consecutive samples, loss %)
+    IDLE_STATS=$(printf '%s\n' "$IDLE_OUT" | awk '
+        /time=/ {
+            s = $0; sub(/.*time=/, "", s); sub(/ .*/, "", s);
+            v = s + 0;
+            cnt++; sum += v;
+            if (cnt > 1) { d = v - prev; if (d < 0) d = -d; jsum += d; jcnt++; }
+            prev = v;
+        }
+        /packet loss/ {
+            for (i=1;i<=NF;i++) if ($i ~ /%$/) { l = $i; gsub(/%/, "", l); loss = l + 0; }
+        }
+        END {
+            avg = (cnt > 0) ? sum / cnt : 0;
+            jit = (jcnt > 0) ? jsum / jcnt : 0;
+            if (cnt == 0 && loss == 0) loss = 100;
+            printf "%.1f %.1f %.0f %d", avg, jit, loss, cnt;
+        }
+    ')
+    set -- $IDLE_STATS
+    IDLE_MS="${1:-0}"; JITTER_MS="${2:-0}"; LOSS_PCT="${3:-100}"; RX_CNT="${4:-0}"
+
+    # Phase 2: Bounded download throughput (20 MB cap, 2.5s max) + parallel loaded ping (~2.1s)
+    DL_TMP="/tmp/gm_lp_dl_$$"
+    rm -f "$DL_TMP"
+    (timeout 4 ping -c 3 -W 1 "$PING_HOST" 2>/dev/null > "$DL_TMP") &
+    DL_PING_PID=$!
+    DL_RAW=$(curl -s -o /dev/null --max-time 2.5 -w "%{speed_download} %{size_download}" "https://speed.cloudflare.com/__down?bytes=20000000" 2>/dev/null || echo "0 0")
+    wait "$DL_PING_PID" 2>/dev/null || true
+
+    DL_BPS=$(printf '%s' "$DL_RAW" | awk '{print $1+0}')
+    DL_MBPS=$(awk -v b="$DL_BPS" 'BEGIN { printf "%.1f", (b * 8) / 1000000 }')
+    DL_LOADED_MS=$(awk '
+        /time=/ { s=$0; sub(/.*time=/,"",s); sub(/ .*/,"",s); c++; sum += s+0; }
+        END { if (c > 0) printf "%.1f", sum/c; else printf "0.0"; }
+    ' "$DL_TMP" 2>/dev/null)
+    rm -f "$DL_TMP"
+
+    # Phase 3: Bounded upload throughput (3 MB streamed from /dev/zero, 2.4s max) + parallel loaded ping
+    UL_TMP="/tmp/gm_lp_ul_$$"
+    rm -f "$UL_TMP"
+    (timeout 4 ping -c 3 -W 1 "$PING_HOST" 2>/dev/null > "$UL_TMP") &
+    UL_PING_PID=$!
+    UL_RAW=$(dd if=/dev/zero bs=65536 count=48 2>/dev/null | curl -s -o /dev/null --max-time 2.4 -X POST --data-binary @- -H "Content-Type: application/octet-stream" -w "%{speed_upload} %{size_upload}" "https://speed.cloudflare.com/__up" 2>/dev/null || echo "0 0")
+    wait "$UL_PING_PID" 2>/dev/null || true
+
+    UL_BPS=$(printf '%s' "$UL_RAW" | awk '{print $1+0}')
+    UL_MBPS=$(awk -v b="$UL_BPS" 'BEGIN { printf "%.1f", (b * 8) / 1000000 }')
+    UL_LOADED_MS=$(awk '
+        /time=/ { s=$0; sub(/.*time=/,"",s); sub(/ .*/,"",s); c++; sum += s+0; }
+        END { if (c > 0) printf "%.1f", sum/c; else printf "0.0"; }
+    ' "$UL_TMP" 2>/dev/null)
+    rm -f "$UL_TMP"
+
+    # Peak bufferbloat delta across download and upload load
+    DL_BB=$(awk -v l="$DL_LOADED_MS" -v i="$IDLE_MS" 'BEGIN { d = l - i; if (l <= 0 || i <= 0 || d < 0) d = 0; printf "%.1f", d }')
+    UL_BB=$(awk -v l="$UL_LOADED_MS" -v i="$IDLE_MS" 'BEGIN { d = l - i; if (l <= 0 || i <= 0 || d < 0) d = 0; printf "%.1f", d }')
+    BB_DELTA=$(awk -v a="$DL_BB" -v b="$UL_BB" 'BEGIN { printf "%.1f", (a > b ? a : b) }')
+
+    # Deterministic 5-tier grading (Bad | Poor | Average | Good | Great)
+    RESULT_JSON=$(awk -v ping="$IDLE_MS" -v jit="$JITTER_MS" -v loss="$LOSS_PCT" -v dl="$DL_MBPS" -v ul="$UL_MBPS" -v bb="$BB_DELTA" -v dl_bb="$DL_BB" -v ul_bb="$UL_BB" -v rx="$RX_CNT" -v host="$PING_HOST" -v iface="$WAN_IF" -v ts="$(date +%s)" '
+        function clamp(x) { return (x < 0) ? 0 : ((x > 100) ? 100 : int(x + 0.5)); }
+        function grade(s) {
+            if (s >= 85) return "Great";
+            if (s >= 70) return "Good";
+            if (s >= 50) return "Average";
+            if (s >= 30) return "Poor";
+            return "Bad";
+        }
+        BEGIN {
+            if (rx == 0) {
+                g = 0; l = 0; v = 0; c = 0; vc = 0; o = 0;
+            } else {
+                # Online Gaming: ping + jitter + loss + bufferbloat
+                g = 100;
+                if (ping > 25) g -= (ping - 25) * 0.45;
+                if (jit > 3) g -= (jit - 3) * 2.2;
+                g -= loss * 12;
+                if (bb > 10) g -= (bb - 10) * 0.35;
+                g = clamp(g);
+
+                # Video Calls: jitter + loss + ping + upload + bufferbloat
+                c = 100;
+                if (jit > 5) c -= (jit - 5) * 2.5;
+                c -= loss * 10;
+                if (ping > 60) c -= (ping - 60) * 0.35;
+                if (bb > 15) c -= (bb - 15) * 0.3;
+                if (dl < 2) c -= 25;
+                if (ul < 1.5) c -= 25;
+                else if (ul < 3) c -= 10;
+                c = clamp(c);
+
+                # Voice Calls (VoIP/WhatsApp Audio): tight jitter + loss + ping + minimal bandwidth
+                vc = 100;
+                if (jit > 6) vc -= (jit - 6) * 2.2;
+                vc -= loss * 14;
+                if (ping > 80) vc -= (ping - 80) * 0.35;
+                if (bb > 20) vc -= (bb - 20) * 0.25;
+                if (dl < 0.3) vc -= 40;
+                if (ul < 0.3) vc -= 40;
+                vc = clamp(vc);
+
+                # Live Streaming: real upload Mbps + stability + jitter + loss + upload bufferbloat
+                l = 100;
+                if (ul < 2) l -= 55;
+                else if (ul < 4) l -= 32;
+                else if (ul < 6) l -= 16;
+                else if (ul < 10) l -= 6;
+                if (jit > 5) l -= (jit - 5) * 2.0;
+                l -= loss * 14;
+                if (ul_bb > 15) l -= (ul_bb - 15) * 0.35;
+                if (dl < 3) l -= 15;
+                l = clamp(l);
+
+                # Video Streaming: download speed + loss + bufferbloat
+                v = 100;
+                if (dl < 2) v -= 70;
+                else if (dl < 5) v -= 45;
+                else if (dl < 12) v -= 22;
+                else if (dl < 25) v -= 8;
+                v -= loss * 6;
+                if (dl_bb > 50) v -= 10;
+                v = clamp(v);
+
+                o = clamp((g * 0.24) + (l * 0.19) + (v * 0.19) + (c * 0.19) + (vc * 0.19));
+            }
+            printf "{\"status\":\"ok\",\"ts\":%d,\"host\":\"%s\",\"iface\":\"%s\",\"idle_ms\":%.1f,\"jitter_ms\":%.1f,\"loss_pct\":%.0f,\"loaded_ms\":%.1f,\"bufferbloat_ms\":%.1f,\"dl_bufferbloat_ms\":%.1f,\"ul_bufferbloat_ms\":%.1f,\"download_mbps\":%.1f,\"upload_mbps\":%.1f,\"overall\":{\"score\":%d,\"grade\":\"%s\"},\"gaming\":{\"score\":%d,\"grade\":\"%s\"},\"live_streaming\":{\"score\":%d,\"grade\":\"%s\"},\"video_streaming\":{\"score\":%d,\"grade\":\"%s\"},\"video_calls\":{\"score\":%d,\"grade\":\"%s\"},\"voice_calls\":{\"score\":%d,\"grade\":\"%s\"}}",
+                ts, host, iface, ping, jit, loss, (ping + bb), bb, dl_bb, ul_bb, dl, ul,
+                o, grade(o), g, grade(g), l, grade(l), v, grade(v), c, grade(c), vc, grade(vc);
+        }
+    ')
+    printf '%s\n' "$RESULT_JSON" > "$TEST_CACHE" 2>/dev/null || true
+    printf '%s\n' "$RESULT_JSON"
+    exit 0
+fi
+
+echo '{"status":"error","message":"Unknown action"}'
+exit 0

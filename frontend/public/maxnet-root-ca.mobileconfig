@@ -18,7 +18,7 @@ MIIDkzCCAnugAwIBAgIUHLt6O13sc+7tvQmJl+jnLxN5OpIwDQYJKoZIhvcNAQELBQAwWTELMAkGA1UE
             <key>PayloadIdentifier</key>
             <string>org.maxnet.rootca.cert</string>
             <key>PayloadType</key>
-            <string>cops.x509</string>
+            <string>com.apple.security.root</string>
             <key>PayloadUUID</key>
             <string>56E4231E-F328-4BC2-86FD-3D79124DE3F1</string>
             <key>PayloadVersion</key>

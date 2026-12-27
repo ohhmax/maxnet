@@ -1,0 +1,184 @@
+#!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — home_view
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# Require administrator authentication
+. /www/cgi-bin/lib/auth_check.sh 2>/dev/null || . "$(dirname "$0")/lib/auth_check.sh" 2>/dev/null || exit 1
+require_auth
+
+printf '%s\n' 'Content-Type: application/json' 'Cache-Control: no-cache, no-store, must-revalidate' 'Access-Control-Allow-Methods: GET, POST, OPTIONS' 'Access-Control-Allow-Headers: Content-Type' ''
+
+CONF_FILE="/etc/maxnet_home_view.json"
+REV_FILE="/tmp/maxnet_hv_rev"
+
+read_rev_state() {
+    HV_REV=0
+    HV_MODE=""
+    if [ -r "$REV_FILE" ]; then
+        read -r HV_REV HV_MODE < "$REV_FILE" 2>/dev/null || true
+    fi
+    case "$HV_REV" in ''|*[!0-9]*) HV_REV=0 ;; esac
+    case "$HV_MODE" in topology|custom|observatory) ;; *) HV_MODE="" ;; esac
+    if [ -z "$HV_MODE" ]; then
+        HV_MODE=$(uci -q get system.maxnet_settings.main_page_mode)
+        case "$HV_MODE" in topology|custom|observatory) ;; *) HV_MODE=custom ;; esac
+    fi
+    if [ "$HV_REV" -eq 0 ] && [ -s "$CONF_FILE" ]; then
+        HV_REV=$(jq -r '(try (.rev | tonumber | floor) catch 0)' "$CONF_FILE" 2>/dev/null)
+        case "$HV_REV" in ''|*[!0-9]*) HV_REV=0 ;; esac
+        if [ "$HV_REV" -eq 0 ]; then
+            HV_REV=$(jq -r '(try (.updated_at | tonumber | floor) catch 0)' "$CONF_FILE" 2>/dev/null)
+            case "$HV_REV" in ''|*[!0-9]*) HV_REV=0 ;; esac
+        fi
+        printf '%s %s\n' "$HV_REV" "$HV_MODE" > "${REV_FILE}.tmp.$$" 2>/dev/null && mv -f "${REV_FILE}.tmp.$$" "$REV_FILE" 2>/dev/null || rm -f "${REV_FILE}.tmp.$$" 2>/dev/null
+    fi
+}
+
+json_error() {
+    jq -cn --arg message "$1" '{status:"error",message:$message}'
+}
+
+[ "$REQUEST_METHOD" = OPTIONS ] && exit 0
+
+if [ "$REQUEST_METHOD" != POST ]; then
+    case "${QUERY_STRING:-}" in
+        *action=ver*)
+            read_rev_state
+            jq -cn --arg main_page_mode "$HV_MODE" --argjson rev "$HV_REV" '{status:"ok",main_page_mode:$main_page_mode,rev:$rev}'
+            exit 0
+            ;;
+    esac
+    MAIN_PAGE_MODE=$(uci -q get system.maxnet_settings.main_page_mode)
+    case "$MAIN_PAGE_MODE" in topology|custom|observatory) ;; *) MAIN_PAGE_MODE=custom ;; esac
+    DATA='null'
+    if [ -s "$CONF_FILE" ] && jq -e 'type == "object"' "$CONF_FILE" >/dev/null 2>&1; then
+        DATA=$(cat "$CONF_FILE" 2>/dev/null)
+    fi
+    read_rev_state
+    jq -cn --arg main_page_mode "$MAIN_PAGE_MODE" --argjson rev "$HV_REV" --argjson data "$DATA" \
+        '{status:"ok",main_page_mode:$main_page_mode,rev:$rev,data:$data}'
+    exit 0
+fi
+
+BODY=$(read_post_body 65536 2>/dev/null) || {
+    json_error 'Missing or oversized JSON request body'
+    exit 0
+}
+
+printf '%s' "$BODY" | jq -e 'type == "object"' >/dev/null 2>&1 || {
+    json_error 'Invalid JSON request body'
+    exit 0
+}
+
+ACTION=$(printf '%s' "$BODY" | jq -r '.action // "save"')
+
+case "$ACTION" in
+    save)
+        EXISTING='{}'
+        if [ -s "$CONF_FILE" ] && jq -e 'type == "object"' "$CONF_FILE" >/dev/null 2>&1; then
+            EXISTING=$(cat "$CONF_FILE" 2>/dev/null)
+        fi
+        NOW=$(date +%s 2>/dev/null || printf '0')
+        case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
+
+        TMP_FILE="${CONF_FILE}.tmp.$$"
+        UMASK_OLD=$(umask)
+        umask 077
+        MERGED=$(printf '%s' "$BODY" | jq -c --argjson cur "$EXISTING" --argjson now "$NOW" '
+            def clamp($v; $lo; $hi):
+                (try ($v | tonumber | floor) catch $lo) | if . < $lo then $lo elif . > $hi then $hi else . end;
+            def clean_prefs($p):
+                {
+                    showDots: (if $p.showDots == false then false else true end),
+                    defaultBg: (if ($p.defaultBg == "card" or $p.defaultBg == "glass" or $p.defaultBg == "transparent") then $p.defaultBg else "card" end)
+                };
+            def clean_widgets($arr):
+                $arr[0:80] | map(
+                    select(type == "object" and (.id | type == "string") and (.uid | type == "string")) |
+                    {
+                        uid: (.uid[0:64]),
+                        id: (.id[0:64]),
+                        gx: clamp(.gx // 0; 0; 11),
+                        gy: clamp(.gy // 0; 0; 200),
+                        gw: clamp(.gw // 4; 1; 12),
+                        gh: clamp(.gh // 4; 1; 26)
+                    }
+                    + (if (.mSpan == 1 or .mSpan == 2) then {mSpan: .mSpan} else {} end)
+                    + (if (.mOrder | type) == "number" then {mOrder: clamp(.mOrder; 0; 999)} else {} end)
+                    + (if (.style | type) == "object" then {
+                        style: {
+                            bg: (if (.style.bg == "card" or .style.bg == "glass" or .style.bg == "transparent") then .style.bg else "card" end),
+                            border: (if .style.border == false then false else true end),
+                            compact: (.style.compact == true),
+                            noTap: (.style.noTap == true)
+                        }
+                    } else {} end)
+                    + (if (.cfg | type) == "object" then {
+                        cfg: {
+                            label: ((.cfg.label // "") | tostring | .[0:48]),
+                            text: ((.cfg.text // "") | tostring | .[0:160]),
+                            color: ((.cfg.color // "") | tostring | .[0:16]),
+                            url: ((.cfg.url // "") | tostring | .[0:240] | if (ascii_downcase | startswith("https://")) then . else "" end),
+                            path: ((.cfg.path // "") | tostring | .[0:80]),
+                            name: ((.cfg.name // "") | tostring | .[0:32])
+                        }
+                    } else {} end)
+                );
+            def clean_topo($t):
+                {
+                    showWan: (if $t.showWan == false then false else true end),
+                    showMap: ($t.showMap == true),
+                    showApps: (if $t.showApps == false then false else true end),
+                    showFirewall: ($t.showFirewall == true),
+                    showAdblock: ($t.showAdblock == true),
+                    showDevices: (if $t.showDevices == false then false else true end),
+                    showSpeeds: ($t.showSpeeds == true),
+                    showLatency: ($t.showLatency == true),
+                    showOffline: ($t.showOffline == true),
+                    showAnchors: ($t.showAnchors == true),
+                    infoDensity: (if $t.infoDensity == "full" then "full" else "compact" end),
+                    animMode: (if ($t.animMode == "off" or $t.animMode == "glow") then $t.animMode else "flowing" end),
+                    gridStyle: (if ($t.gridStyle == "dots" or $t.gridStyle == "lines" or $t.gridStyle == "none") then $t.gridStyle else "dots" end),
+                    theme: (($t.theme // "cyan") | tostring | .[0:24]),
+                    preset: (($t.preset // "custom") | tostring | .[0:24]),
+                    animSpeed: (if ($t.animSpeed == "fast" or $t.animSpeed == "slow") then $t.animSpeed else "normal" end),
+                    lineStyle: (if ($t.lineStyle == "orthogonal" or $t.lineStyle == "straight") then $t.lineStyle else "bezier" end)
+                }
+                + (if ($t.refreshRate != null) then { refreshRate: clamp($t.refreshRate; 1; 300) } else {} end);
+
+            . as $in |
+            $cur
+            | .rev = ((try (.rev | tonumber | floor) catch 0) + 1)
+            | .updated_at = $now
+            | .version = 9
+            | if ($in.prefs | type) == "object" then .prefs = clean_prefs($in.prefs) else . end
+            | if ($in.widgets | type) == "array" then .widgets = clean_widgets($in.widgets) else . end
+            | if ($in.topo_prefs | type) == "object" then .topo_prefs = clean_topo($in.topo_prefs) else . end
+        ' 2>/dev/null)
+        umask "$UMASK_OLD"
+
+        if [ -z "$MERGED" ] || ! printf '%s' "$MERGED" | jq -e 'type == "object"' >/dev/null 2>&1; then
+            json_error 'Unable to validate home view payload'
+            exit 0
+        fi
+
+        printf '%s\n' "$MERGED" > "$TMP_FILE" 2>/dev/null && chmod 600 "$TMP_FILE" 2>/dev/null && mv -f "$TMP_FILE" "$CONF_FILE" 2>/dev/null || {
+            rm -f "$TMP_FILE" 2>/dev/null
+            json_error 'Unable to write home view configuration'
+            exit 0
+        }
+
+        NEW_REV=$(printf '%s' "$MERGED" | jq -r '.rev // 1' 2>/dev/null)
+        case "$NEW_REV" in ''|*[!0-9]*) NEW_REV=1 ;; esac
+        CUR_MODE=$(uci -q get system.maxnet_settings.main_page_mode)
+        case "$CUR_MODE" in topology|custom|observatory) ;; *) CUR_MODE=topology ;; esac
+        printf '%s %s\n' "$NEW_REV" "$CUR_MODE" > "${REV_FILE}.tmp.$$" 2>/dev/null && mv -f "${REV_FILE}.tmp.$$" "$REV_FILE" 2>/dev/null || rm -f "${REV_FILE}.tmp.$$" 2>/dev/null
+
+        jq -cn --argjson rev "$NEW_REV" --argjson data "$MERGED" '{status:"ok",message:"Home view settings saved",rev:$rev,data:$data}'
+        ;;
+    *)
+        json_error 'Unsupported action'
+        ;;
+esac

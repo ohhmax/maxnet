@@ -1,0 +1,97 @@
+<!-- MAXNET Router OS — Panel: acc-security | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- 4. GATEWAY SECURITY -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-security">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-security')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box">
+                <svg class="svg-icon" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              </div>
+              <span class="acc-main-title">Security</span>
+            </div>
+            <div class="acc-right-action">
+              <span class="card-badge emerald" id="secStatusBadge">PROTECTED</span>
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body">
+              <!-- HIDDEN FORM BINDINGS -->
+              <div style="display:none;">
+                <input type="password" id="oldPasswordInput">
+                <input type="password" id="newPasswordInput">
+                <input type="password" id="confirmPasswordInput">
+              </div>
+
+              <!-- SECTION: ACCESS CREDENTIALS -->
+              <div class="setting-section-header">Access Credentials</div>
+
+              <!-- 1. ROOT PASSWORD (ANDROID MODAL ROW) -->
+              <div class="setting-row-item setting-clickable-row" onclick="openSettingModal('change_password')">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Admin Password</span>
+                  <span class="setting-label-sub">Password used to sign in to this router and SSH</span>
+                </div>
+                <div class="setting-arrow-col">
+                  <svg viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </div>
+              </div>
+
+              <div class="setting-section-divider"></div>
+
+              <!-- SECTION: SSL / TLS SECURITY CERTIFICATE -->
+              <div class="setting-section-header">Web Encryption (HTTPS)</div>
+
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">HTTPS Secure Access</span>
+                  <span class="setting-label-sub" id="disp_https_security_sub">Redirect HTTP to encrypted HTTPS automatically (Port 443)</span>
+                </div>
+                <div class="setting-control-col" style="display:flex; gap:10px; align-items:center;">
+                  <a href="/maxnet-root-ca.crt" download="maxnet-root-ca.crt" class="round-action-btn" title="Download Security Certificate">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  </a>
+                  <div class="toggle-wrap-cell">
+                    <label class="toggle-switch">
+                      <input type="checkbox" id="secHttpsToggle" checked onchange="saveSecurityPolicy('force_https', this.checked)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-section-divider"></div>
+
+              <!-- SECTION: SERVICE & SESSION POLICIES -->
+              <div class="setting-section-header">Access &amp; Sessions</div>
+
+              <!-- 2. SSH SERVICE TOGGLE -->
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">SSH Access</span>
+                  <span class="setting-label-sub" id="secSshSub">Allow secure command-line SSH access on port 22</span>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="secSshToggle" checked onchange="saveSecurityPolicy('ssh_enable', this.checked)">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+
+              <!-- 3. SESSION TIMEOUT TOGGLE -->
+              <div class="setting-row-item">
+                <div class="setting-label-col">
+                  <span class="setting-label-bold">Auto Sign-Out</span>
+                  <span class="setting-label-sub">Sign out automatically after 15 minutes of inactivity</span>
+                </div>
+                <div class="toggle-wrap-cell">
+                  <label class="toggle-switch">
+                    <input type="checkbox" id="secSessionTimeoutToggle" checked onchange="saveSecurityPolicy('session_timeout', this.checked)">
+                    <span class="toggle-slider"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+

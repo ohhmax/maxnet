@@ -3,6 +3,30 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { defineConfig, type Plugin } from 'vite';
 
+const COPYRIGHT_BANNER =
+  '/*! MAXNET Router OS | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. */\n';
+
+function cssCopyrightBanner(): Plugin {
+  return {
+    name: 'vite-plugin-css-copyright-banner',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle(_options, bundle) {
+      for (const item of Object.values(bundle)) {
+        if (item.type === 'asset' && item.fileName.endsWith('.css')) {
+          const text =
+            typeof item.source === 'string'
+              ? item.source
+              : Buffer.from(item.source).toString('utf8');
+          if (!text.startsWith('/*! MAXNET Router OS')) {
+            item.source = COPYRIGHT_BANNER + text;
+          }
+        }
+      }
+    },
+  };
+}
+
 function gzipPrecompression(): Plugin {
   return {
     name: 'vite-plugin-gzip-precompression',
@@ -38,17 +62,22 @@ function gzipPrecompression(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [gzipPrecompression()],
+  plugins: [cssCopyrightBanner(), gzipPrecompression()],
   build: {
     outDir: '../files/www/dist',
     emptyOutDir: true,
     target: 'es2020',
+    sourcemap: false,
     chunkSizeWarningLimit: 1500,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
         entryFileNames: 'assets/[name]-[hash].js',
         chunkFileNames: 'assets/[name]-[hash].js',
         assetFileNames: 'assets/[name]-[hash][extname]',
+        postBanner: COPYRIGHT_BANNER,
+        comments: {
+          legal: true,
+        },
       },
     },
   },

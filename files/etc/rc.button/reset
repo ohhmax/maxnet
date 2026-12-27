@@ -1,96 +1,288 @@
 #!/bin/sh
-# MAXNET OS Intelligent Button Gestures: Multi-Click & Long-Press Handler
+# ==============================================================================
+# MAXNET Router OS — reset button FSM
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# Safety State Machine:
+#   - Hold >= 25s (ANY state)   : Unconditional Factory Reset (firstboot -y && sync && reboot)
+#   - Hold 8s..24s              : Guard band (warning blink at 18s..24s; NO-OP on release)
+#   - Hold 3s..7s (from IDLE)   : Enter MODE_SELECT (15s idle auto-cancel, zero UCI edits)
+#   - Tap <2s (in MODE_SELECT)  : Increment mode 1..6 (1=Router, 2=Mesh, 3=AP, 4=Repeater, 5=Bridge, 6=WISP)
+#                                 Count > 6 cancels safely (3x error blink, NEVER falls through to triple_click)
+#   - Hold 3s..7s (MODE_SELECT) : Explicit CONFIRM & apply selected mode (1..6) inside atomic operation_mode.sh
+#   - Tap <2s (from IDLE)       : Custom single/double/triple click gestures (locked + debounced)
 . /lib/functions.sh
 
 OVERLAY="$(grep ' /overlay ' /proc/mounts)"
 CONF_FILE="/etc/maxnet_hardware.json"
 CLICK_FILE="/tmp/reset_clicks"
 GEN_FILE="/tmp/reset_click_gen"
-MODE_LOCK_DIR="/tmp/opmode_gesture.lock"
+FSM_FILE="/tmp/reset_fsm"
+FSM_LOCK="/tmp/reset_fsm.lock"
+LED_LEASE_FILE="/tmp/maxnet_led_override_until"
+LAST_REL_FILE="/tmp/reset_last_rel_ms"
+WATCH_GEN_FILE="/tmp/reset_hold_gen"
+
+now_sec() { date +%s 2>/dev/null || echo 0; }
+now_ms() { awk '{print int($1 * 1000)}' /proc/uptime 2>/dev/null || echo 0; }
+
+acquire_fsm_lock() {
+	local i=0 pid=""
+	while ! mkdir "$FSM_LOCK" 2>/dev/null; do
+		pid=$(cat "$FSM_LOCK/pid" 2>/dev/null || true)
+		if [ -n "$pid" ] && ! [ -d "/proc/$pid" ]; then
+			rm -rf "$FSM_LOCK" 2>/dev/null || true
+			continue
+		fi
+		i=$((i + 1))
+		[ "$i" -ge 15 ] && return 1
+		sleep 1
+	done
+	printf '%s\n' "$$" > "$FSM_LOCK/pid" 2>/dev/null || true
+	return 0
+}
+
+release_fsm_lock() {
+	[ "$(cat "$FSM_LOCK/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$FSM_LOCK" 2>/dev/null || true
+}
+
+renew_led_lease() {
+	local dur="${1:-20}" now
+	now=$(now_sec)
+	printf '%s\n' "$((now + dur))" > "${LED_LEASE_FILE}.tmp.$$" 2>/dev/null && mv -f "${LED_LEASE_FILE}.tmp.$$" "$LED_LEASE_FILE" 2>/dev/null || true
+}
+
+clear_led_lease() {
+	rm -f "$LED_LEASE_FILE" 2>/dev/null || true
+}
 
 find_led_path() {
-	local color="$1"
+	local color="$1" pin="" c base ngpio resolved="" p=""
+	if [ -r "$CONF_FILE" ] && command -v jq >/dev/null 2>&1; then
+		pin=$(jq -r --arg k "led_${color}_gpio" '.gpio_map[$k] // empty' "$CONF_FILE" 2>/dev/null || echo "")
+		case "$pin" in ''|*[!0-9]*) pin="" ;; esac
+		if [ -n "$pin" ]; then
+			[ -d "/sys/class/gpio/gpio${pin}" ] && { printf '/sys/class/gpio/gpio%s\n' "$pin"; return 0; }
+			for c in /sys/class/gpio/gpiochip*; do
+				[ -r "$c/base" ] || continue
+				base=$(cat "$c/base" 2>/dev/null || echo 0)
+				ngpio=$(cat "$c/ngpio" 2>/dev/null || echo 0)
+				if [ "$pin" -ge "$base" ] 2>/dev/null && [ "$pin" -lt $((base + ngpio)) ] 2>/dev/null; then
+					resolved="$pin"; break
+				elif [ "$pin" -lt "$ngpio" ] 2>/dev/null && [ -z "$resolved" ]; then
+					resolved=$((base + pin))
+				fi
+			done
+			[ -n "$resolved" ] && [ -d "/sys/class/gpio/gpio${resolved}" ] && { printf '/sys/class/gpio/gpio%s\n' "$resolved"; return 0; }
+		fi
+	fi
 	for p in "/sys/class/leds/${color}:status" /sys/class/leds/*"${color}"* "/sys/class/leds/led-${color}"; do
 		[ -d "$p" ] && { printf '%s\n' "$p"; return 0; }
 	done
 	return 1
 }
 
-flash_gesture_feedback() {
-	local led_b led_g led_r
-	led_b=$(find_led_path "blue")
-	led_g=$(find_led_path "green")
-	led_r=$(find_led_path "red")
-	[ -n "$led_r" ] && { echo none > "$led_r/trigger" 2>/dev/null; echo 0 > "$led_r/brightness" 2>/dev/null; }
-	for _i in 1 2; do
-		[ -n "$led_b" ] && { echo none > "$led_b/trigger" 2>/dev/null; echo 1 > "$led_b/brightness" 2>/dev/null; }
-		[ -n "$led_g" ] && { echo none > "$led_g/trigger" 2>/dev/null; echo 0 > "$led_g/brightness" 2>/dev/null; }
-		sleep 1
-		[ -n "$led_b" ] && { echo 0 > "$led_b/brightness" 2>/dev/null; }
-		[ -n "$led_g" ] && { echo 1 > "$led_g/brightness" 2>/dev/null; }
+# Universal fallback for 1-LED, 2-LED, or custom-named boards
+find_any_led() {
+	local p=""
+	for p in "$(find_led_path blue || true)" "$(find_led_path green || true)" "$(find_led_path red || true)" \
+	         /sys/class/leds/*status* /sys/class/leds/*sys* /sys/class/leds/*power* /sys/class/leds/*; do
+		[ -n "$p" ] && [ -d "$p" ] && { printf '%s\n' "$p"; return 0; }
+	done
+	return 1
+}
+
+leds_all_off() {
+	local p
+	for p in "$(find_led_path red || true)" "$(find_led_path green || true)" "$(find_led_path blue || true)" "$(find_any_led || true)"; do
+		[ -n "$p" ] && [ -d "$p" ] || continue
+		if [ -w "$p/trigger" ]; then echo none > "$p/trigger" 2>/dev/null || true; fi
+		if [ -w "$p/brightness" ]; then echo 0 > "$p/brightness" 2>/dev/null || true; fi
+		if [ -w "$p/value" ]; then echo 0 > "$p/value" 2>/dev/null || true; fi
 	done
 }
 
-toggle_ap_normal_mode() {
-	mkdir "$MODE_LOCK_DIR" 2>/dev/null || {
-		logger -t maxnet_button "Mode switch already in progress, ignoring duplicate trigger"
-		return 0
-	}
-	trap 'rmdir "$MODE_LOCK_DIR" 2>/dev/null || true' EXIT
+led_set_on() {
+	local p="$1"
+	[ -n "$p" ] && [ -d "$p" ] || return 0
+	[ -w "$p/trigger" ] && echo none > "$p/trigger" 2>/dev/null || true
+	if [ -w "$p/brightness" ]; then echo 1 > "$p/brightness" 2>/dev/null || true
+	elif [ -w "$p/value" ]; then echo 1 > "$p/value" 2>/dev/null || true; fi
+}
 
-	flash_gesture_feedback
-	CUR_MODE=$(uci -q get maxnet_mesh.local.mode || echo "router")
-	if [ "$CUR_MODE" = "mesh_node" ] || [ "$CUR_MODE" = "ap" ] || [ "$CUR_MODE" = "bridge" ]; then
-		echo "GESTURE: Switching Mesh/Bridge Mode -> Normal (Main Router) Mode" > /dev/console
-		logger -t maxnet_button "Double-click gesture: switching $CUR_MODE -> Normal Router Mode"
-		/usr/lib/maxnet/operation_mode.sh router >/dev/null 2>&1
+led_set_off() {
+	local p="$1"
+	[ -n "$p" ] && [ -d "$p" ] || return 0
+	[ -w "$p/trigger" ] && echo none > "$p/trigger" 2>/dev/null || true
+	if [ -w "$p/brightness" ]; then echo 0 > "$p/brightness" 2>/dev/null || true
+	elif [ -w "$p/value" ]; then echo 0 > "$p/value" 2>/dev/null || true; fi
+}
+
+# Solid Purple (Red + Blue ON, Green OFF) = unmistakable MODE_SELECT menu indicator on RGB boards
+led_set_purple() {
+	local pr pb pg
+	pr=$(find_led_path red || true)
+	pb=$(find_led_path blue || true)
+	pg=$(find_led_path green || true)
+	led_set_off "$pg"
+	if [ -n "$pr" ] && [ -n "$pb" ]; then
+		led_set_on "$pr"
+		led_set_on "$pb"
 	else
-		echo "GESTURE: Switching Normal Mode -> Mesh Node Role (Auto-Join & DHCP)" > /dev/console
-		logger -t maxnet_button "Double-click gesture: switching Normal Router Mode -> Mesh Node (DHCP)"
-		/usr/lib/maxnet/operation_mode.sh mesh_node dhcp >/dev/null 2>&1
+		led_set_on "$(find_any_led || true)"
 	fi
-	rmdir "$MODE_LOCK_DIR" 2>/dev/null || true
-	trap - EXIT
+}
+
+short_sleep() {
+	local ms="${1:-220}"
+	if command -v usleep >/dev/null 2>&1; then
+		usleep $((ms * 1000)) 2>/dev/null || sleep 1
+	else
+		sleep 1
+	fi
+}
+
+led_blink_trigger() {
+	local p="$1" on_ms="${2:-200}" off_ms="${3:-200}"
+	[ -n "$p" ] && [ -d "$p" ] || return 0
+	if [ -w "$p/trigger" ]; then
+		echo timer > "$p/trigger" 2>/dev/null || return 0
+		[ -w "$p/delay_on" ] && echo "$on_ms" > "$p/delay_on" 2>/dev/null || true
+		[ -w "$p/delay_off" ] && echo "$off_ms" > "$p/delay_off" 2>/dev/null || true
+	else
+		led_set_on "$p"
+	fi
+}
+
+pulse_led_count() {
+	local n="$1" target="${2:-}" i=0
+	[ -n "$target" ] || target=$(find_any_led || true)
+	[ -n "$target" ] || return 0
+	leds_all_off
+	while [ "$i" -lt "$n" ]; do
+		led_set_on "$target"
+		sleep 1
+		led_set_off "$target"
+		i=$((i + 1))
+		[ "$i" -lt "$n" ] && sleep 1
+	done
+}
+
+fast_blink_led() {
+	local n="$1" target="${2:-}"
+	[ -n "$target" ] || target=$(find_any_led || true)
+	[ -n "$target" ] || return 0
+	leds_all_off
+	led_blink_trigger "$target" 120 120
+	sleep "$n"
+	led_set_off "$target"
+}
+
+read_fsm() {
+	FSM_STATE="IDLE"
+	FSM_COUNT=0
+	FSM_EXP=0
+	if [ -r "$FSM_FILE" ]; then
+		IFS='|' read -r FSM_STATE FSM_COUNT FSM_EXP < "$FSM_FILE" 2>/dev/null || true
+	fi
+	case "$FSM_COUNT" in ''|*[!0-9]*) FSM_COUNT=0 ;; esac
+	case "$FSM_EXP" in ''|*[!0-9]*) FSM_EXP=0 ;; esac
+	local now
+	now=$(now_sec)
+	if [ "$FSM_STATE" = "MODE_SELECT" ] && [ "$FSM_EXP" -gt 0 ] && [ "$now" -gt "$FSM_EXP" ]; then
+		FSM_STATE="IDLE"; FSM_COUNT=0; FSM_EXP=0
+		rm -f "$FSM_FILE" 2>/dev/null || true
+	fi
+}
+
+write_fsm() {
+	printf '%s|%s|%s\n' "$1" "$2" "$3" > "${FSM_FILE}.tmp.$$" 2>/dev/null && mv -f "${FSM_FILE}.tmp.$$" "$FSM_FILE" 2>/dev/null || true
+}
+
+clear_fsm() {
+	rm -f "$FSM_FILE" "$CLICK_FILE" "$GEN_FILE" 2>/dev/null || true
+}
+
+apply_selected_mode() {
+	local count="$1" role="" extra="" target_led="" rc=0
+	case "$count" in
+		1) role="router" ;;
+		2) role="mesh_node"; extra="dhcp" ;;
+		3) role="ap";        extra="dhcp" ;;
+		4) role="repeater" ;;
+		5) role="bridge" ;;
+		6) role="wisp" ;;
+		*) return 1 ;;
+	esac
+	renew_led_lease 60
+	logger -t maxnet_button "Confirmed mode ${count}x -> ${role}"
+	echo "GESTURE: Applying mode ${count} (${role})" > /dev/console
+	target_led=$(find_led_path green || find_any_led || true)
+	pulse_led_count "$count" "$target_led"
+	# Call atomic locked operation_mode.sh directly (SSID preset runs inside transaction only if user_configured != 1)
+	if [ -n "$extra" ]; then
+		/usr/lib/maxnet/operation_mode.sh "$role" "$extra" --preset-ssid >/dev/null 2>&1 || rc=$?
+	else
+		/usr/lib/maxnet/operation_mode.sh "$role" dhcp "" 255.255.255.0 "" "" --preset-ssid >/dev/null 2>&1 || rc=$?
+	fi
+	if [ "$rc" -eq 0 ]; then
+		leds_all_off
+		led_set_on "$(find_led_path green || find_any_led || true)"
+		sleep 2
+	else
+		logger -t maxnet_button "Mode switch ${role} failed (rc=$rc)"
+		fast_blink_led 3 "$(find_led_path red || find_any_led || true)"
+	fi
+	clear_fsm
+	clear_led_lease
+	return "$rc"
 }
 
 run_click_gesture() {
-	local act="$1"
-	local label="$2"
-
+	local act="$1" label="$2"
 	case "$act" in
 		toggle_ap_mode)
-			toggle_ap_normal_mode &
+			local cur_mode
+			cur_mode=$(uci -q get maxnet_mesh.local.mode || echo "router")
+			renew_led_lease 30
+			if [ "$cur_mode" = "mesh_node" ] || [ "$cur_mode" = "ap" ] || [ "$cur_mode" = "bridge" ]; then
+				logger -t maxnet_button "${label}: switching $cur_mode -> router"
+				/usr/lib/maxnet/operation_mode.sh router >/dev/null 2>&1 || true
+			else
+				logger -t maxnet_button "${label}: switching $cur_mode -> mesh_node"
+				/usr/lib/maxnet/operation_mode.sh mesh_node dhcp >/dev/null 2>&1 || true
+			fi
+			clear_led_lease
 			;;
 		wifi_toggle)
-			echo "GESTURE: ${label} Wi-Fi Toggle" > /dev/console
 			logger -t maxnet_button "${label}: toggling Wi-Fi radios"
-			DIS=$(uci -q get wireless.default_radio0.disabled)
-			if [ "$DIS" = "1" ]; then
-				uci set wireless.default_radio0.disabled='0'
-				uci set wireless.default_radio1.disabled='0'
-			else
-				uci set wireless.default_radio0.disabled='1'
-				uci set wireless.default_radio1.disabled='1'
-			fi
-			uci commit wireless
-			wifi reload &
+			(
+				local ldir="/tmp/wifi_toggle.lock"
+				mkdir "$ldir" 2>/dev/null || exit 0
+				trap 'rm -rf "$ldir" 2>/dev/null || true' EXIT INT TERM HUP
+				local dis
+				dis=$(uci -q get wireless.default_radio0.disabled || echo "0")
+				for r in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(default_radio[0-9]*\)=wifi-iface$/\1/p'); do
+					[ "$dis" = "1" ] && uci -q set "wireless.${r}.disabled=0" || uci -q set "wireless.${r}.disabled=1"
+				done
+				uci commit wireless 2>/dev/null || true
+				wifi reload >/dev/null 2>&1 || true
+			) &
 			;;
 		led_stealth)
-			echo "GESTURE: ${label} Stealth Mode Toggle" > /dev/console
 			logger -t maxnet_button "${label}: toggling LED stealth mode"
-			CUR_AUTO=$(jq -r '.led_auto // true' "$CONF_FILE" 2>/dev/null)
-			if [ "$CUR_AUTO" = "true" ]; then
-				[ -f "$CONF_FILE" ] && jq '.led_auto = false | .led_profile = "stealth"' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-				for p in $(find_led_path red) $(find_led_path green) $(find_led_path blue); do
-					[ -d "$p" ] && { echo none > "$p/trigger" 2>/dev/null; echo 0 > "$p/brightness" 2>/dev/null; }
-				done
+			local cur_auto
+			cur_auto=$(jq -r 'if has("led_auto") then (.led_auto | tostring) else "true" end' "$CONF_FILE" 2>/dev/null || echo true)
+			if [ "$cur_auto" = "true" ]; then
+				[ -f "$CONF_FILE" ] && jq '.led_auto = false | .led_profile = "stealth"' "$CONF_FILE" > "${CONF_FILE}.tmp.$$" && mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"
+				leds_all_off
 			else
-				[ -f "$CONF_FILE" ] && jq '.led_auto = true | .led_profile = "auto"' "$CONF_FILE" > "${CONF_FILE}.tmp" && mv -f "${CONF_FILE}.tmp" "$CONF_FILE"
-				/usr/bin/maxnet-led-monitor --tick 2>/dev/null &
+				[ -f "$CONF_FILE" ] && jq '.led_auto = true | .led_profile = "auto"' "$CONF_FILE" > "${CONF_FILE}.tmp.$$" && mv -f "${CONF_FILE}.tmp.$$" "$CONF_FILE"
+				clear_led_lease
 			fi
 			;;
 		reboot)
-			echo "GESTURE: ${label} Reboot" > /dev/console
 			logger -t maxnet_button "${label}: rebooting system"
 			sync && reboot &
 			;;
@@ -98,50 +290,187 @@ run_click_gesture() {
 }
 
 read_gesture_action() {
-	local key="$1"
-	local fallback="$2"
-	local val=""
+	local key="$1" fallback="$2" val=""
 	if [ -f "$CONF_FILE" ]; then
 		val=$(jq -r --arg k "$key" '.reset_gestures[$k] // empty' "$CONF_FILE" 2>/dev/null)
 	fi
-	if [ -z "$val" ] || [ "$val" = "null" ]; then
-		val="$fallback"
-	fi
+	[ -z "$val" ] || [ "$val" = "null" ] && val="$fallback"
 	printf '%s\n' "$val"
 }
 
 case "$ACTION" in
 pressed)
 	[ -z "$OVERLAY" ] && return 0
-	return 5
-;;
+	HOLD_GEN="$$-$(now_ms)"
+	printf '%s' "$HOLD_GEN" > "${WATCH_GEN_FILE}.tmp.$$" && mv -f "${WATCH_GEN_FILE}.tmp.$$" "$WATCH_GEN_FILE"
+	return 3
+	;;
+
 timeout)
-	. /etc/diag.sh
-	set_state failsafe
-;;
+	# Fired at 3s while button is still held: visual cue ONLY (NO mutation, NO failsafe!)
+	[ -z "$OVERLAY" ] && return 0
+	HOLD_GEN=$(cat "$WATCH_GEN_FILE" 2>/dev/null || echo "")
+	[ -n "$HOLD_GEN" ] || return 0
+	renew_led_lease 30
+	(
+		# t=3s: Mode-Select armed cue — vivid SOLID PURPLE (Red + Blue ON, Green OFF)
+		led_set_purple
+		_s=3
+		while [ "$_s" -lt 25 ]; do
+			sleep 1
+			[ "$(cat "$WATCH_GEN_FILE" 2>/dev/null || echo "")" = "$HOLD_GEN" ] || exit 0
+			_s=$((_s + 1))
+			if [ "$_s" -eq 8 ]; then
+				# Entering guard band (8..24s): turn off purple cue so user knows it passed 3..7s
+				leds_all_off
+			elif [ "$_s" -eq 18 ]; then
+				# Approaching 25s factory reset: slow red warning blink
+				renew_led_lease 20
+				leds_all_off
+				led_blink_trigger "$(find_led_path red || find_any_led || true)" 350 350
+			elif [ "$_s" -eq 25 ]; then
+				# 25s reached: rapid red — release now for Factory Reset
+				renew_led_lease 20
+				leds_all_off
+				led_blink_trigger "$(find_led_path red || find_any_led || true)" 80 80
+			fi
+		done
+	) </dev/null >/dev/null 2>&1 &
+	;;
+
 released)
-	if [ "$SEEN" -ge 10 ] && [ -n "$OVERLAY" ]; then
-		rm -f "$CLICK_FILE" "$GEN_FILE"
-		ACT=$(read_gesture_action "press_10s" "factory_reset")
-		if [ "$ACT" = "factory_reset" ]; then
-			echo "FACTORY RESET (10s Long Press Triggered)" > /dev/console
-			( firstboot -y 2>/dev/null || factoryreset -y 2>/dev/null; sync; reboot ) &
-		elif [ "$ACT" = "reboot" ]; then
-			echo "REBOOT (10s Long Press Triggered)" > /dev/console
+	# Cancel hold watcher immediately
+	rm -f "$WATCH_GEN_FILE" 2>/dev/null || true
+	[ -z "$OVERLAY" ] && return 0
+
+	# Software debounce (ignore <150ms bounce)
+	CUR_MS=$(now_ms)
+	PREV_MS=$(cat "$LAST_REL_FILE" 2>/dev/null || echo 0)
+	case "$PREV_MS" in ''|*[!0-9]*) PREV_MS=0 ;; esac
+	if [ "$CUR_MS" -gt 0 ] && [ "$PREV_MS" -gt 0 ] && [ $((CUR_MS - PREV_MS)) -lt 150 ]; then
+		return 0
+	fi
+	printf '%s\n' "$CUR_MS" > "$LAST_REL_FILE" 2>/dev/null || true
+
+	# Priority 1: Unconditional 25s Factory Reset (or press_25s/press_10s reboot)
+	if [ "$SEEN" -ge 25 ]; then
+		clear_fsm
+		clear_led_lease
+		ACT=$(read_gesture_action "press_25s" "$(read_gesture_action "press_10s" "factory_reset")")
+		if [ "$ACT" = "reboot" ]; then
+			echo "REBOOT (25s Long Press Triggered)" > /dev/console
 			sync && reboot &
+		else
+			echo "FACTORY RESET (25s Long Press Triggered)" > /dev/console
+			( firstboot -y 2>/dev/null || factoryreset -y 2>/dev/null; sync; reboot ) &
 		fi
-	elif [ "$SEEN" -lt 2 ]; then
-		# BusyBox ash only supports integer sleep: track monotonic token so only the last tap triggers after 2s
-		GEN_TOKEN="$$-$(cut -d' ' -f1 /proc/uptime 2>/dev/null || date +%s)"
+		return 0
+	fi
+
+	# Priority 2: Safe guard band (2s or 8..24s) — zero mutation, cancel MODE_SELECT if active
+	if [ "$SEEN" -eq 2 ] || { [ "$SEEN" -ge 8 ] && [ "$SEEN" -lt 25 ]; }; then
+		acquire_fsm_lock && { clear_fsm; release_fsm_lock; }
+		leds_all_off
+		clear_led_lease
+		logger -t maxnet_button "Guard band hold (${SEEN}s): no action taken (3-7s mode select, 25s+ factory reset)"
+		return 0
+	fi
+
+	# Priority 3: 3..7s hold — enter MODE_SELECT (from IDLE) or CONFIRM (from MODE_SELECT)
+	if [ "$SEEN" -ge 3 ] && [ "$SEEN" -le 7 ]; then
+		acquire_fsm_lock || return 0
+		read_fsm
+		if [ "$FSM_STATE" = "MODE_SELECT" ]; then
+			SEL="$FSM_COUNT"
+			if [ "$SEL" -ge 1 ] && [ "$SEL" -le 6 ]; then
+				write_fsm "APPLYING" "$SEL" 0
+				release_fsm_lock
+				apply_selected_mode "$SEL" &
+			else
+				clear_fsm
+				release_fsm_lock
+				leds_all_off
+				clear_led_lease
+				logger -t maxnet_button "MODE_SELECT cancelled (count=0)"
+			fi
+		else
+			EXP=$(( $(now_sec) + 15 ))
+			write_fsm "MODE_SELECT" 0 "$EXP"
+			release_fsm_lock
+			renew_led_lease 20
+			# Immediately hold SOLID PURPLE synchronously so user sees Menu Mode ON with zero delay
+			led_set_purple
+			logger -t maxnet_button "Entered MODE_SELECT (PURPLE LED ON; tap 1-6x, hold 3s to confirm; 15s timeout)"
+			(
+				sleep 15
+				acquire_fsm_lock || exit 0
+				read_fsm
+				if [ "$FSM_STATE" = "MODE_SELECT" ]; then
+					clear_fsm
+					leds_all_off
+					clear_led_lease
+					logger -t maxnet_button "MODE_SELECT timed out with no changes"
+				fi
+				release_fsm_lock
+			) </dev/null >/dev/null 2>&1 &
+		fi
+		return 0
+	fi
+
+	# Priority 4: Short tap (<2s)
+	if [ "$SEEN" -lt 2 ]; then
+		acquire_fsm_lock || return 0
+		read_fsm
+		if [ "$FSM_STATE" = "MODE_SELECT" ]; then
+			NEW_CNT=$((FSM_COUNT + 1))
+			if [ "$NEW_CNT" -gt 6 ]; then
+				clear_fsm
+				release_fsm_lock
+				logger -t maxnet_button "MODE_SELECT cancelled (count > 6)"
+				( fast_blink_led 2 "$(find_led_path red || find_any_led || true)"; clear_led_lease ) &
+				return 0
+			fi
+			EXP=$(( $(now_sec) + 15 ))
+			write_fsm "MODE_SELECT" "$NEW_CNT" "$EXP"
+			release_fsm_lock
+			renew_led_lease 20
+			logger -t maxnet_button "MODE_SELECT count=$NEW_CNT (hold 3-7s to confirm)"
+			(
+				# Crisp cyan/blue count pulses, then restore solid PURPLE to indicate MODE_SELECT still active
+				_led=$(find_led_path blue || find_any_led || true)
+				leds_all_off
+				_i=0
+				while [ "$_i" -lt "$NEW_CNT" ]; do
+					led_set_on "$_led"
+					short_sleep 220
+					led_set_off "$_led"
+					_i=$((_i + 1))
+					[ "$_i" -lt "$NEW_CNT" ] && short_sleep 180
+				done
+				short_sleep 160
+				read_fsm
+				[ "$FSM_STATE" = "MODE_SELECT" ] && led_set_purple
+			) </dev/null >/dev/null 2>&1 &
+			return 0
+		fi
+		if [ "$FSM_STATE" = "APPLYING" ]; then
+			release_fsm_lock
+			return 0
+		fi
+		# Custom IDLE click gestures (atomic locked counter, 2.5s settle -> 3s BusyBox integer sleep)
+		GEN_TOKEN="$$-${CUR_MS}"
 		echo "tap" >> "$CLICK_FILE"
 		printf '%s' "$GEN_TOKEN" > "$GEN_FILE"
+		release_fsm_lock
 		(
-			sleep 2
-			[ -f "$GEN_FILE" ] || exit 0
+			sleep 3
+			acquire_fsm_lock || exit 0
+			[ -f "$GEN_FILE" ] || { release_fsm_lock; exit 0; }
 			CUR_GEN=$(cat "$GEN_FILE" 2>/dev/null)
-			[ "$CUR_GEN" = "$GEN_TOKEN" ] || exit 0
+			[ "$CUR_GEN" = "$GEN_TOKEN" ] || { release_fsm_lock; exit 0; }
 			COUNT=$(wc -l < "$CLICK_FILE" 2>/dev/null || echo 0)
 			rm -f "$CLICK_FILE" "$GEN_FILE"
+			release_fsm_lock
 
 			if [ "$COUNT" -ge 3 ]; then
 				ACT=$(read_gesture_action "triple_click" "disabled")
@@ -153,9 +482,9 @@ released)
 				ACT=$(read_gesture_action "single_click" "disabled")
 				run_click_gesture "$ACT" "Single-Click"
 			fi
-		) &
+		) </dev/null >/dev/null 2>&1 &
 	fi
-;;
+	;;
 esac
 
 return 0

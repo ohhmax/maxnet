@@ -1,0 +1,36 @@
+#!/bin/sh
+# ==============================================================================
+# MAXNET Router OS — 36-stubby-wan
+# Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+# Proprietary and confidential. Unauthorized copying or redistribution prohibited.
+# ==============================================================================
+# MAXNET Encrypted DNS (DoT stubby & :53/:853 br-lan guard) Hotplug Hook
+# Triggers on wan*, wan_usb*, and wwan* transitions so stubby reconnects after uplink switches.
+
+case "$ACTION" in
+    ifup) ;;
+    *) exit 0 ;;
+esac
+
+case "$INTERFACE" in
+    wan|wan6|wan_lan|wan_lan6|wan_usb|wan_usb6|wan_usb[1-5]|wwan|wwan6) ;;
+    *) exit 0 ;;
+esac
+
+if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
+    . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+    type sync_encrypted_dns_fw >/dev/null 2>&1 && sync_encrypted_dns_fw >/dev/null 2>&1 || true
+fi
+
+if [ -s /etc/maxnet_encrypted_dns.json ] && command -v jq >/dev/null 2>&1; then
+    _edns_mode=$(jq -r '.mode // "off"' /etc/maxnet_encrypted_dns.json 2>/dev/null || echo "off")
+    if [ "$_edns_mode" = "dot" ] && [ -x /etc/init.d/stubby ]; then
+        /etc/init.d/stubby restart >/dev/null 2>&1 || /etc/init.d/stubby start >/dev/null 2>&1 || true
+    elif [ "$_edns_mode" = "doh" ] && [ -x /etc/init.d/https-dns-proxy ]; then
+        if pgrep -x https-dns-proxy >/dev/null 2>&1 || /etc/init.d/https-dns-proxy enabled >/dev/null 2>&1; then
+            /etc/init.d/https-dns-proxy restart >/dev/null 2>&1 || /etc/init.d/https-dns-proxy start >/dev/null 2>&1 || true
+        fi
+    fi
+fi
+
+exit 0

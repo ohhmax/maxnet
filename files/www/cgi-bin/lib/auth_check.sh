@@ -24,48 +24,34 @@ require_auth() {
         exit 0
     fi
 
-    # Enforce same-origin CSRF protection on browser state-changing requests
-    case "${REQUEST_METHOD:-}" in
-        POST|PUT|DELETE|PATCH)
-            if [ -n "${HTTP_ORIGIN:-}" ] && [ -n "${HTTP_HOST:-}" ]; then
-                _orig_host="${HTTP_ORIGIN#http://}"
-                _orig_host="${_orig_host#https://}"
-                _orig_host="${_orig_host%%/*}"
-                _orig_lc=$(printf '%s' "$_orig_host" | tr 'A-Z' 'a-z')
-                _host_lc=$(printf '%s' "$HTTP_HOST" | tr 'A-Z' 'a-z')
-                if [ "$_orig_lc" != "$_host_lc" ]; then
-                    printf "Status: 403 Forbidden\r\n"
-                    printf "Content-Type: application/json\r\n"
-                    printf "Cache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
-                    printf '{"error":"Forbidden","message":"Cross-origin request blocked by CSRF policy"}\n'
-                    exit 0
-                fi
-            fi
-            ;;
-    esac
-
+    # Preserve auth token extraction and track source for CSRF enforcement
     AUTH_TOKEN=""
+    AUTH_SOURCE=""
 
     # 1. Check Authorization header (Bearer <token> or raw token)
     if [ -n "${HTTP_AUTHORIZATION:-}" ]; then
         AUTH_TOKEN=$(printf "%s" "$HTTP_AUTHORIZATION" | sed -e 's/^[bB][eE][aA][rR][eE][rR][ ]*//' -e 's/[ ]*$//')
+        [ -n "$AUTH_TOKEN" ] && AUTH_SOURCE="bearer"
     fi
 
     # 2. Check X-Session-Token header
     if [ -z "$AUTH_TOKEN" ] && [ -n "${HTTP_X_SESSION_TOKEN:-}" ]; then
         AUTH_TOKEN="$HTTP_X_SESSION_TOKEN"
+        AUTH_SOURCE="header"
     fi
 
-    # 3. Check Cookie header (maxnet_token=... or token=...)
+    # 3. Check Cookie header (maxnet_token=... or token=..., strictly delimited)
     if [ -z "$AUTH_TOKEN" ] && [ -n "${HTTP_COOKIE:-}" ]; then
-        AUTH_TOKEN=$(printf "%s" "$HTTP_COOKIE" | sed -n 's/.*maxnet_token=\([a-f0-9]\{32\}\).*/\1/p')
-        [ -z "$AUTH_TOKEN" ] && AUTH_TOKEN=$(printf "%s" "$HTTP_COOKIE" | sed -n 's/.*token=\([a-f0-9]\{32\}\).*/\1/p')
+        AUTH_TOKEN=$(printf "%s" "$HTTP_COOKIE" | tr ';' '\n' | awk -F= '{k=$1; gsub(/^[ \t]+|[ \t]+$/,"",k); if(k=="maxnet_token"){v=$2; gsub(/^[ \t]+|[ \t]+$/,"",v); if(v ~ /^[a-f0-9]{32}$/){print v; exit}}}')
+        [ -z "$AUTH_TOKEN" ] && AUTH_TOKEN=$(printf "%s" "$HTTP_COOKIE" | tr ';' '\n' | awk -F= '{k=$1; gsub(/^[ \t]+|[ \t]+$/,"",k); if(k=="token"){v=$2; gsub(/^[ \t]+|[ \t]+$/,"",v); if(v ~ /^[a-f0-9]{32}$/){print v; exit}}}')
+        [ -n "$AUTH_TOKEN" ] && AUTH_SOURCE="cookie"
     fi
 
     # 4. Check query string (?token=... or &token=...)
     if [ -z "$AUTH_TOKEN" ] && [ -n "${QUERY_STRING:-}" ]; then
-        AUTH_TOKEN=$(printf "%s" "$QUERY_STRING" | tr '&' '\n' | awk -F= '$1=="token"{print $2}')
+        AUTH_TOKEN=$(printf "%s" "$QUERY_STRING" | tr '&' '\n' | awk -F= '$1=="token"{print $2; exit}')
         [ -z "$AUTH_TOKEN" ] && AUTH_TOKEN=$(printf "%s" "$QUERY_STRING" | sed -n 's/.*token=\([a-f0-9]\{32\}\).*/\1/p')
+        [ -n "$AUTH_TOKEN" ] && AUTH_SOURCE="query"
     fi
 
     # 5. Check small JSON body for POST requests if token not yet found (skip binary/multipart uploads)
@@ -76,7 +62,10 @@ require_auth() {
             *) [ "${CONTENT_LENGTH:-0}" -gt 0 ] 2>/dev/null && [ "${CONTENT_LENGTH:-0}" -le 65536 ] 2>/dev/null && _is_valid_cl=1 ;;
         esac
         case "${CONTENT_TYPE:-}" in
-            multipart/*|application/octet-stream*) _is_valid_cl=0 ;;
+            multipart/*|application/octet-stream*|*gzip*|application/x-tar*|application/vnd.*) _is_valid_cl=0 ;;
+        esac
+        case "${SCRIPT_NAME:-}" in
+            */restore|*/adb_files) _is_valid_cl=0 ;;
         esac
         if [ "$_is_valid_cl" -eq 1 ]; then
             if [ -z "${POST_DATA:-}" ]; then
@@ -90,30 +79,82 @@ require_auth() {
                 if [ -z "$AUTH_TOKEN" ]; then
                     AUTH_TOKEN=$(printf "%s" "$POST_DATA" | sed -n 's/.*"token"[ ]*:[ ]*"\([a-f0-9]*\)".*/\1/p')
                 fi
+                [ -n "$AUTH_TOKEN" ] && AUTH_SOURCE="body"
             fi
         fi
     fi
 
-    # Strict token format validation: exactly 32 hex characters
-    if [ -z "$AUTH_TOKEN" ] || ! printf "%s" "$AUTH_TOKEN" | grep -Eq '^[a-f0-9]{32}$'; then
-        send_unauthorized
-    fi
+    # Enforce same-origin CSRF protection for non-Bearer mutating requests (MAX-SEC-013)
+    case "${REQUEST_METHOD:-}" in
+        POST|PUT|DELETE|PATCH)
+            if [ "$AUTH_SOURCE" != "bearer" ]; then
+                _csrf_block=0
+                _sfs_lc=$(printf '%s' "${HTTP_SEC_FETCH_SITE:-}" | tr 'A-Z' 'a-z')
+                [ "$_sfs_lc" = "cross-site" ] && _csrf_block=1
+                _host_lc=$(printf '%s' "${HTTP_HOST:-}" | tr 'A-Z' 'a-z')
+                if [ -n "${HTTP_ORIGIN:-}" ] && [ -n "$_host_lc" ]; then
+                    _orig_lc=$(printf '%s' "$HTTP_ORIGIN" | tr 'A-Z' 'a-z')
+                    if [ "$_orig_lc" = "null" ]; then
+                        _csrf_block=1
+                    else
+                        _orig_host="${_orig_lc#http://}"
+                        _orig_host="${_orig_host#https://}"
+                        _orig_host="${_orig_host%%/*}"
+                        [ "$_orig_host" != "$_host_lc" ] && _csrf_block=1
+                    fi
+                elif [ -n "${HTTP_REFERER:-}" ] && [ -n "$_host_lc" ]; then
+                    _ref_lc=$(printf '%s' "$HTTP_REFERER" | tr 'A-Z' 'a-z')
+                    _ref_host="${_ref_lc#http://}"
+                    _ref_host="${_ref_host#https://}"
+                    _ref_host="${_ref_host%%/*}"
+                    [ "$_ref_host" != "$_host_lc" ] && _csrf_block=1
+                fi
+                if [ "$_csrf_block" -eq 1 ]; then
+                    printf "Status: 403 Forbidden\r\n"
+                    printf "Content-Type: application/json\r\n"
+                    printf "Cache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
+                    printf '{"error":"Forbidden","message":"Cross-origin request blocked by CSRF policy"}\n'
+                    exit 0
+                fi
+            fi
+            ;;
+    esac
+
+    # Strict single-line token format validation: exactly 32 lowercase hex characters
+    case "$AUTH_TOKEN" in
+        ''|*[!a-f0-9]*) send_unauthorized ;;
+    esac
+    [ "${#AUTH_TOKEN}" -eq 32 ] || send_unauthorized
 
     SESS_FILE="$SESS_DIR/$AUTH_TOKEN"
     if [ ! -f "$SESS_FILE" ] || [ ! -s "$SESS_FILE" ]; then
         send_unauthorized
     fi
 
-    # Check session expiration (idle timeout 30 min)
-    NOW=$(date +%s)
-    LAST_ACTIVE=""
+    # Check session expiration (idle timeout 7 days)
+    NOW=$(date +%s 2>/dev/null || echo 0)
+    RAW_LAST=0
+    LAST_ACTIVE=0
     if command -v jq >/dev/null 2>&1; then
-        LAST_ACTIVE=$(jq -r '.last_active // .created // 0' "$SESS_FILE" 2>/dev/null)
+        _sess_meta=$(jq -r '[(.last_active // 0), (.created // 0)] | @tsv' "$SESS_FILE" 2>/dev/null)
+        if [ -n "$_sess_meta" ]; then
+            IFS='	' read -r RAW_LAST _sess_created <<EOF_SESS
+$_sess_meta
+EOF_SESS
+            case "$RAW_LAST" in ''|*[!0-9]*) RAW_LAST=0 ;; esac
+            case "$_sess_created" in ''|*[!0-9]*) _sess_created=0 ;; esac
+            if [ "$RAW_LAST" -gt 0 ]; then
+                LAST_ACTIVE="$RAW_LAST"
+            else
+                LAST_ACTIVE="$_sess_created"
+            fi
+        fi
     fi
-    if [ -z "$LAST_ACTIVE" ] || [ "$LAST_ACTIVE" = "0" ]; then
-        LAST_ACTIVE=$(awk -F: '/"last_active"/{gsub(/[^0-9]/,"",$2); print $2}' "$SESS_FILE" 2>/dev/null)
+    if [ "$LAST_ACTIVE" = "0" ]; then
+        LAST_ACTIVE=$(awk -F: '/"last_active"/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$SESS_FILE" 2>/dev/null)
+        case "$LAST_ACTIVE" in ''|*[!0-9]*) LAST_ACTIVE=0 ;; esac
+        RAW_LAST="$LAST_ACTIVE"
     fi
-    [ -z "$LAST_ACTIVE" ] && LAST_ACTIVE=0
 
     IDLE_SEC=$((NOW - LAST_ACTIVE))
     if [ "$IDLE_SEC" -gt "$AUTH_IDLE_TIMEOUT" ]; then
@@ -121,13 +162,47 @@ require_auth() {
         send_unauthorized
     fi
 
-    # Refresh last_active in session file (use PID to prevent concurrent rename race)
-    TMP_SESS="$SESS_DIR/.tmp_${AUTH_TOKEN}_$$"
-    if command -v jq >/dev/null 2>&1; then
-        jq --argjson now "$NOW" '.last_active = $now' "$SESS_FILE" > "$TMP_SESS" 2>/dev/null && mv -f "$TMP_SESS" "$SESS_FILE"
+    # Throttle last_active rewrites to >= 60s to avoid write storms during polling
+    if [ "$RAW_LAST" -eq 0 ] || [ "$IDLE_SEC" -ge 60 ] || [ "$IDLE_SEC" -lt 0 ]; then
+        TMP_SESS="$SESS_DIR/.tmp_${AUTH_TOKEN}_$$"
+        if command -v jq >/dev/null 2>&1; then
+            _sess_um=$(umask); umask 077
+            if jq --argjson now "$NOW" '.last_active = $now' "$SESS_FILE" > "$TMP_SESS" 2>/dev/null && [ -s "$TMP_SESS" ]; then
+                chmod 600 "$TMP_SESS" 2>/dev/null || true
+                mv -f "$TMP_SESS" "$SESS_FILE"
+            else
+                rm -f "$TMP_SESS"
+            fi
+            umask "$_sess_um"
+        fi
     fi
 
     export CURRENT_AUTH_TOKEN="$AUTH_TOKEN"
+
+    # Lightweight RAM-only WebUI API trace (max 24 KB, zero flash wear, secrets redacted)
+    _api_ep="${SCRIPT_NAME:-${REQUEST_URI:-unknown}}"
+    case "$_api_ep" in
+        */status*|*/observatory*|*/home_view*) ;;
+        *)
+            _api_log="/tmp/maxnet_api_trace.log"
+            _api_qs=$(printf '%s' "${QUERY_STRING:-}" | sed -E 's/(token|t|session|auth_token|password|passwd|pass|key|apikey|api_key|secret|psk|auth|authkey|auth_key|chat_id|cookie|uuid|bot_token|webhook|webhook_url|topic_url|private_key|preshared_key)=[^&]*/\1=[REDACTED]/gi')
+            _api_umask=$(umask)
+            umask 077
+            {
+                _api_lk="/tmp/.maxnet_api_trace.lock"
+                if mkdir "$_api_lk" 2>/dev/null; then
+                    _api_sz=$(wc -c < "$_api_log" 2>/dev/null || echo 0)
+                    if [ "${_api_sz:-0}" -gt 24576 ] 2>/dev/null; then
+                        tail -c 16384 "$_api_log" > "${_api_log}.t.$$" && chmod 600 "${_api_log}.t.$$" && mv -f "${_api_log}.t.$$" "$_api_log" || rm -f "${_api_log}.t.$$"
+                    fi
+                    rmdir "$_api_lk" 2>/dev/null || true
+                fi
+                printf '[%s] %s %s%s | ip=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${REQUEST_METHOD:-GET}" "$_api_ep" "${_api_qs:+?$_api_qs}" "${REMOTE_ADDR:-local}" >> "$_api_log"
+                chmod 600 "$_api_log" || true
+            } 2>/dev/null || true
+            umask "$_api_umask"
+            ;;
+    esac
     return 0
 }
 
