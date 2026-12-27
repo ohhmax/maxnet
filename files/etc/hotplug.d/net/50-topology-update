@@ -3,9 +3,9 @@
 case "$ACTION" in
     add|remove)
         (
-            flock -n 200 || exit 0
+            flock -n 9 || exit 0
             sleep 2
             /usr/bin/topology_auto_detect.sh --ram-only >/dev/null 2>&1 || true
-        ) 200>/tmp/topo_update.lock &
+        ) 9>/tmp/topo_update.lock &
         ;;
 esac
