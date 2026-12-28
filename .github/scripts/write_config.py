@@ -85,6 +85,10 @@ common_packages = [
     "CONFIG_PACKAGE_tc-tiny=y",
     "CONFIG_PACKAGE_ip-full=y",
 
+    # IPv6-only PDN / Jio AirFiber ODU Bridge Mode (464XLAT CLAT)
+    "CONFIG_PACKAGE_kmod-nat46=y",
+    "CONFIG_PACKAGE_464xlat=y",
+
     # Lightweight Web Monitor (Port 80 Dashboard) & Terminal
     "CONFIG_PACKAGE_uhttpd=y",
     "CONFIG_PACKAGE_ttyd=y",
