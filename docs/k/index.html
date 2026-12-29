@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Open MNKey</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: #0A0A0C; color: #F5F5F7; font-family: system-ui, -apple-system, sans-serif;
+      padding: 24px; box-sizing: border-box;
+    }
+    .card {
+      width: 100%; max-width: 420px; background: #131317; border: 1px solid #2B2B34;
+      border-radius: 24px; padding: 28px; text-align: center;
+    }
+    h1 { margin: 0 0 6px; font-size: 20px; letter-spacing: 1.5px; }
+    p { margin: 0 0 18px; color: #9A9AA6; font-size: 14px; }
+    .code {
+      font-family: ui-monospace, SFMono-Regular, monospace; font-size: 15px; font-weight: 700;
+      background: #1D1D23; border: 1px solid #2B2B34; border-radius: 14px; padding: 14px;
+      margin-bottom: 18px; word-break: break-all; color: #FFD8C2;
+    }
+    .btn {
+      display: block; width: 100%; padding: 14px; border-radius: 999px; border: 0;
+      background: #FF7A33; color: #140800; font-weight: 700; font-size: 15px;
+      text-decoration: none; cursor: pointer; box-sizing: border-box; margin-bottom: 10px;
+    }
+    .btn-alt {
+      background: transparent; color: #F5F5F7; border: 1px solid #2B2B34;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>MNKEY</h1>
+    <p>Opening MNKey to generate your unlock key...</p>
+    <div id="codeBox" class="code">No code found</div>
+    <a id="openBtn" class="btn" href="mnkey://k">Open MNKey</a>
+    <button id="copyBtn" class="btn btn-alt" type="button">Copy Code</button>
+  </div>
+  <script>
+    (function () {
+      var params = new URLSearchParams(window.location.search);
+      var code = (params.get("c") || params.get("code") || "").trim();
+      var codeBox = document.getElementById("codeBox");
+      var openBtn = document.getElementById("openBtn");
+      var copyBtn = document.getElementById("copyBtn");
+      if (code) {
+        codeBox.textContent = code;
+        var deepLink = "mnkey://k?c=" + encodeURIComponent(code);
+        openBtn.href = deepLink;
+        setTimeout(function () { window.location.href = deepLink; }, 120);
+      }
+      copyBtn.addEventListener("click", function () {
+        if (!code) return;
+        navigator.clipboard.writeText(code).then(function () {
+          copyBtn.textContent = "Copied!";
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
