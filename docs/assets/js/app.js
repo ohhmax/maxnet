@@ -59,6 +59,7 @@ const ICONS = {
 let currentTheme = localStorage.getItem("maxnet_theme") || "dark";
 let selectedModelId = getInitialModel();
 let selectedVersionTag = null;
+let includeBetaReleases = false;
 let availableModels = [];
 let modelDataCache = {};
 let releaseAssetsCache = new Set();
@@ -126,7 +127,8 @@ function escapeHtml(str) {
 
 // Fetch tested versions directly from GitHub raw updates/*.json (Zero GitHub API, No files created in docs/)
 async function fetchTestedFirmware(modelId) {
-  if (modelDataCache[modelId]) return modelDataCache[modelId];
+  const cacheKey = `${modelId}:${includeBetaReleases ? "beta" : "stable"}`;
+  if (modelDataCache[cacheKey]) return modelDataCache[cacheKey];
 
   let versions = [];
   try {
@@ -154,22 +156,24 @@ async function fetchTestedFirmware(modelId) {
     }
   }
 
-  // Filter ONLY tested === true
-  const testedVersions = versions.filter(v => v.tested === true);
-  if (testedVersions.length === 0) {
+  // Filter tested === true for Stable; include beta/non-yanked entries only when user toggles Beta
+  const filteredVersions = includeBetaReleases
+    ? versions.filter(v => (v.yanked !== true && v.disabled !== true))
+    : versions.filter(v => v.tested === true);
+  if (filteredVersions.length === 0) {
     if (UNIFIED_JIDU6J01_ALIASES.includes(modelId.toLowerCase())) {
       const unifiedVersions = await fetchTestedFirmware("jidu6j01");
-      modelDataCache[modelId] = unifiedVersions;
+      modelDataCache[cacheKey] = unifiedVersions;
       return unifiedVersions;
     }
-    modelDataCache[modelId] = [];
+    modelDataCache[cacheKey] = [];
     return [];
   }
 
-  // Sort by build descending to guarantee latest tested release first
-  testedVersions.sort((a, b) => Number(b.build) - Number(a.build));
-  modelDataCache[modelId] = testedVersions;
-  return testedVersions;
+  // Sort by build descending to guarantee latest release first
+  filteredVersions.sort((a, b) => Number(b.build) - Number(a.build));
+  modelDataCache[cacheKey] = filteredVersions;
+  return filteredVersions;
 }
 
 // Toggle and close handlers for Custom Dropdown Model Selector
@@ -403,21 +407,34 @@ async function updateFirmwareView() {
 
   const testedVersions = await fetchTestedFirmware(selectedModelId);
 
+  const trackToggleHtml = `
+        <div class="release-track-switch" role="group" aria-label="Release Channel">
+          <button type="button" class="release-track-btn ${!includeBetaReleases ? "active" : ""}" onclick="window.setPortalReleaseTrack('stable')" aria-pressed="${!includeBetaReleases ? "true" : "false"}">Stable</button>
+          <button type="button" class="release-track-btn ${includeBetaReleases ? "active" : ""}" onclick="window.setPortalReleaseTrack('beta')" aria-pressed="${includeBetaReleases ? "true" : "false"}">Beta (Tester)</button>
+        </div>`;
+
   if (!testedVersions || testedVersions.length === 0) {
     container.innerHTML = `
-      <div class="empty-unavailable-wrap">
-        <span class="empty-unavailable-text">Unavailable</span>
+      <div class="firmware-open-flow">
+        <div class="firmware-open-header" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:10px;">
+          ${trackToggleHtml}
+        </div>
+        <div class="empty-unavailable-wrap">
+          <span class="empty-unavailable-text">${includeBetaReleases ? "No releases found" : "No stable release yet (try Beta)"}</span>
+        </div>
       </div>
     `;
     return;
   }
 
+  const verKey = (v) => `${v.version}-b${v.build || 0}`;
   // Active version is selectedVersionTag or index 0 (latest)
-  if (!selectedVersionTag || !testedVersions.some(v => v.version === selectedVersionTag)) {
-    selectedVersionTag = testedVersions[0].version;
+  if (!selectedVersionTag || !testedVersions.some(v => verKey(v) === selectedVersionTag || v.version === selectedVersionTag)) {
+    selectedVersionTag = verKey(testedVersions[0]);
   }
-  const version = testedVersions.find(v => v.version === selectedVersionTag) || testedVersions[0];
+  const version = testedVersions.find(v => verKey(v) === selectedVersionTag || v.version === selectedVersionTag) || testedVersions[0];
   const isLatest = testedVersions.indexOf(version) === 0;
+  const isBetaEntry = version.beta === true || version.tested !== true;
 
   // Release base URL & individual file resolution
   const baseReleaseUrl = version.url ? version.url.substring(0, version.url.lastIndexOf("/")) : "";
@@ -443,8 +460,8 @@ async function updateFirmwareView() {
   container.innerHTML = `
     <div class="firmware-open-flow">
 
-      <!-- Clean Firmware Header: Version Selector only -->
-      <div class="firmware-open-header">
+      <!-- Clean Firmware Header: Version Selector + Stable / Beta toggle -->
+      <div class="firmware-open-header" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
         <!-- Custom Dropdown Version Selector (Inside Firmware Section) -->
         <div class="custom-model-dropdown custom-version-dropdown" id="customVersionDropdown">
           <button type="button" class="custom-dropdown-trigger" id="customVersionTrigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Select Firmware Version">
@@ -452,26 +469,27 @@ async function updateFirmwareView() {
               <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
               <line x1="7" y1="7" x2="7.01" y2="7"></line>
             </svg>
-            <span class="custom-dropdown-label" id="customVersionLabel">v${escapeHtml(version.version)}${isLatest ? " (Latest)" : ""}</span>
+            <span class="custom-dropdown-label" id="customVersionLabel">v${escapeHtml(version.version)} (b${escapeHtml(String(version.build || ""))})${isLatest ? (isBetaEntry ? " • Beta" : " • Latest") : ""}</span>
             <svg class="custom-dropdown-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="6 9 12 15 18 9"></polyline>
             </svg>
           </button>
           <div class="custom-dropdown-menu" id="customVersionMenu" role="listbox" aria-label="Firmware Versions">
             ${testedVersions.map((v, idx) => {
-              const isSel = v.version === version.version;
+              const k = verKey(v);
+              const isSel = k === verKey(version);
               const isVerLatest = idx === 0;
               return `
                 <div class="custom-dropdown-item ${isSel ? "selected" : ""}" 
-                     data-value="${escapeHtml(v.version)}" 
+                     data-value="${escapeHtml(k)}" 
                      role="option" 
                      aria-selected="${isSel ? "true" : "false"}" 
                      tabindex="0">
                   <div class="dropdown-item-details">
                     <span class="dropdown-item-name">v${escapeHtml(v.version)}</span>
-                    <span class="dropdown-item-sub">Tested &bull; ${formatBytes(v.size)}</span>
+                    <span class="dropdown-item-sub">${v.tested === true ? "Tested" : "Beta"} &bull; ${formatBytes(v.size)}</span>
                   </div>
-                  <span class="dropdown-item-badge ${isVerLatest ? "qualcomm" : ""}">${isVerLatest ? "Latest" : "Build #" + escapeHtml(v.build)}</span>
+                  <span class="dropdown-item-badge ${isVerLatest ? "qualcomm" : ""}">${isVerLatest ? (v.tested === true ? "Latest" : "Beta") : "Build #" + escapeHtml(v.build)}</span>
                   <svg class="dropdown-item-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="20 6 9 17 4 12"></polyline>
                   </svg>
@@ -481,7 +499,14 @@ async function updateFirmwareView() {
           </div>
           <input type="hidden" id="versionSelect" value="${escapeHtml(version.version)}" />
         </div>
+        ${trackToggleHtml}
       </div>
+
+      ${isBetaEntry ? `
+      <div class="beta-caution-banner" role="alert">
+        <strong>TESTER BUILD ONLY:</strong> Untested firmware. May not work on your router. Non-testers: <strong>DO NOT FLASH.</strong> Verify your exact model (<code>${escapeHtml(model.name)}</code>) and back up configuration before flashing.
+      </div>
+      ` : ""}
 
       <!-- Open Files Section: Icon-Only Action Buttons for SHA Copy & Download -->
       <div class="firmware-open-files">
@@ -685,9 +710,9 @@ function renderSystemAccessStep(extraNotesHtml = "") {
       ${renderGuideStepHead(5, "SYSTEM ACCESS", ICONS.wifi)}
       <p class="step-desc-mono">Within 10–15 seconds of RAM booting:</p>
       <ul class="clean-list">
-        <li><strong>Web Interface</strong>: <a href="http://10.0.0.1" target="_blank" style="text-decoration: underline; color: var(--text-main);">http://10.0.0.1</a> (or <code>http://10.0.0.254</code>) &bull; No password / Admin setup</li>
-        <li><strong>SSH Terminal</strong>: <code>ssh root@10.0.0.1</code> (no password)</li>
-        <li><strong>Wi-Fi SSIDs</strong>: <code>MAXNET</code> (2.4 GHz) and <code>MAXNET-5G</code> (5 GHz)</li>
+        <li><strong>Web Interface</strong>: <a href="https://10.0.0.1" target="_blank" style="text-decoration: underline; color: var(--text-main);">https://10.0.0.1</a> (<code>force_https=true</code>; accept self-signed cert) &bull; Empty root password on clean install</li>
+        <li><strong>SSH Terminal</strong>: <code>ssh root@10.0.0.1</code> (empty password initially; set immediately via <code>passwd root</code>)</li>
+        <li><strong>Wi-Fi SSIDs</strong>: Mode-aware <code>MAXNET-&lt;MAC4&gt;</code> (2.4 GHz) and <code>MAXNET-&lt;MAC4&gt;_5G</code> (5 GHz), tagged <code>MS</code>/<code>AP</code>/<code>RP</code>/<code>BR</code>/<code>WS</code> by role</li>
       </ul>
       ${extraNotesHtml}
       <div class="step-indicator-bar" aria-hidden="true"></div>
@@ -707,6 +732,35 @@ function renderPlatformSwitchHeader(model, isQualcomm) {
         <button type="button" onclick="window.selectGuidePlatform('qualcomm')" style="border:none; cursor:pointer; padding:6px 12px; border-radius:7px; font-size:11.5px; font-weight:700; ${isQualcomm ? "background:var(--btn-primary-bg); color:var(--btn-primary-text);" : "background:transparent; color:var(--text-muted);"}">Qualcomm IPQ95xx</button>
         <button type="button" onclick="window.selectGuidePlatform('mediatek')" style="border:none; cursor:pointer; padding:6px 12px; border-radius:7px; font-size:11.5px; font-weight:700; ${isMediaTek ? "background:var(--btn-primary-bg); color:var(--btn-primary-text);" : "background:transparent; color:var(--text-muted);"}">MediaTek MT7986A</button>
       </div>
+    </div>
+  `;
+}
+
+window.setPortalReleaseTrack = function(track) {
+  const nextBeta = track === "beta";
+  if (includeBetaReleases === nextBeta) return;
+  includeBetaReleases = nextBeta;
+  selectedVersionTag = null;
+  updateFirmwareView();
+};
+
+function renderUpgradeRollbackStep(model, guideFileId) {
+  return `
+    <!-- Step 7: Upgrade, Beta Key Rotation & Rollback -->
+    <div class="guide-step-section">
+      ${renderGuideStepHead(7, "UPGRADE & ROLLBACK", ICONS.sha256)}
+      <p class="step-desc-mono">Moving between MaxNet releases on <strong>${escapeHtml(model.name)}</strong> (<code>v2.2.70 &harr; v3.7.72-b78</code>):</p>
+      <ul class="clean-list">
+        <li><strong><code>v2.2.70 &rarr; v3.7.72-b78</code></strong>: <code>v2.2.70</code> verifies SHA-256 only (no <code>usign</code> gate). Beta builds stay gated behind <code>beta: true</code>; stable users receive the update once promoted.</li>
+        <li><strong><code>v3.7.71-b74 &rarr; v3.7.72-b78</code></strong>: Old overlay pubkey (<code>c96e12cc5657678b</code>) can mask the rotated key (<code>f1524a45cec5d0d9</code>). Use WebUI <strong>Force Continue</strong> (manual override; <code>sysupgrade -T</code> still runs) — <code>b78</code> refreshes from <code>/rom/etc/maxnet_release.pub</code> automatically.</li>
+        <li><strong>Rollback (<code>v3.7.72-b78 &rarr; v2.2.70-b70</code>)</strong>: Download the matching <code>maxnet-${escapeHtml(guideFileId)}-sysupgrade.bin</code> from the Firmware tab and upload via WebUI (<strong>Force Continue</strong> if unsigned). Verified on <code>JIDU6911</code> &amp; <code>JIDU6801</code> (~83s back online).</li>
+      </ul>
+      <p class="step-desc-mono" style="margin-top: 10px;">Detached CLI Flash (BusyBox has no <code>nohup</code>; use <code>trap "" HUP</code>):</p>
+      ${renderCmdBox(`(trap "" HUP; sleep 2; exec /sbin/sysupgrade /tmp/maxnet-${guideFileId}-sysupgrade.bin) </dev/null >/tmp/su.log 2>&1 &`)}
+      <div class="notice-3d" style="margin-top: 10px;">
+        <strong>Auto-Guard Safety:</strong> OTA saves <code>/etc/maxnet_ota_prebackup.tar.gz</code> and auto-restores config via <code>maxnet_ota_guard</code> if LAN/WebUI fails post-update boot checks.
+      </div>
+      <div class="step-indicator-bar" aria-hidden="true"></div>
     </div>
   `;
 }
@@ -798,6 +852,8 @@ function renderFlashingGuide(modelId) {
           ${renderCmdBox("setenv fdt_high && setenv initrd_high && saveenv && reset")}
           <div class="step-indicator-bar" aria-hidden="true"></div>
         </div>
+
+        ${renderUpgradeRollbackStep(model, lowerId)}
       </div>
     `;
   } else if (isMediaTek) {
@@ -891,6 +947,8 @@ function renderFlashingGuide(modelId) {
           ${renderCmdBox(`fw_setenv .flags '' 2>/dev/null; fw_setenv bootcmd 'ubi read 46000000 kernel;fdt addr $(fdtcontroladdr);fdt rm /signature;bootm 0x46000000'; fw_setenv bootdelay 1; fw_setenv .flags 'bootcmd:so'`)}
           <div class="step-indicator-bar" aria-hidden="true"></div>
         </div>
+
+        ${renderUpgradeRollbackStep(model, guideFileId)}
       </div>
     `;
   } else {

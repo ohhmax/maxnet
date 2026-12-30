@@ -48,7 +48,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="alternate icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" href="./favicon.svg">
-  <link rel="stylesheet" href="./assets/css/style.css?v=20261215-01">
+  <link rel="stylesheet" href="./assets/css/style.css?v=20261230-01">
 
   <!-- Structured Data JSON-LD for Search Engines -->
   <script type="application/ld+json">
@@ -272,72 +272,252 @@
           <span class="about-badge">UNOFFICIAL COMMUNITY FIRMWARE &bull; BASED ON OPENWRT (LINUX 6.18)</span>
           <p class="about-tagline">Community OpenWrt Firmware for Jio AirFiber IDU Hardware (Qualcomm IPQ95xx &amp; MediaTek MT7986A)</p>
           <p class="about-byline">Maintained by <strong>Mahendra Mali (Max)</strong> &bull; Powered by upstream <a href="https://github.com/openwrt/openwrt" target="_blank" rel="noopener" style="color:var(--text-main); text-decoration:underline;">OpenWrt</a></p>
+          <div class="docs-release-badges" aria-label="Release Status">
+            <span class="docs-meta-pill">STABLE: v2.2.70-b70</span>
+            <span class="docs-meta-pill">BETA: v3.7.72-b78 (64 signed assets)</span>
+            <span class="docs-meta-pill">KERNEL: Linux 6.18</span>
+            <span class="docs-meta-pill">MODELS: 13 Profiles</span>
+          </div>
         </header>
 
         <!-- Deep Highlighting Intro -->
         <div class="about-highlight-block">
           <p class="about-lead-para">
-            <strong>MaxNet</strong> is an <strong>UNOFFICIAL, community firmware based on OpenWrt (Linux 6.18 AArch64)</strong> for Qualcomm IPQ95xx and MediaTek Filogic 830 (<code>MT7986A</code>) Jio AirFiber IDU routers. It replaces vendor firmware with root OpenWrt control, custom board DTS files, multi-link USB tethering (<code>10.200.0.1</code>..<code>64</code> + ADB mux <code>:15600</code>), a Go/WebSocket backend (<code>maxnet_wsd</code>), a Preact WebUI, Tailscale + Funnel, and external USB storage sharing.
+            <strong>MaxNet</strong> is an <strong>UNOFFICIAL, community firmware based on OpenWrt (Linux 6.18 AArch64)</strong> for Qualcomm IPQ95xx and MediaTek Filogic 830 (<code>MT7986A</code>) Jio AirFiber IDU routers. It replaces locked vendor firmware with a <strong>zero-framework ES module WebUI</strong> (25 feature modules, 11 CSS modules, 49 templates, Vite 8 + TypeScript), a <strong>Go WebSocket/HTTPS daemon</strong> (<code>maxnet_wsd</code>, 82 HTTP/WS handlers), <strong>37 CGI endpoints</strong>, <strong>39 kernel/platform/<code>ath11k</code> patches</strong>, multi-USB tethering + 464XLAT, ADB LAN multiplexing (<code>10.200.0.1</code>..<code>64:15600</code>), Mesh/Repeater recovery, and <code>usign</code>-signed OTA updates.
           </p>
         </div>
 
-        <!-- Section 1: Why MaxNet & Architecture -->
+        <!-- Section 01: MaxNet vs Stock Jio vs Vanilla OpenWrt -->
         <div class="about-section-group">
           <div class="about-subhead-row">
             <span class="about-subhead-num">01</span>
-            <h2 class="about-section-heading">WHY MAXNET &amp; WHAT IS DIFFERENT</h2>
+            <h2 class="about-section-heading">MAXNET VS STOCK JIO VS VANILLA OPENWRT</h2>
+          </div>
+
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr>
+                  <th>Dimension</th>
+                  <th>Stock Jio AirFiber FW</th>
+                  <th>Vanilla OpenWrt (6.18)</th>
+                  <th>MaxNet (v3.7.72-b78)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Root / Shell</strong></td>
+                  <td>Locked vendor UI</td>
+                  <td>Root SSH + <code>uci</code></td>
+                  <td>Root SSH (LAN-only default) + PTY WS (<code>/ws/terminal</code>); <code>ttyd</code> disabled</td>
+                </tr>
+                <tr>
+                  <td><strong>Hardware Support</strong></td>
+                  <td>Proprietary 5.4.225 (QCOM) / Telpa U-Boot</td>
+                  <td>Upstream <code>JIDU6101</code>; missing IPQ9574 PCIe RX eq, <code>aggr_noc</code>, <code>Q6V5_WCSS</code></td>
+                  <td>13 profiles (6 QCOM + 7 MTK), PCIe <code>0010–0012</code>, <code>Q6V5_WCSS</code> <code>0040–0042</code>, MTK <code>.flags=bootcmd:so</code></td>
+                </tr>
+                <tr>
+                  <td><strong>Wi-Fi Stack</strong></td>
+                  <td>Closed vendor driver</td>
+                  <td><code>wpad-basic</code>, stock <code>ath11k</code> rings</td>
+                  <td><code>wpad-mbedtls</code> (802.11r/k/v), <code>ath11k</code> <code>960–962</code> low-RAM/CE lock, <code>mt7915e</code> WED, <code>HE80</code> / <code>HE160</code></td>
+                </tr>
+                <tr>
+                  <td><strong>Flow Offload</strong></td>
+                  <td>Vendor NSS / PPE</td>
+                  <td>Off by default / manual</td>
+                  <td>MTK HW PPE+WED (<code>0080–0081</code>); QCOM SW <code>nf_flow_table</code> + EDMA <code>0900–0902</code>; <code>fw4_usb_flow_guard.sh</code></td>
+                </tr>
+                <tr>
+                  <td><strong>TCP / SQM / QoS</strong></td>
+                  <td>Vendor defaults</td>
+                  <td><code>cubic</code>, <code>fq_codel</code> 5ms/10240</td>
+                  <td><code>bbr</code>, <code>fq_codel</code> 2.5ms/ECN/2048, BQL 128 KB, <code>cake</code> + DSCP gaming table</td>
+                </tr>
+                <tr>
+                  <td><strong>USB &amp; 464XLAT</strong></td>
+                  <td>Basic / none</td>
+                  <td>Manual install, stock LPM</td>
+                  <td><code>RNDIS</code>/<code>NCM</code>/<code>ECM</code>/<code>QMI</code>/<code>MBIM</code>/<code>RMNET</code>, <code>0050–0054</code>, <code>kmod-nat46</code>, 6 USB uplinks, TTL=65</td>
+                </tr>
+                <tr>
+                  <td><strong>Android ADB</strong></td>
+                  <td>None</td>
+                  <td>Manual <code>adb</code></td>
+                  <td>Virtual IP DNAT (<code>10.200.0.1–64:15600</code>), telemetry poller, MTK <code>GPIO_10</code> VBUS</td>
+                </tr>
+                <tr>
+                  <td><strong>Memory (512 MB)</strong></td>
+                  <td>Vendor bloat</td>
+                  <td>No ZRAM default; <code>conntrack</code> default</td>
+                  <td>256 MB <code>zstd</code> ZRAM, <code>conntrack=32768</code>, <code>tcp_*mem</code> 4 MB, shrunk EDMA/<code>ath11k</code> rings</td>
+                </tr>
+                <tr>
+                  <td><strong>WebUI &amp; Logging</strong></td>
+                  <td>Basic web page</td>
+                  <td>LuCI (<code>uhttpd</code> + <code>rpcd</code>)</td>
+                  <td>ES SPA + Go <code>maxnet_wsd</code> (82 handlers) + 37 CGIs; RAM-only Activity Log (default OFF)</td>
+                </tr>
+                <tr>
+                  <td><strong>OTA &amp; Recovery</strong></td>
+                  <td>Silent vendor push</td>
+                  <td>Manual <code>sysupgrade</code></td>
+                  <td><code>usign</code>-signed releases, HTTPS/SHA-256/<code>sysupgrade -T</code>, prebackup + <code>maxnet_ota_guard</code></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Section 02: Performance & Honest Benchmarks -->
+        <div class="about-section-group">
+          <div class="about-subhead-row">
+            <span class="about-subhead-num">02</span>
+            <h2 class="about-section-heading">PERFORMANCE &amp; BENCHMARKS</h2>
+          </div>
+
+          <figure class="soak-figure">
+            <img src="./images/maxnet_vs_openwrt_6101_soak.jpg" alt="Side-by-Side 15-Run Soak Comparison (JIDU6101): MaxNet OS vs OpenWrt 25.12.6" loading="lazy" width="720" height="405">
+            <figcaption>Real 15-run soak on <code>JIDU6101</code>: MaxNet OS vs OpenWrt <code>25.12.6</code> (unmodified real measurements).</figcaption>
+          </figure>
+
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr>
+                  <th>Metric (JIDU6101 15-Run Soak)</th>
+                  <th>MaxNet</th>
+                  <th>OpenWrt 25.12.6</th>
+                  <th>Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>DNS (Cached)</strong></td><td><code>2.83 ms</code> avg / <code>2.40 ms</code> med</td><td><code>3.16 ms</code> avg / <code>3.00 ms</code> med</td><td><strong>MaxNet</strong> (~0.6 ms faster)</td></tr>
+                <tr><td><strong>iperf3 1-Stream (DL / UL)</strong></td><td><strong>825.9 / 901.3 Mbps</strong></td><td>772.4 / 819.9 Mbps</td><td><strong>MaxNet</strong> (+53 / +81 Mbps)</td></tr>
+                <tr><td><strong>iperf3 4-Stream (DL / UL)</strong></td><td>824.2 / <strong>921.7 Mbps</strong></td><td><strong>860.7</strong> / 870.4 Mbps</td><td>Split (OWrt DL, MaxNet UL)</td></tr>
+                <tr><td><strong>60s Sustained Soak (4P)</strong></td><td><strong>799 DL / 929 UL Mbps</strong></td><td>445 DL / 642 UL Mbps</td><td><strong>MaxNet</strong> (held steady)</td></tr>
+                <tr><td><strong>CAKE SQM pk_delay</strong></td><td><strong>35–81 &micro;s</strong> (1 spike 335 &micro;s)</td><td>39–233 &micro;s (75–134 &micro;s typ.)</td><td><strong>MaxNet</strong> (tighter queue)</td></tr>
+                <tr><td><strong>Gateway / WAN Ping (med)</strong></td><td>2.47 ms / 17.86 ms</td><td>2.41 ms / 17.65 ms</td><td>OpenWrt</td></tr>
+                <tr><td><strong>ISP DL / UL (networkQuality)</strong></td><td>150.24 / 146.18 Mbps</td><td>173.26 / 160.68 Mbps</td><td>OpenWrt</td></tr>
+                <tr><td><strong>CPU Temp / Free RAM (avg)</strong></td><td>58.17&deg;C / 260.5 MB</td><td>51.76&deg;C / 267.5 MB</td><td>OpenWrt</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="entry-text">
+            Subsequent <code>v3.7.72</code> builds addressed the earlier soak gaps with <code>dnsmasq</code> stale caching (<code>cachesize=8192</code>, <code>use_stale_cache=3600</code>, removed <code>allservers=1</code> DNS64 race), shrunk EDMA/<code>ath11k</code> rings, and explicit IRQ pinning (<code>packet_steering=0</code>).
+          </p>
+
+          <h3 class="soak-subtitle">Verified Live Measurements (JIDU6911 10.0.0.1 Test Bench)</h3>
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr>
+                  <th>Test</th>
+                  <th>Measured Result</th>
+                  <th>Context</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>Router &harr; Phone / Laptop &harr; Router</strong></td><td><code>~917 / 498.86 Mbps</code> &bull; <code>939–942 Mbps</code></td><td>Multi-stream LAN &amp; 1 GbE ceiling</td></tr>
+                <tr><td><strong>Laptop &harr; Phone via Router</strong></td><td><code>891.44 Mbps</code> (1P) / <code>887.43</code> DL, <code>452.65</code> UL (4P)</td><td>Routed path over USB <code>cdc_ncm</code> (<code>3750 Mbps</code> link)</td></tr>
+                <tr><td><strong>5 GHz IN HE80 Ch 149 (Mi A3)</strong></td><td><code>433 Mbps</code>, 0% loss, <code>8.2 ms</code> avg</td><td>Zero-wait non-DFS</td></tr>
+                <tr><td><strong>5 GHz IN HE160 Ch 100 (Mi A3)</strong></td><td><code>433 Mbps</code>, 0% loss, <code>36.9 ms</code> avg</td><td>60s DFS CAC; 1&times;1 client cap</td></tr>
+                <tr><td><strong>Cloudflare Speed Test (Router)</strong></td><td>FAST <code>200.67 / 18.96</code> &bull; DEEP <code>292.25 / 21.29 Mbps</code></td><td>Live Jio 5G <code>usb0</code></td></tr>
+                <tr><td><strong>Cloudflare Speed Test (Browser)</strong></td><td><code>&darr;263.3 &uarr;38.4 Mbps</code>, MOS <code>4.36</code>, bloat <code>B</code></td><td>Live browser run (score <code>83</code>)</td></tr>
+                <tr><td><strong>Rollback (b78 &rarr; v2.2.70-b70)</strong></td><td><code>~83s</code> back online</td><td>Verified on <code>JIDU6911</code> &amp; <code>JIDU6801</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Section 03: Kernel & Silicon Architecture -->
+        <div class="about-section-group">
+          <div class="about-subhead-row">
+            <span class="about-subhead-num">03</span>
+            <h2 class="about-section-heading">KERNEL &amp; SILICON ARCHITECTURE</h2>
           </div>
 
           <div class="about-editorial-columns">
             <div class="editorial-entry">
-              <h3 class="entry-title">Full Root OpenWrt &amp; Linux 6.18 Tuning</h3>
+              <h3 class="entry-title">Qualcomm IPQ95xx (22 patches + 3 ath11k)</h3>
               <p class="entry-text">
-                Replaces vendor firmware restrictions with full root SSH, <code>uci</code>, <code>nftables</code>, <code>tcp_bbr</code>, <code>fq_codel</code>/BQL queueing, proactive compaction, bounded conntrack (<code>65536</code>), and 256 MB <code>zstd</code> ZRAM tuned for 512 MB routers.
+                PCIe Gen3 fixes (<code>0010–0012</code>) restore <code>QCN9074</code> RX eq offsets (<code>0x110/0x114</code>), <code>aggr_noc</code> <code>0x200</code>, and Gen3&rarr;Gen2&rarr;Gen1 reset retry. WCSS 2.4 GHz (<code>0040–0042</code>) enforces <code>CONFIG_QCOM_Q6V5_WCSS=y</code>. EDMA (<code>0900–0902</code>) cuts TX timer <code>250&micro;s&rarr;25&micro;s</code>, adds 5-tuple hashing, and halves rings <code>2048&rarr;1024</code> (~12–15 MiB saved). <code>ath11k</code> <code>960–962</code> adds low-RAM DP rings, <code>alloc_skb</code> RX buffers, and <code>ce_irq_lock</code>.
               </p>
             </div>
 
             <div class="editorial-entry">
-              <h3 class="entry-title">Board DTS &amp; Platform Offload Paths</h3>
+              <h3 class="entry-title">MediaTek MT7986A (14 patches)</h3>
               <p class="entry-text">
-                Adds DTS profiles for Qualcomm IPQ95xx (<code>QCA8075</code> switch, WCSS 2.4G + PCIe <code>QCN9074</code> 5G, EDMA/software <code>nf_flow_table</code>) and MediaTek <code>MT7986A</code> (<code>MT7531</code>, <code>mt7915e</code> WED, hardware PPE flow offload) alongside upstream <code>JIDU6101</code>.
+                Hardware PPE &amp; RX ring patches (<code>0080–0081</code>) lower <code>MTK_PPE_BIND_RATE_BIND</code> (<code>30&rarr;10 pkt/s</code>), raise delta aging, and double PDMA RX rings (<code>1K&rarr;2K</code>). <code>mt7915e</code> runs with <code>wed_enable=Y</code>, <code>implicit_txbf=1</code>, and <code>napi_threaded=1</code>. <code>mt7986a-jiorouter-common.dtsi</code> adds <code>GPIO_10</code> <code>usb_vbus_pins</code> and <code>usbcore.autosuspend=-1</code> (cold-reboot validation pending on <code>b78</code>).
               </p>
             </div>
 
             <div class="editorial-entry">
-              <h3 class="entry-title">Multi-USB Tethering, L4 Multipath &amp; ADB Mux</h3>
+              <h3 class="entry-title">USB Tethering, 464XLAT &amp; Flow Guard</h3>
               <p class="entry-text">
-                Combines Ethernet/PPPoE WAN, repeater <code>wwan</code>, and up to 6 USB uplinks (<code>RNDIS</code>, <code>CDC-NCM</code>, <code>CDC-Ether</code>, <code>QMI</code>, <code>MBIM</code>, <code>RMNET</code>) via <code>multilinkd.sh</code> (<code>fib_multipath_hash_policy=1</code>), isolates devices onto <code>10.200.0.1</code>..<code>64</code> via <code>nftables</code>, and runs an ADB TCP proxy (<code>:15600</code>).
+                Shared patches <code>0050–0054</code> enable <code>rndis_host</code> RX/TX aggregation (ACK bypass &le;128B), disable U1/U2 LPM for modem classes, tune <code>dwc3-qcom</code> INCR16/<code>1&micro;s</code> IMOD, and set <code>cdc_ncm</code> <code>32 KiB</code> NTB. <code>fw4_usb_flow_guard.sh</code> keeps <code>usb*</code>/<code>ncm*</code>/<code>rndis*</code>/<code>wwan*</code>/<code>464-*</code> out of <code>@ft</code> so <code>TTL/HopLimit=65</code> and MSS <code>1340/1220</code> stay enforced.
               </p>
             </div>
 
             <div class="editorial-entry">
-              <h3 class="entry-title">Custom Preact WebUI, Repeater &amp; VPN</h3>
+              <h3 class="entry-title">Runtime Sysctl, IRQ Pinning &amp; OOM</h3>
               <p class="entry-text">
-                Replaces LuCI with a Preact WebUI and Go daemon (<code>maxnet_wsd</code>) for interactive topology mapping (auto <code>Mbps</code>/<code>MB/s</code>, load-scaled links, zoom persistence), unified Speed Test (Online &amp; Offline), RAM-only Activity Log (default OFF), Router/Mesh/AP/Bridge/Repeater switching (<code>relayd</code> + <code>wwan6</code> NDP relay recovery), Tailscale + Funnel, compact <code>/cgi-bin/health</code> status, and browser terminal access.
-              </p>
-            </div>
-
-            <div class="editorial-entry">
-              <h3 class="entry-title">CAKE SQM, USB Storage &amp; OTA Pipeline</h3>
-              <p class="entry-text">
-                Includes <code>sch_cake</code> / <code>sqm-scripts</code>, external USB storage under <code>/mnt/storage</code> (<code>dufs</code> + <code>samba4</code>), phone battery/signal polling (<code>phone_telemetry_poller.sh</code>), and model-tracked updates in <code>updates/&lt;model&gt;.json</code>.
-              </p>
-            </div>
-
-            <div class="editorial-entry">
-              <h3 class="entry-title">First-Boot Defaults &amp; Known Security Notes</h3>
-              <p class="entry-text">
-                Clean factory flashes boot with an empty <code>root</code> password, open <code>MAXNET</code> / <code>MAXNET-5G</code> Wi-Fi, and a self-signed TLS cert for initial setup. Set a <code>root</code> password and WPA2/WPA3 key immediately after boot; CI signs release artifacts with <code>usign</code> (<code>.sig</code>), and runtime OTA enforces HTTPS, SHA-256 checksums, hardware target matching, and <code>sysupgrade -T</code> (with optional <code>.sig</code> / Force Continue override for manual cross-key flashing).
+                Boots with <code>tcp_congestion_control=bbr</code>, <code>fq_codel</code> (<code>2.5ms</code>, ECN, <code>limit 2048</code>, BQL 128 KB), <code>tcp_*mem</code> 4 MB max, <code>nf_conntrack_max=32768</code>, <code>fib_multipath_hash_policy=0</code> (L3), <code>min_free_kbytes=8192</code>, and <code>watermark_boost_factor=0</code>. <code>maxnet-tune</code> spreads QCOM <code>rxdesc/txcmpl</code> and pins <code>xhci</code> to CPU3 (MTK: <code>mt7915e</code> CPU3, eth/WED CPU1/2, <code>xhci</code> CPU0) with daemon OOM protection (<code>-500/-200/-100</code>).
               </p>
             </div>
           </div>
         </div>
 
-        <!-- Section 2: Folded WebUI & Subsystem Screenshots -->
+        <!-- Section 04: What's New (v2.2.70 -> v3.7.72-b78) -->
         <div class="about-section-group">
           <div class="about-subhead-row">
-            <span class="about-subhead-num">02</span>
-            <h2 class="about-section-heading">WEBUI &amp; SUBSYSTEM SCREENSHOTS</h2>
+            <span class="about-subhead-num">04</span>
+            <h2 class="about-section-heading">WHAT&apos;S NEW (v2.2.70 &rarr; v3.7.72-b78)</h2>
+          </div>
+          <p class="entry-text">29 commits, 446 files changed (<code>+174,023 / -81,768</code>) between <code>f1a36dc</code> and <code>e67071f</code>:</p>
+
+          <div class="guide-groups-stack">
+            <details class="changelog-entry" open>
+              <summary><span>v3.7.72-b78 (2026-12-30) &bull; Beta / Tester Build</span><span class="guide-group-summary-meta">64 signed assets</span></summary>
+              <div class="changelog-entry-body">
+                <ul>
+                  <li><strong>CLAT / 464XLAT Live Speed Fix:</strong> Skips <code>/32</code> CLAT stub routes (<code>464-wan_usb6_4</code>) so WebSocket uplink throughput stays accurate.</li>
+                  <li><strong>Topology Upgrades:</strong> Auto <code>Kbps/Mbps/Gbps</code> &amp; <code>KB/s/MB/s/GB/s</code> unit toggle (<code>&divide;8</code>), load-dynamic wire thickness &amp; flow speed, zoom persistence, live <code>Connected | Ping</code> coloring, zero fake first-sample client rates.</li>
+                  <li><strong>Activity Log (Default OFF):</strong> RAM-only ring buffer (64 KB / 300 entries, 0 B flash writes), secret redaction, 3-dot toggle, 20-row scroll pagination, search-first Back navigation, formula-safe CSV export.</li>
+                  <li><strong>Unified Speed Test:</strong> Merged Online &amp; Offline tests, Router vs This Device, Fast vs Deep, Cloudflare allowlisted <code>25M/50M</code> + <code>proof.ovh.net</code> fallback, timeout-safe byte counting, live XHR upload progress.</li>
+                  <li><strong>About, Health &amp; 403/404:</strong> Original animated Router-M logo in <code>About</code>, exact 8-field pre-auth <code>/cgi-bin/health</code>, themed 403/404 blocking <code>/cgi-bin/</code> listings, fallback drift fixes (<code>v3.7.71&rarr;v3.7.72</code>), MTK <code>GPIO_10</code> VBUS DTS.</li>
+                </ul>
+              </div>
+            </details>
+
+            <details class="changelog-entry">
+              <summary><span>v3.7.72-b77 &amp; v3.7.71-b74 (2026-12-27..28)</span><span class="guide-group-summary-meta">Core Overhaul</span></summary>
+              <div class="changelog-entry-body">
+                <ul>
+                  <li><strong>Kernel &amp; Models:</strong> Added <code>kmod-nat46</code>, <code>464xlat</code>, <code>usign</code>, <code>CONFIG_QCOM_Q6V5_WCSS=y</code>, <code>pstore/ramoops</code>, <code>ath11k</code> <code>960–962</code>, PCIe <code>0010–0012</code>, EDMA <code>0900–0902</code>, plus <code>jidu6711</code> &amp; <code>jidu6201</code>.</li>
+                  <li><strong>Networking &amp; Repeater:</strong> DNS64 flap fix (<code>35-usb-ipv6</code>), live <code>network.lan.ipaddr</code> preservation across WAN flips (<code>31-lan-subnet-guard</code>), repeater auto-mirror &amp; rollback, <code>IN</code> 25-ch <code>HE160/VHT160</code>.</li>
+                  <li><strong>Security &amp; Frontend:</strong> Rotated <code>usign</code> key (<code>c96e12cc5657678b&rarr;f1524a45cec5d0d9</code>) + Force Continue override, <code>checkpass.c</code> PIE/RELRO, <code>HttpOnly; SameSite=Strict</code> cookies, zero-framework ES SPA + Adblock, Traffic Rules, Observatory 3D globe, Widget Library.</li>
+                </ul>
+              </div>
+            </details>
+
+            <details class="changelog-entry">
+              <summary><span>v2.2.70-b70 (2026-12-17)</span><span class="guide-group-summary-meta">Current Public Stable</span></summary>
+              <div class="changelog-entry-body">
+                <ul>
+                  <li>Universal Package &amp; Service Manager, dual-channel OTA guard, WAN/LAN port remapping, SHA-256 verified OTA (<code>updates/&lt;model&gt;.json</code>), and MediaTek <code>JIDU6801/6401/6101/6j01</code> support.</li>
+                </ul>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <!-- Section 05: Folded WebUI & Subsystem Screenshots (21 Dark/Light Pairs) -->
+        <div class="about-section-group">
+          <div class="about-subhead-row">
+            <span class="about-subhead-num">05</span>
+            <h2 class="about-section-heading">WEBUI &amp; SUBSYSTEM SCREENSHOTS (DARK &amp; LIGHT)</h2>
           </div>
 
           <details class="showcase-accordion">
@@ -346,11 +526,11 @@
                 <svg class="showcase-summary-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
                 <div class="showcase-summary-text">
                   <span class="showcase-summary-title">WebUI &amp; System Screenshots</span>
-                  <span class="showcase-summary-sub">Folded by default &mdash; click to view adaptive light/dark captures from <code>10.0.0.1</code></span>
+                  <span class="showcase-summary-sub">Follows site Light/Dark toggle &mdash; fresh <code>v3.7.72-b78</code> production bundle captures with sanitized sample telemetry</span>
                 </div>
               </div>
               <div class="showcase-summary-right">
-                <span class="showcase-count-pill">15 CAPTURES</span>
+                <span class="showcase-count-pill">21 PAIRS</span>
                 <svg class="showcase-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
               </div>
             </summary>
@@ -358,260 +538,356 @@
             <div class="showcase-accordion-body">
               <div class="desktop-showcase-container">
 
-            <!-- Panel: Live Network Topology & Real-Time Telemetry Dock -->
-            <article class="desktop-showcase-panel" id="showcase-topology">
-              <div class="desktop-window-canvas">
-                <img src="./images/desktop_dark.png" data-dark="./images/desktop_dark.png" data-light="./images/desktop_light.png" alt="Maxnet Real-Time Network Topology and Telemetry Dock" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">Live Network Topology & Real-Time Telemetry Dock</h3>
-                <p class="details-narrative">
-                  Maxnet features an interactive network canvas that maps your entire connection pipeline from external uplinks down to individual connected client devices. Real-time traffic vectors visually illustrate throughput between your primary WAN, cellular backup modems, dual-band Wi-Fi radios, and local Ethernet clients.
-                </p>
-                <p class="details-narrative">
-                  Pinned at the bottom of the interface is the live telemetry dock, streaming real-time processor utilization, memory allocations, and core router temperatures. You can click any connected node to inspect its assigned IP, MAC address, active upload/download speeds, and connection tier instantly.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-topology">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/desktop_dark.png" data-dark="./images/desktop_dark.png" data-light="./images/desktop_light.png" alt="Interactive Network Topology" class="desktop-screen-img" loading="lazy" width="1280" height="760">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Interactive Network Topology &amp; Telemetry Dock</h3>
+                    <p class="details-narrative">Live uplink-to-client canvas with auto <code>Kbps/Mbps/Gbps</code> &amp; <code>KB/s/MB/s/GB/s</code> unit toggle, load-dynamic link thickness, zoom persistence, 2.4G/5G band split, and real-time <code>Connected | Ping</code> status.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: Centralized Settings Hub & Instant Configuration Search -->
-            <article class="desktop-showcase-panel" id="showcase-settings">
-              <div class="desktop-window-canvas">
-                <img src="./images/settings_hub_dark.png" data-dark="./images/settings_hub_dark.png" data-light="./images/settings_hub_light.png" alt="Maxnet Centralized Settings Hub and Instant Search" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">Centralized Settings Hub & Instant Configuration Search</h3>
-                <p class="details-narrative">
-                  The Settings Hub provides a clean, unified dashboard with direct access to every system control panel without digging through deep nested menus. An integrated instant search engine lets you quickly filter parameters, modules, and options as you type.
-                </p>
-                <p class="details-narrative">
-                  Subsystems are organized into logical sections covering Core Networking, Connected Smartphones, USB Storage, System Administration, and Hardware Gestures. Selecting any module opens its dedicated interface instantly without reloading the entire page.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-settings">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/settings_hub_dark.png" data-dark="./images/settings_hub_dark.png" data-light="./images/settings_hub_light.png" alt="Settings Hub" class="desktop-screen-img" loading="lazy" width="1280" height="760">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Centralized Settings Hub (10 Groups)</h3>
+                    <p class="details-narrative">Unified navigation across Home Screen, Network, Wireless &amp; Devices, Monitoring, VPN, Security, Storage, Alerts, System &amp; Hardware, and Session with instant keyword filtering.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: ADBMAX Android Engine & Cellular Telemetry Subsystem -->
-            <article class="desktop-showcase-panel" id="showcase-adb">
-              <div class="desktop-window-canvas">
-                <img src="./images/adb_device_dark.png" data-dark="./images/adb_device_dark.png" data-light="./images/adb_device_light.png" alt="Maxnet ADBMAX Android Engine and Phone Telemetry" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">ADBMAX Android Engine & Cellular Telemetry Subsystem</h3>
-                <p class="details-narrative">
-                  ADBMAX is Maxnet's native smartphone integration engine. When you connect an Android phone over USB, the router communicates directly with the handset to display battery health, charging status, carrier network details, 5G/LTE bands, and live signal quality directly in your router dashboard without requiring phone root access.
-                </p>
-                <p class="details-narrative">
-                  It also includes remote phone actions such as remote reboot, wake/sleep triggers, airplane mode toggling for instant cellular IP renewal, and an in-browser SMS inbox viewer so you can easily review incoming verification codes and OTPs without touching your phone.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-speed-test">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/speed_test_dark.png" data-dark="./images/speed_test_dark.png" data-light="./images/speed_test_light.png" alt="Unified Speed Test" class="desktop-screen-img" loading="lazy" width="1280" height="760">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Unified Speed Test (Online &amp; Offline)</h3>
+                    <p class="details-narrative">Real-internet (Online) or LAN/Wi-Fi (Offline) tests from either Router or This Device with Fast/Deep modes, live multi-series graph, bufferbloat grade, and app quality ratings.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: USB WAN Multi-Link Aggregation & Auto-Failover Watchdog -->
-            <article class="desktop-showcase-panel" id="showcase-usb-wan">
-              <div class="desktop-window-canvas">
-                <img src="./images/usb_wan_dark.png" data-dark="./images/usb_wan_dark.png" data-light="./images/usb_wan_light.png" alt="Maxnet USB WAN Multi-Link Aggregation and Auto Failover" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">USB WAN Multi-Link Aggregation & Auto-Failover Watchdog</h3>
-                <p class="details-narrative">
-                  Ensure non-stop internet reliability with automated multi-WAN supervision. The watchdog monitors your primary fiber connection, tethered USB smartphone, and secondary cellular modems around the clock using continuous ping probes to verify real-world internet availability.
-                </p>
-                <p class="details-narrative">
-                  If your primary broadband drops, traffic switches automatically to cellular backup. When fiber service restores, the router transitions back to primary WAN and can reset USB interfaces if a tethered modem hangs.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-activity-log">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/activity_log_dark.png" data-dark="./images/activity_log_dark.png" data-light="./images/activity_log_light.png" alt="Activity Log" class="desktop-screen-img" loading="lazy" width="1280" height="760">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Activity Log (RAM-Only, Default OFF)</h3>
+                    <p class="details-narrative">Zero flash writes (64 KB / 300-entry RAM ring), secret query redaction, 3-dot enable/disable toggle, 20-row scroll pagination, search-first Back navigation, and formula-safe CSV export.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: Core Routing, IP Management, DHCP & Encrypted DNS -->
-            <article class="desktop-showcase-panel" id="showcase-network">
-              <div class="desktop-window-canvas">
-                <img src="./images/network_settings_dark.png" data-dark="./images/network_settings_dark.png" data-light="./images/network_settings_light.png" alt="Maxnet Core Routing IPv4 IPv6 DHCP and DNS Configuration" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">Core Routing, IP Management, DHCP & Encrypted DNS</h3>
-                <p class="details-narrative">
-                  A complete networking control panel for managing your gateway IP addresses, subnet masks, upstream WAN connection modes, and DHCP address pools. You can bind permanent static IP leases for servers, printers, and smart home appliances by MAC address.
-                </p>
-                <p class="details-narrative">
-                  Includes built-in support for custom upstream encrypted DNS resolvers like Cloudflare, Google, and Quad9, alongside hardware-accelerated packet forwarding to ensure your home or office network runs at maximum Gigabit throughput with minimal latency.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-about">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/about_dark.png" data-dark="./images/about_dark.png" data-light="./images/about_light.png" alt="About MaxNet" class="desktop-screen-img" loading="lazy" width="1280" height="760">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">About MaxNet (Animated Router-M Logo)</h3>
+                    <p class="details-narrative">Displays <code>MAXNET ROUTER OS</code>, firmware tag/channel/build/kernel, SoC/architecture/board/MAC metadata, developer credits, licenses, and one-click Copy System Info.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: Tailscale Mesh VPN & Secure Remote Subnet Router -->
-            <article class="desktop-showcase-panel" id="showcase-tailscale">
-              <div class="desktop-window-canvas">
-                <img src="./images/tailscale_dark.png" data-dark="./images/tailscale_dark.png" data-light="./images/tailscale_light.png" alt="Maxnet Tailscale Mesh VPN and Remote Subnet Router" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">Tailscale Mesh VPN & Secure Remote Subnet Router</h3>
-                <p class="details-narrative">
-                  Access your home network securely from anywhere in the world without opening ports or configuring complex port-forwarding rules. Powered by modern WireGuard encryption, Tailscale connects your laptops, tablets, and phones directly to your router over an encrypted peer-to-peer mesh.
-                </p>
-                <p class="details-narrative">
-                  Maxnet can function as an advertising subnet router and secure exit node, enabling you to route public internet traffic through your trusted home gateway whenever you are connected to untrusted hotel or public Wi-Fi networks.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-firmware">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/firmware_upgrade_dark.png" data-dark="./images/firmware_upgrade_dark.png" data-light="./images/firmware_upgrade_light.png" alt="Firmware Updates" class="desktop-screen-img" loading="lazy" width="1280" height="760">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Update Center &amp; Manual Flash</h3>
+                    <p class="details-narrative">Shows live installed version (<code>v3.7.72</code>), auto-update checks, <code>usign</code>-signed OTA verification, optional <code>.sig</code> upload with Force Continue override, and opt-in Beta Tester mode.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: Wi-Fi 6 (802.11ax) Dual-Band Radios & 160 MHz Channels -->
-            <article class="desktop-showcase-panel" id="showcase-wifi">
-              <div class="desktop-window-canvas">
-                <img src="./images/wifi_settings_dark.png" data-dark="./images/wifi_settings_dark.png" data-light="./images/wifi_settings_light.png" alt="Maxnet Wi-Fi 6 802.11ax Dual Band Radio Settings" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">Wi-Fi 6 (802.11ax) Dual-Band Radios & 160 MHz Channels</h3>
-                <p class="details-narrative">
-                  Take full advantage of modern Wi-Fi 6 wireless performance with independent controls for both 2.4 GHz and 5 GHz radios. Supports ultra-wide 160 MHz channel bandwidths for multi-gigabit wireless throughput, custom transmit power, and fast channel scanning.
-                </p>
-                <p class="details-narrative">
-                  Configure advanced wireless security including WPA3-SAE encryption, multi-SSID guest networks with client isolation, and fast roaming protocols so your mobile devices switch smoothly between access points without dropping connections.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-gaming">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/gaming_qos_dark.png" data-dark="./images/gaming_qos_dark.png" data-light="./images/gaming_qos_light.png" alt="Gaming and Streaming QoS" class="desktop-screen-img" loading="lazy" width="1280" height="760">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Gaming &amp; Streaming QoS</h3>
+                    <p class="details-narrative">Latency profiles (Gaming, Live/Video Streaming, Calls), <code>fq_codel</code> Bufferbloat Guard, CAKE bandwidth shaper, DSCP priority (<code>EF/CS5/AF41</code>), BBR, TCP FastOpen, and ECN.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: Connected Wi-Fi Clients Ledger & Signal Inspector -->
-            <article class="desktop-showcase-panel" id="showcase-wifi-clients">
-              <div class="desktop-window-canvas">
-                <img src="./images/wifi_clients_dark.png" data-dark="./images/wifi_clients_dark.png" data-light="./images/wifi_clients_light.png" alt="Maxnet Wi-Fi Clients Ledger and Signal Inspector" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">Connected Wi-Fi Clients Ledger & Signal Inspector</h3>
-                <p class="details-narrative">
-                  A real-time overview of every wireless device currently associated with your router across 2.4 GHz and 5 GHz bands. Each client entry displays its assigned IP address, MAC address, device hostname, connection frequency, and live signal strength meters.
-                </p>
-                <p class="details-narrative">
-                  Identify weak signal zones in your home by inspecting client signal quality in decibels. For administrative control, the dashboard lets you disconnect unwanted devices with a single click or permanently block unauthorized MAC addresses from rejoining.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-adblock">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/adblock_dark.png" data-dark="./images/adblock_dark.png" data-light="./images/adblock_light.png" alt="Ad Blocker" class="desktop-screen-img" loading="lazy" width="1280" height="760">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">DNS Ad Blocker</h3>
+                    <p class="details-narrative">Category-based DNS blocking for Ads, Trackers &amp; Telemetry, Malware &amp; Scams, and Social/Short Video alongside custom blocked/allowed domains.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: Samba 4 Network Storage & DufS Web File Browser -->
-            <article class="desktop-showcase-panel" id="showcase-storage">
-              <div class="desktop-window-canvas">
-                <img src="./images/smb_storage_dark.png" data-dark="./images/smb_storage_dark.png" data-light="./images/smb_storage_light.png" alt="Maxnet Samba 4 Storage and DufS Web File Browser" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">Samba 4 Network Storage & DufS Web File Browser</h3>
-                <p class="details-narrative">
-                  Transform your router into a high-speed Network Attached Storage (NAS) server by plugging in any external USB SSD or hard drive. Supports modern high-capacity filesystems including ext4, NTFS, exFAT, and FAT32 with automatic volume mounting.
-                </p>
-                <p class="details-narrative">
-                  Share files effortlessly across Windows, macOS, Linux, Android, and Smart TVs using high-performance Samba 4 network sharing. You can also browse, upload, download, and organize files directly through any web browser using the lightweight built-in file manager.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-daypart">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/daypart_dark.png" data-dark="./images/daypart_dark.png" data-light="./images/daypart_light.png" alt="Traffic Rules" class="desktop-screen-img" loading="lazy" width="1280" height="760">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Traffic Rules (Speed Caps &amp; Schedules)</h3>
+                    <p class="details-narrative">Reusable per-device profiles combining speed caps, data quotas, day-part schedules, domain blocking, custom block message, and blocked-attempts audit.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: Root Web Shell & Interactive Command-Line Terminal -->
-            <article class="desktop-showcase-panel" id="showcase-terminal">
-              <div class="desktop-window-canvas">
-                <img src="./images/terminal_dark.png" data-dark="./images/terminal_dark.png" data-light="./images/terminal_light.png" alt="Maxnet In-Browser Root Web Terminal and Shell" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">Root Web Shell & Interactive Command-Line Terminal</h3>
-                <p class="details-narrative">
-                  An integrated full-screen terminal emulator running directly inside your web browser. Delivers full command-line access with true-color ANSI support, smooth keystroke responsiveness, and clipboard copy-paste convenience without requiring external SSH desktop clients.
-                </p>
-                <p class="details-narrative">
-                  Advanced users and network administrators can monitor running processes, inspect kernel statistics, script custom network behaviors, and run Linux diagnostic utilities with zero installation or extra setup.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-usb-wan">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/usb_wan_dark.png" data-dark="./images/usb_wan_dark.png" data-light="./images/usb_wan_light.png" alt="USB Tethering Multi-WAN" class="desktop-screen-img" loading="lazy" width="1280" height="720">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">USB Tethering &amp; Multi-WAN</h3>
+                    <p class="details-narrative">Supports <code>Auto/CDC-NCM/RNDIS/CDC-ECM</code>, Active Failover, Balanced Split IPs, Broadcast Duplication, ping watchdog, and 3-dot USB Power (VBUS) toggle.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: Automated Discord & Telegram Webhook Notifications -->
-            <article class="desktop-showcase-panel" id="showcase-webhooks">
-              <div class="desktop-window-canvas">
-                <img src="./images/webhooks_dark.png" data-dark="./images/webhooks_dark.png" data-light="./images/webhooks_light.png" alt="Maxnet Automated Discord and Telegram Webhook Alerts" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">Automated Discord & Telegram Webhook Notifications</h3>
-                <p class="details-narrative">
-                  Keep track of your network 24/7 with autonomous instant notifications sent directly to your private Discord channel or Telegram chat. The alert engine sends real-time updates whenever internet failovers occur or when your primary connection restores.
-                </p>
-                <p class="details-narrative">
-                  You can also configure proactive alerts for hardware events such as high operating temperatures, USB phone tethering attachments, and automatic forwarding of SMS verification codes so you are always informed no matter where you are.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-adb">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/adb_device_dark.png" data-dark="./images/adb_device_dark.png" data-light="./images/adb_device_light.png" alt="ADB Devices" class="desktop-screen-img" loading="lazy" width="1280" height="720">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">ADB Devices &amp; Handset Telemetry</h3>
+                    <p class="details-narrative">Rootless Android battery, carrier, 5G/LTE band, RSRP/SINR telemetry, virtual LAN IP (<code>10.200.0.1–64:15600</code>), SMS/OTP viewer, Airplane Mode IP renew, and remote reboot.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: System Maintenance, Event Logs & Backup Management -->
-            <article class="desktop-showcase-panel" id="showcase-maintenance">
-              <div class="desktop-window-canvas">
-                <img src="./images/maintenance_dark.png" data-dark="./images/maintenance_dark.png" data-light="./images/maintenance_light.png" alt="Maxnet System Diagnostics Logs and Backup Restoration" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">System Maintenance, Event Logs & Backup Management</h3>
-                <p class="details-narrative">
-                  A centralized administration hub designed for smooth router upkeep, diagnosis, and disaster recovery. Features live log viewers with instant keyword search and filtering to troubleshoot connection drops, hardware events, and system activities.
-                </p>
-                <p class="details-narrative">
-                  Safeguard your customized setup with one-click full configuration backups that can be exported or restored in seconds. It also includes safe restart controls and factory reset routines protected by safety-confirmation countdowns to prevent accidental data loss.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-network">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/network_settings_dark.png" data-dark="./images/network_settings_dark.png" data-light="./images/network_settings_light.png" alt="LAN WAN DHCP and Encrypted DNS" class="desktop-screen-img" loading="lazy" width="1280" height="720">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">LAN, WAN, DHCP &amp; Encrypted DNS</h3>
+                    <p class="details-narrative">IPv4/IPv6 addressing, live LAN subnet preservation across WAN mode flips, static DHCP leases, WAN-as-LAN 5th port, MTU, and DoH/DoT encrypted DNS with fallback.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: Firmware Management & One-Click System Updates -->
-            <article class="desktop-showcase-panel" id="showcase-firmware">
-              <div class="desktop-window-canvas">
-                <img src="./images/firmware_upgrade_dark.png" data-dark="./images/firmware_upgrade_dark.png" data-light="./images/firmware_upgrade_light.png" alt="Maxnet Firmware Upgrade and OTA Update Center" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">Firmware Management & One-Click System Updates</h3>
-                <p class="details-narrative">
-                  Keep your router operating system current with streamlined firmware updates. The system displays your active software release, build timestamp, and kernel version with an option to preserve your custom network settings, passwords, and user data across updates.
-                </p>
-                <p class="details-narrative">
-                  Every firmware package is validated for image compatibility and cryptographic SHA-256 integrity before flashing begins, safeguarding your router against corrupted files or incomplete downloads.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-tailscale">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/tailscale_dark.png" data-dark="./images/tailscale_dark.png" data-light="./images/tailscale_light.png" alt="Tailscale and Funnel" class="desktop-screen-img" loading="lazy" width="1280" height="720">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Tailscale Mesh VPN &amp; Funnel</h3>
+                    <p class="details-narrative">Zero-port-forward remote LAN access with Exit Node, Subnet Router advertising, DERP relay inspection, and optional public HTTPS Funnel.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: Network Diagnostics Suite & Connectivity Tools -->
-            <article class="desktop-showcase-panel" id="showcase-diagnostics">
-              <div class="desktop-window-canvas">
-                <img src="./images/diagnostics_dark.png" data-dark="./images/diagnostics_dark.png" data-light="./images/diagnostics_light.png" alt="Maxnet Network Diagnostics Suite Ping and Traceroute" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">Network Diagnostics Suite & Connectivity Tools</h3>
-                <p class="details-narrative">
-                  A built-in diagnostic workbench for testing internet connectivity, gateway latency, and packet routes. Run instant ICMP ping tests against domain names or specific IP addresses to measure average, minimum, and maximum round-trip response times.
-                </p>
-                <p class="details-narrative">
-                  Includes visual traceroute mapping to identify network hops between your router and remote servers, alongside DNS lookup tools to verify name resolution speeds and troubleshoot routing bottlenecks quickly.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-wifi">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/wifi_settings_dark.png" data-dark="./images/wifi_settings_dark.png" data-light="./images/wifi_settings_light.png" alt="Wi-Fi Settings" class="desktop-screen-img" loading="lazy" width="1280" height="720">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Wi-Fi 6 Radios &amp; Radar</h3>
+                    <p class="details-narrative">Dual-band 2.4/5 GHz controls with WPA2/WPA3, Guest Multi-SSID, <code>HE20/HE40/HE80/HE160/VHT160</code>, TX power, and DFS/NOP guardrails.</p>
+                  </div>
+                </article>
 
-            <!-- Panel: Physical Button Gestures & Smart LED Status -->
-            <article class="desktop-showcase-panel" id="showcase-hardware">
-              <div class="desktop-window-canvas">
-                <img src="./images/hardware_gestures_dark.png" data-dark="./images/hardware_gestures_dark.png" data-light="./images/hardware_gestures_light.png" alt="Maxnet Hardware Button Gestures and LED Automation" class="desktop-screen-img" loading="lazy" width="1280" height="720">
-              </div>
-              <div class="desktop-screen-details">
-                <h3 class="details-title">Physical Button Gestures & Smart LED Status</h3>
-                <p class="details-narrative">
-                  Customize the physical buttons on your router chassis with gesture-based actions. You can map short presses, double presses, or long presses to toggle Wi-Fi on and off, reset USB port power to revive a connected phone, or trigger a clean reboot without needing to log in to the web interface.
-                </p>
-                <p class="details-narrative">
-                  Front-panel LEDs provide intuitive real-time feedback on internet status, glowing green when online and switching colors during failovers. A scheduled night quiet mode lets you automatically dim or turn off bright LEDs during sleeping hours.
-                </p>
-              </div>
-            </article>
+                <article class="desktop-showcase-panel" id="showcase-wifi-clients">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/wifi_clients_dark.png" data-dark="./images/wifi_clients_dark.png" data-light="./images/wifi_clients_light.png" alt="Connected Wi-Fi Clients" class="desktop-screen-img" loading="lazy" width="1280" height="720">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Wi-Fi Clients Ledger</h3>
+                    <p class="details-narrative">Live RSSI signal strength, band, IP/MAC/hostname, one-click disconnect, MAC block, and quick link to Traffic Rules.</p>
+                  </div>
+                </article>
 
+                <article class="desktop-showcase-panel" id="showcase-storage">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/smb_storage_dark.png" data-dark="./images/smb_storage_dark.png" data-light="./images/smb_storage_light.png" alt="Storage Manager" class="desktop-screen-img" loading="lazy" width="1280" height="720">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Storage Manager (DuFS + Samba 4)</h3>
+                    <p class="details-narrative">Auto-mounts <code>ext4/NTFS/exFAT/FAT32</code> USB drives under <code>/mnt/storage</code> with browser cloud access (<code>DuFS 0.47.0</code>) and SMB shares.</p>
+                  </div>
+                </article>
 
-          </div>
+                <article class="desktop-showcase-panel" id="showcase-terminal">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/terminal_dark.png" data-dark="./images/terminal_dark.png" data-light="./images/terminal_light.png" alt="Root Web Terminal" class="desktop-screen-img" loading="lazy" width="1280" height="720">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Root Web Terminal (<code>/ws/terminal</code>)</h3>
+                    <p class="details-narrative">Authenticated PTY shell served by <code>maxnet_wsd</code> (separate <code>ttyd</code> stays disabled and stopped at boot).</p>
+                  </div>
+                </article>
+
+                <article class="desktop-showcase-panel" id="showcase-webhooks">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/webhooks_dark.png" data-dark="./images/webhooks_dark.png" data-light="./images/webhooks_light.png" alt="Webhooks" class="desktop-screen-img" loading="lazy" width="1280" height="720">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Telegram, Discord &amp; ntfy Webhooks</h3>
+                    <p class="details-narrative">Real-time failover alerts, high-temp notices, USB attach events, and optional SMS/OTP forwarding.</p>
+                  </div>
+                </article>
+
+                <article class="desktop-showcase-panel" id="showcase-maintenance">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/maintenance_dark.png" data-dark="./images/maintenance_dark.png" data-light="./images/maintenance_light.png" alt="Maintenance and Backup" class="desktop-screen-img" loading="lazy" width="1280" height="720">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Maintenance, Logs &amp; Backups</h3>
+                    <p class="details-narrative">Scheduled auto-reboot, Flush DNS &amp; Conntrack, one-click backup/restore, and countdown-protected factory reset.</p>
+                  </div>
+                </article>
+
+                <article class="desktop-showcase-panel" id="showcase-diagnostics">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/diagnostics_dark.png" data-dark="./images/diagnostics_dark.png" data-light="./images/diagnostics_light.png" alt="Network Diagnostics Suite" class="desktop-screen-img" loading="lazy" width="1280" height="720">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Network Diagnostics Suite</h3>
+                    <p class="details-narrative">Ping, Traceroute, Port Audit, Whois, DNS Lookup (with DNSSEC), IPv6 toggles, and built-in <code>iperf3</code> server (TCP 5201).</p>
+                  </div>
+                </article>
+
+                <article class="desktop-showcase-panel" id="showcase-hardware">
+                  <div class="desktop-window-canvas">
+                    <img src="./images/hardware_gestures_dark.png" data-dark="./images/hardware_gestures_dark.png" data-light="./images/hardware_gestures_light.png" alt="Device and Hardware" class="desktop-screen-img" loading="lazy" width="1280" height="720">
+                  </div>
+                  <div class="desktop-screen-details">
+                    <h3 class="details-title">Device &amp; Hardware (LEDs, Buttons, VBUS)</h3>
+                    <p class="details-narrative">Thermals, Perf Monitor, outage/voltage graphs, LED quiet hours, USB VBUS power control, GPIO pin map, and 1x/2x/3x/6x/25s button gestures.</p>
+                  </div>
+                </article>
+
+              </div>
             </div>
           </details>
         </div>
 
-        <!-- Section 3: Supported Hardware (Tested vs Untested) -->
+        <!-- Section 06: Complete Settings & Deep Menu Guide (All 10 Groups) -->
         <div class="about-section-group">
           <div class="about-subhead-row">
-            <span class="about-subhead-num">03</span>
+            <span class="about-subhead-num">06</span>
+            <h2 class="about-section-heading">COMPLETE SETTINGS &amp; DEEP MENU GUIDE</h2>
+          </div>
+          <p class="entry-text">Every Settings Hub group, panel ID, key option, and recommended usage (click any group to expand):</p>
+
+          <div class="guide-groups-stack">
+            <details class="guide-group-accordion" open>
+              <summary class="guide-group-summary"><span>1. Home Screen</span><span class="guide-group-summary-meta">1 panel</span></summary>
+              <div class="guide-group-body">
+                <div class="docs-table-wrap"><table class="docs-table"><thead><tr><th>Menu Path</th><th>Key Options</th><th>How &amp; When to Use</th></tr></thead><tbody>
+                  <tr><td><strong>Home Screen</strong> (<code>acc-home-view</code>)</td><td>Default mode (<code>Topology</code> / <code>Widgets</code>), <strong>Topology Settings</strong> (<code>acc-topo-layers</code>: Layers, 2.4G/5G Band Split, Services Rail, <strong>Speed Unit</strong> <code>Mbps</code> vs <code>MB/s</code> <code>&divide;8</code>, Quality/Flow Speed/Glow, Backup), <strong>Widget Library</strong> (<code>acc-widget-library</code>)</td><td>Keep <code>Topology</code> for live link diagnostics; pick <code>MB/s</code> for download-manager units; use <code>Lite/Eco</code> quality on older phones.</td></tr>
+                </tbody></table></div>
+              </div>
+            </details>
+
+            <details class="guide-group-accordion">
+              <summary class="guide-group-summary"><span>2. Network &amp; Internet</span><span class="guide-group-summary-meta">6 panels</span></summary>
+              <div class="guide-group-body">
+                <div class="docs-table-wrap"><table class="docs-table"><thead><tr><th>Menu Path</th><th>Key Options</th><th>How &amp; When to Use</th></tr></thead><tbody>
+                  <tr><td><strong>Operation Mode</strong> (<code>acc-operation-mode</code>)</td><td>Main Router, Mesh Node, AP, Wi-Fi Repeater, Bridge, WISP; Source Wi-Fi scanner; <strong>Saved Hotspots</strong> (<code>0/10</code>)</td><td>Use <code>Repeater</code> to extend Wi-Fi (auto-mirrors main SSID with rollback). Add backup hotspots for failover.</td></tr>
+                  <tr><td><strong>Mesh Nodes</strong> (<code>acc-mesh-network</code>)</td><td><code>Sync All</code>, Node Status (CPU/RAM/Temp/Backhaul), Wi-Fi &amp; SSID Sync, Identity &amp; IP, Actions</td><td>Run <code>Sync All</code> on main gateway after editing SSID/password so paired nodes stay aligned.</td></tr>
+                  <tr><td><strong>LAN &amp; WAN</strong> (<code>acc-network</code>)</td><td>WAN (<code>DHCP/Static/PPPoE</code>), LAN Subnet, DHCP &amp; <strong>Static Leases</strong> (<code>acc-static-leases</code>), IPv6, WAN-as-LAN 5th port, MTU, <strong>Encrypted DNS</strong> (<code>acc-encrypted-dns</code>: DoH/DoT, Force, Fallback)</td><td>Live <code>network.lan.ipaddr</code> is preserved across WAN flips. Keep DNS <code>Fallback</code> ON for reliability.</td></tr>
+                  <tr><td><strong>USB Tethering</strong> (<code>acc-usb-wan</code>)</td><td>Protocol (<code>Auto/CDC-NCM/RNDIS/CDC-ECM</code>), Multi-WAN (Failover / Split IPs / Broadcast), Priority, Ping Watchdog, <strong>3-dot USB Power (VBUS)</strong></td><td>Keep <code>Auto</code> for fastest <code>CDC-NCM</code>. Toggle VBUS power on <code>JIDU6801</code> to reset stuck phones remotely.</td></tr>
+                  <tr><td><strong>PPPoE Broadband</strong> (<code>acc-pppoe</code>)</td><td>Client (ISP Dialer, MAC clone, MTU); Server (Concentrator, pool, <code>acc-pppoe-users</code>)</td><td>Use <code>Client</code> for fiber/ONT logins; <code>Server</code> only for local subscriber/lab setups.</td></tr>
+                  <tr><td><strong>Gaming &amp; Streaming</strong> (<code>acc-gaming</code>)</td><td>Profiles (Balanced/Gaming/Live/Video/Calls), <code>fq_codel</code> Bufferbloat Guard, CAKE Shaper, DSCP (<code>EF/CS5/AF41</code>), UDP Keep-Alive, BBR, FastOpen, ECN, RPS</td><td>Cap CAKE upload at ~85–90% of real ISP speed to eliminate lag spikes during uploads.</td></tr>
+                </tbody></table></div>
+              </div>
+            </details>
+
+            <details class="guide-group-accordion">
+              <summary class="guide-group-summary"><span>3. Wireless &amp; Devices</span><span class="guide-group-summary-meta">3 panels</span></summary>
+              <div class="guide-group-body">
+                <div class="docs-table-wrap"><table class="docs-table"><thead><tr><th>Menu Path</th><th>Key Options</th><th>How &amp; When to Use</th></tr></thead><tbody>
+                  <tr><td><strong>Wi-Fi</strong> (<code>acc-wifi</code>)</td><td>WiFi Universe radar, 2.4/5 GHz radios, WPA2/WPA3, <code>HE20/HE40/HE80/HE160/VHT160</code>, TX power, DFS/NOP guard, Guest Multi-SSID, station kick/block</td><td>Use <code>HE80</code> auto for zero-wait non-DFS; expect 60s CAC wait on <code>HE160</code>/DFS channels.</td></tr>
+                  <tr><td><strong>Device Manager</strong> (<code>acc-lan-clients</code>)</td><td>Live/offline DHCP &amp; ARP clients, IP/MAC/band/RX/TX, rename, block, static lease, Traffic Rules link</td><td>Manage devices, block unknowns, reserve fixed IPs, or attach speed/quota/schedule profiles.</td></tr>
+                  <tr><td><strong>ADB Devices</strong> (<code>acc-adb-device</code>)</td><td>Battery/temp/carrier/5G band/RSRP/SINR, virtual LAN IP (<code>10.200.0.1–64:15600</code>), Messages/OTP, Calls, Apps, Files, Airplane Mode IP renew, Reboot</td><td>Authorize USB Debugging once on Android phone for rootless telemetry and LAN ADB access.</td></tr>
+                </tbody></table></div>
+              </div>
+            </details>
+
+            <details class="guide-group-accordion">
+              <summary class="guide-group-summary"><span>4. Monitoring &amp; Analytics</span><span class="guide-group-summary-meta">2 panels</span></summary>
+              <div class="guide-group-body">
+                <div class="docs-table-wrap"><table class="docs-table"><thead><tr><th>Menu Path</th><th>Key Options</th><th>How &amp; When to Use</th></tr></thead><tbody>
+                  <tr><td><strong>Internet Traffic</strong> (<code>acc-live-traffic</code>)</td><td>Traffic History, Usage Ranking (Group by Domain), Country Analytics, Export, Observatory 3D Globe</td><td>Audit per-device/domain bandwidth and export CSV/JSON summaries.</td></tr>
+                  <tr><td><strong>Device &amp; Hardware</strong> (<code>acc-sys-info</code>)</td><td><strong>Perf Monitor</strong> (<code>acc-perf-monitor</code>: CPU/RAM/ZRAM/Storage), Thermals, Ports, Outages, Voltage/Current, LED Quiet Hours, USB VBUS, Button Gestures (1x/2x/3x/6x/25s), GPIO map</td><td>Check thermals/RAM, dim LEDs at night, and map physical reset button taps (e.g. 2x tap USB power reset).</td></tr>
+                </tbody></table></div>
+              </div>
+            </details>
+
+            <details class="guide-group-accordion">
+              <summary class="guide-group-summary"><span>5. VPN &amp; Remote Access</span><span class="guide-group-summary-meta">3 panels</span></summary>
+              <div class="guide-group-body">
+                <div class="docs-table-wrap"><table class="docs-table"><thead><tr><th>Menu Path</th><th>Key Options</th><th>How &amp; When to Use</th></tr></thead><tbody>
+                  <tr><td><strong>Tailscale</strong> (<code>acc-tailscale</code>)</td><td>Login/Auth Key, Auto-Boot, Tailnet IPv4/IPv6, DERP, Exit Node/Subnet Routes, <strong>Funnel</strong></td><td>Zero-port-forward remote LAN access; enable Funnel only for intentional public HTTPS exposure.</td></tr>
+                  <tr><td><strong>Cloudflare</strong> (<code>acc-cloudflare</code>)</td><td>Token, Auto-Boot, Transport Protocol, Edge IP, Local Target, Quick URL</td><td>Publish local services through Cloudflare Zero Trust without open WAN ports.</td></tr>
+                  <tr><td><strong>V2Ray</strong> (<code>acc-v2ray</code>)</td><td>Client/Server, Link/QR/<strong>Subscriptions</strong> (<code>acc-v2ray-sub</code>), Failover, Kill Switch, DNS/IPv6/QUIC/WebRTC leak block</td><td>Enable <code>Kill Switch</code> + <code>DNS Leak Protection</code> to prevent direct ISP fallback.</td></tr>
+                </tbody></table></div>
+              </div>
+            </details>
+
+            <details class="guide-group-accordion">
+              <summary class="guide-group-summary"><span>6. Security &amp; Controls</span><span class="guide-group-summary-meta">5 panels</span></summary>
+              <div class="guide-group-body">
+                <div class="docs-table-wrap"><table class="docs-table"><thead><tr><th>Menu Path</th><th>Key Options</th><th>How &amp; When to Use</th></tr></thead><tbody>
+                  <tr><td><strong>Security</strong> (<code>acc-security</code>)</td><td>Admin Password, HTTPS Access / CA export, SSH (Dropbear port 22, LAN-only default), Auto Sign-Out</td><td>Visit first after clean install and set a strong root password immediately.</td></tr>
+                  <tr><td><strong>Firewall</strong> (<code>acc-firewall</code>)</td><td>Direct IPv6 P2P, SPI Firewall, SYN Flood, Block WAN Ping, SSH Brute-Force Guard, Flow Offload</td><td>Keep SPI, SYN Flood, and SSH Guard ON. Toggle Flow Offload only when debugging QoS.</td></tr>
+                  <tr><td><strong>Ad Blocker</strong> (<code>acc-adblock</code>)</td><td>List updates, Ads/Trackers/Malware/Social categories, Custom Blocked/Allowed Domains</td><td>Network-wide DNS blocking across phones and TVs.</td></tr>
+                  <tr><td><strong>Traffic Rules</strong> (<code>acc-daypart</code>)</td><td>Overview, Profiles (speed caps, quotas, schedules, domain block), Blocked Attempts (256 KB cap)</td><td>Create reusable profiles (e.g. <code>Kids-Night</code>) and assign them in <strong>Device Manager</strong>.</td></tr>
+                  <tr><td><strong>Activity Log</strong> (<code>acc-activity-log</code>)</td><td><strong>Default OFF</strong>, 3-dot toggle/refresh/polling/CSV export/clear, search+sort bar, 20-row scroll, RAM-only (64 KB / 300 entries)</td><td>Enable temporarily to inspect which LAN IPs call router APIs (<code>200/403/404</code>), then disable.</td></tr>
+                </tbody></table></div>
+              </div>
+            </details>
+
+            <details class="guide-group-accordion">
+              <summary class="guide-group-summary"><span>7. Storage &amp; Software</span><span class="guide-group-summary-meta">3 panels</span></summary>
+              <div class="guide-group-body">
+                <div class="docs-table-wrap"><table class="docs-table"><thead><tr><th>Menu Path</th><th>Key Options</th><th>How &amp; When to Use</th></tr></thead><tbody>
+                  <tr><td><strong>Storage Manager</strong> (<code>acc-smb-storage</code>)</td><td>USB drives (<code>ext4/NTFS/exFAT/FAT32</code>), <strong>DuFS 0.47.0</strong>, <strong>Samba 4</strong>, Guest toggle, Credentials</td><td>Instant NAS + web file manager; keep Guest Anonymous OFF on shared LANs.</td></tr>
+                  <tr><td><strong>Service Manager</strong> (<code>acc-services</code>)</td><td>Start/stop/enable/disable daemons, live CPU/RAM/ZRAM usage</td><td>Disable unused services (e.g. Samba/Tailscale) to free RAM on 512 MB boards.</td></tr>
+                  <tr><td><strong>Package Manager</strong> (<code>acc-packages</code>)</td><td>Free flash check, install/update/remove packages</td><td>Check overlay free space first; avoid blind full kernel-module upgrades.</td></tr>
+                </tbody></table></div>
+              </div>
+            </details>
+
+            <details class="guide-group-accordion">
+              <summary class="guide-group-summary"><span>8. Alerts &amp; Notifications</span><span class="guide-group-summary-meta">4 panels</span></summary>
+              <div class="guide-group-body">
+                <div class="docs-table-wrap"><table class="docs-table"><thead><tr><th>Menu Path</th><th>Key Options</th><th>How &amp; When to Use</th></tr></thead><tbody>
+                  <tr><td><strong>Notifications</strong> (<code>acc-notifications</code>)</td><td>In-app inbox (failovers, CPU spikes, new devices, PPPoE/DHCP, firmware)</td><td>Review recent outages, thermal warnings, or new LAN clients.</td></tr>
+                  <tr><td><strong>Webhooks</strong> (<code>acc-webhooks</code>)</td><td>Telegram Bot, Discord Webhook, <code>ntfy.sh</code> push</td><td>Receive remote alerts and optional SMS/OTP forwarding.</td></tr>
+                  <tr><td><strong>Event Triggers</strong> (<code>acc-event-triggers</code>)</td><td>Quota %, Watchdog IP, per-event routing rules</td><td>Filter noisy events before forwarding to webhooks.</td></tr>
+                  <tr><td><strong>Interface</strong> (<code>acc-webui</code>)</td><td>Theme (Dark/Light/Auto), Accent, <strong>Lite Mode</strong>, Auto-Refresh, Flow Animations, Compact, Haptics, Cursor, Scrollbars</td><td>Enable <code>Lite Performance Mode</code> on low-end phones.</td></tr>
+                </tbody></table></div>
+              </div>
+            </details>
+
+            <details class="guide-group-accordion">
+              <summary class="guide-group-summary"><span>9. System &amp; Hardware</span><span class="guide-group-summary-meta">8 panels</span></summary>
+              <div class="guide-group-body">
+                <div class="docs-table-wrap"><table class="docs-table"><thead><tr><th>Menu Path</th><th>Key Options</th><th>How &amp; When to Use</th></tr></thead><tbody>
+                  <tr><td><strong>Date &amp; Time</strong> (<code>acc-system-time</code>)</td><td>NTP Auto Sync, Timezone (default <code>IST-5:30</code>), Servers</td><td>Keep NTP ON for HTTPS certs, schedules, and accurate logs.</td></tr>
+                  <tr><td><strong>Network Diagnostics</strong> (<code>acc-diagnostics</code>)</td><td><strong>Speed Test</strong> (Online/Offline, Router/This Device, Fast/Deep), <code>iperf3</code> (5201), Ping, Traceroute, Port Audit, Whois, DNS/DNSSEC</td><td>Use <code>Offline</code> + <code>iperf3</code> for raw Wi-Fi/LAN speed; <code>Online</code> for ISP bufferbloat.</td></tr>
+                  <tr><td><strong>System Logs</strong> (<code>acc-logs</code>)</td><td>Searchable <code>logread</code> &amp; kernel <code>dmesg</code> viewer</td><td>Diagnose Wi-Fi drops, USB attach issues, DHCP, or driver events.</td></tr>
+                  <tr><td><strong>Terminal</strong> (<code>acc-terminal-cli</code>)</td><td>Authenticated PTY shell (<code>/ws/terminal</code>)</td><td>Run <code>uci</code>, <code>iw dev</code>, <code>ip route</code> in browser without SSH clients.</td></tr>
+                  <tr><td><strong>Update</strong> (<code>acc-firmware</code>)</td><td>Auto Update, OTA check/flash, manual <code>.bin</code> + optional <code>.sig</code> (Force Continue), opt-in Beta Tester mode</td><td>Stay on stable auto-updates; manual uploads warn on missing/mismatched <code>.sig</code>.</td></tr>
+                  <tr><td><strong>Maintenance</strong> (<code>acc-maintenance</code>)</td><td>Scheduled Reboot, Flush DNS/Conntrack, Backup/Restore, Factory Reset</td><td>Always download a Backup before subnet changes or downgrades.</td></tr>
+                  <tr><td><strong>Help &amp; Support</strong> (<code>acc-device-info</code>)</td><td>Expanded Report a Problem form, Website, Telegram, GitHub, Security Advisory</td><td>Generate a sanitized diagnostic bundle when filing issues.</td></tr>
+                  <tr><td><strong>About</strong> (<code>acc-about</code>)</td><td>Animated Router-M logo, <code>MAXNET ROUTER OS</code>, firmware/kernel/SoC/arch/MAC metadata, Credits, Copy System Info</td><td>Copy exact board &amp; firmware details in one click for support.</td></tr>
+                </tbody></table></div>
+              </div>
+            </details>
+
+            <details class="guide-group-accordion">
+              <summary class="guide-group-summary"><span>10. Session</span><span class="guide-group-summary-meta">1 panel</span></summary>
+              <div class="guide-group-body">
+                <div class="docs-table-wrap"><table class="docs-table"><thead><tr><th>Menu Path</th><th>Key Options</th><th>How &amp; When to Use</th></tr></thead><tbody>
+                  <tr><td><strong>Active Sessions</strong> (<code>acc-sessions</code>)</td><td>Live logged-in devices, IP, last active, battery %, hashed <code>token_id</code>, revoke session; Log Out</td><td>Revoke forgotten browser logins immediately (password change revokes all other sessions).</td></tr>
+                </tbody></table></div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <!-- Section 07: Supported Hardware (Tested vs Untested) -->
+        <div class="about-section-group">
+          <div class="about-subhead-row">
+            <span class="about-subhead-num">07</span>
             <h2 class="about-section-heading">SUPPORTED HARDWARE (TESTED VS UNTESTED)</h2>
           </div>
-          <p class="entry-text" style="margin-bottom: 16px;">
-            Only flash images built for your exact board ID. Hardware-tested devices and untested community profiles are listed separately below (verify untested models with <code>initramfs.itb</code> RAM boot before touching NAND):
+          <p class="entry-text" style="margin-bottom: 12px;">
+            Only flash images built for your exact board ID. Verify untested profiles with <code>initramfs.itb</code> RAM boot before touching NAND:
           </p>
 
           <div class="hardware-specs-grid">
@@ -621,7 +897,7 @@
                 <span class="spec-status-pill">Tested</span>
               </div>
               <div class="spec-models">IPQ9574 / IPQ9554 &bull; ipq9574-jidu6911.dts</div>
-              <div class="spec-desc">512 MB DDR4 RAM (256 MB ZRAM zstd), 5x 1 GbE (QCA8075), USB 3.0 (dwc3-qcom), WCSS 2.4G + PCIe QCN9074 5G Wi-Fi 6 (ath11k), 256 MB SPI-NAND.</div>
+              <div class="spec-desc">512 MB DDR4 RAM (256 MB ZRAM zstd), 5&times; 1 GbE (QCA8075), USB 3.0 (dwc3-qcom), WCSS 2.4G + PCIe QCN9074 5G Wi-Fi 6 (ath11k), 256 MB SPI-NAND.</div>
             </div>
             <div class="spec-tile">
               <div class="spec-badge-row">
@@ -629,87 +905,122 @@
                 <span class="spec-status-pill">Tested</span>
               </div>
               <div class="spec-models">MT7986A &bull; Telpa U-Boot (UART TFTP)</div>
-              <div class="spec-desc">Quad Cortex-A53, 512 MB DDR RAM (256 MB ZRAM zstd), 5x 1 GbE (MT7531), USB 2.0, integrated 2.4G + 5G Wi-Fi 6 (mt7915e WED + PPE), 256 MB SPI-NAND.</div>
+              <div class="spec-desc">Quad Cortex-A53, 512 MB DDR RAM (256 MB ZRAM zstd), 5&times; 1 GbE (MT7531), USB 2.0, integrated 2.4G + 5G Wi-Fi 6 (mt7915e WED + PPE), 256 MB SPI-NAND.</div>
             </div>
             <div class="spec-tile">
               <div class="spec-badge-row">
-                <div class="spec-head">Untested Profiles in Repo</div>
+                <div class="spec-head">Additional Profiles in Repo</div>
                 <span class="spec-status-pill">Untested</span>
               </div>
               <div class="spec-models">IPQ95xx: 6811, 6711, 6611, 6411, 6111 &bull; MTK: 6101, 6401, 6J01 (6601/6701/6201)</div>
-              <div class="spec-desc">Defined in DTS and <code>.github/scripts/add_device*.py</code>, plus standalone <code>ipq9570-kiwi-dvk.dts</code> (unregistered). Note: <code>JIDU6101</code> derives from upstream OpenWrt with swapped chassis LAN labels.</div>
+              <div class="spec-desc"><code>jidu6711</code> added in <code>v3.7.72</code> (no <code>v2.2.70</code> image). <code>JIDU6101</code> derives from upstream OpenWrt with swapped chassis LAN labels. <code>ipq9570-kiwi-dvk.dts</code> is unregistered.</div>
             </div>
           </div>
         </div>
 
-        <!-- Section 4: Deep Technical Q&A -->
+        <!-- Section 08: Upgrade, Beta, Security & API Reference -->
         <div class="about-section-group">
           <div class="about-subhead-row">
-            <span class="about-subhead-num">04</span>
+            <span class="about-subhead-num">08</span>
+            <h2 class="about-section-heading">UPGRADE, SECURITY &amp; API REFERENCE</h2>
+          </div>
+
+          <div class="docs-table-wrap">
+            <table class="docs-table">
+              <thead>
+                <tr>
+                  <th>Path</th>
+                  <th>Behavior</th>
+                  <th>Required Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>v2.2.70 &rarr; v3.7.72-b78</strong></td><td><code>v2.2.70</code> checks SHA-256 only (no <code>usign</code> gate)</td><td>Use Firmware tab &rarr; <strong>Beta (Tester)</strong> or wait until promoted to stable</td></tr>
+                <tr><td><strong>v3.7.71-b74 &rarr; v3.7.72-b78</strong></td><td>Old overlay pubkey (<code>c96e12cc5657678b</code>) can mask rotated key (<code>f1524a45cec5d0d9</code>)</td><td>Use WebUI <strong>Force Continue</strong> (<code>sysupgrade -T</code> still runs)</td></tr>
+                <tr><td><strong>b78 &rarr; Future (b79+)</strong></td><td>New key + optional <code>.sig</code> already installed</td><td>Smooth one-click OTA update</td></tr>
+                <tr><td><strong>Rollback (b78 &rarr; v2.2.70-b70)</strong></td><td>Upload matching <code>sysupgrade.bin</code> (verified ~83s on 6911/6801)</td><td>Use WebUI <strong>Force Continue</strong> or detached BusyBox <code>trap "" HUP</code> CLI</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="about-editorial-columns" style="margin-top: 8px;">
+            <div class="editorial-entry">
+              <h3 class="entry-title">Security Defaults &amp; First Boot</h3>
+              <p class="entry-text">
+                Access <code>https://10.0.0.1</code> (<code>force_https=true</code>; <code>10.0.0.254</code> removed). Clean flashes start with empty <code>root</code> password and open mode-aware <code>MAXNET-&lt;MAC4&gt;</code> / <code>MAXNET-&lt;MAC4&gt;_5G</code> Wi-Fi (country fallback <code>IN</code>). Set root password + WPA2/WPA3 immediately. <code>ttyd</code> stays disabled at boot; <code>maxnet_token</code> uses <code>HttpOnly; SameSite=Strict</code> (+ <code>Secure</code>).
+              </p>
+            </div>
+            <div class="editorial-entry">
+              <h3 class="entry-title">Daemon &amp; CGI Surface</h3>
+              <p class="entry-text">
+                Go <code>maxnet_wsd</code> registers <strong>82 HTTP/WS handlers</strong> (<code>/ws</code>, <code>/ws/terminal</code>, <code>/api/observatory/*</code>, <code>/api/bench/*</code>, <code>/api/adblock</code>, <code>/api/daypart</code>, <code>/api/sessions/activity</code>, <code>/files/*</code>, <code>/mesh/*</code> on <code>:7682</code>). <strong>37 CGIs</strong> sit under <code>/cgi-bin/</code> (directory listing returns themed HTTP <code>403</code>).
+              </p>
+            </div>
+          </div>
+
+          <p class="entry-text"><strong>Pre-auth Health Check (<code>GET /cgi-bin/health</code>, exact 8 fields):</strong></p>
+          <pre class="docs-code-pre"><code>{
+  "brand": "MAXNET",
+  "firmware": "v3.7.72",
+  "model": "JIDU6911",
+  "soc": "Qualcomm IPQ9574",
+  "hostname": "maxnet-f16b",
+  "mac4": "f16a",
+  "role": "router",
+  "uptime_seconds": 59052
+}</code></pre>
+        </div>
+
+        <!-- Section 09: Deep Technical Q&A -->
+        <div class="about-section-group">
+          <div class="about-subhead-row">
+            <span class="about-subhead-num">09</span>
             <h2 class="about-section-heading">QUESTIONS &amp; ANSWERS</h2>
           </div>
 
           <div class="qa-stack">
             <div class="qa-entry">
-              <div class="qa-q">Q: What is MaxNet and why install it?</div>
+              <div class="qa-q">Q: What is MaxNet and how is it built?</div>
               <div class="qa-a">
-                MaxNet is an unofficial community firmware based on <a href="https://github.com/openwrt/openwrt" target="_blank" rel="noopener">OpenWrt</a> (Linux 6.18) maintained by Mahendra Mali (Max). Compared to vendor firmware, it provides root SSH/terminal access, multi-USB tethering with L4 multipath, LAN ADB routing (<code>:15600</code>), Tailscale + Funnel, repeater recovery, and USB file sharing (<code>dufs</code>/<code>samba4</code>).
+                MaxNet is an unofficial community firmware based on <a href="https://github.com/openwrt/openwrt" target="_blank" rel="noopener">OpenWrt</a> (Linux 6.18) maintained by Mahendra Mali (Max). It pairs a zero-framework ES module SPA (Vite 8 + TypeScript) with a Go daemon (<code>maxnet_wsd</code>, 82 handlers), 37 CGI scripts, and 39 platform/kernel/<code>ath11k</code> patches.
               </div>
             </div>
 
             <div class="qa-entry">
               <div class="qa-q">Q: How do I secure a fresh install right after first boot?</div>
               <div class="qa-a">
-                Fresh factory flashes start with an empty <code>root</code> password, open <code>MAXNET</code> / <code>MAXNET-5G</code> Wi-Fi, and a per-device self-signed TLS certificate for initial bench setup. Immediately run <code>passwd root</code> (or set it in WebUI Security), enable WPA2/WPA3 on both Wi-Fi radios, set your regulatory country code, and disable <code>ttyd</code> if unused.
-              </div>
-            </div>
-
-            <div class="qa-entry">
-              <div class="qa-q">Q: What Ethernet ports and packet offload paths are configured?</div>
-              <div class="qa-a">
-                Supported boards expose 5x 1 GbE RJ45 ports (<code>wan</code> + <code>lan1</code>..<code>lan4</code>) via Qualcomm <code>QCA8075</code> or MediaTek <code>MT7531</code>. MediaTek <code>MT7986A</code> enables hardware PPE + <code>mt7915e</code> WED flow offloading; Qualcomm <code>IPQ95xx</code> uses software <code>nf_flow_table</code> flow offloading with EDMA mitigation.
-              </div>
-            </div>
-
-            <div class="qa-entry">
-              <div class="qa-q">Q: How does USB Hub Virtual IP and ADB work?</div>
-              <div class="qa-a">
-                Qualcomm models (<code>JIDU6111</code>..<code>6911</code>) expose USB 3.0 via <code>dwc3-qcom</code>, while MediaTek models expose USB 2.0. MaxNet supports up to 6 tethered USB interfaces (<code>usb0</code>..<code>usb5</code>), maps connected devices onto <code>10.200.0.1</code>..<code>10.200.0.64</code> via <code>nftables</code>, and runs an ADB TCP proxy on <code>:15600</code> alongside handset telemetry polling.
+                Fresh factory flashes start with an empty <code>root</code> password, open <code>MAXNET-&lt;MAC4&gt;</code> / <code>MAXNET-&lt;MAC4&gt;_5G</code> Wi-Fi (country fallback <code>IN</code>), and a self-signed TLS cert on <code>https://10.0.0.1</code>. Immediately set a strong password in <strong>Security</strong> (or <code>passwd root</code>) and enable WPA2/WPA3 on both radios. Separate <code>ttyd</code> is already disabled and stopped at boot.
               </div>
             </div>
 
             <div class="qa-entry">
               <div class="qa-q">Q: Can I test MaxNet without flashing NAND permanently?</div>
               <div class="qa-a">
-                <strong>Yes, via RAM boot.</strong> Both Qualcomm IPQ95xx and MediaTek Filogic MT7986A support booting <code>initramfs.itb</code> into RAM over UART + TFTP. Power-cycling before running <code>sysupgrade</code> leaves vendor firmware untouched. Always back up vendor MTD partitions first, and use serial TFTP on <code>JIDU6801</code> (never Telpa U-Boot HTTP failsafe).
+                <strong>Yes, via RAM boot.</strong> Both Qualcomm IPQ95xx and MediaTek MT7986A support booting <code>initramfs.itb</code> over UART + TFTP. Power-cycling before running <code>sysupgrade</code> leaves vendor firmware untouched. Never use Telpa U-Boot HTTP failsafe on <code>JIDU6801</code>.
               </div>
             </div>
 
             <div class="qa-entry">
-              <div class="qa-q">Q: How do OTA updates work?</div>
+              <div class="qa-q">Q: How do OTA updates and signature checks work?</div>
               <div class="qa-a">
-                Existing MaxNet installs check per-model manifests in <code>updates/&lt;model&gt;.json</code> via WebUI Updates and verify HTTPS download, <code>sha256sum</code>, hardware board match, and <code>sysupgrade -T</code> compatibility before flashing. Release artifacts are signed with <code>usign</code> (<code>.sig</code>) in CI, while manual WebUI uploads support optional <code>.sig</code> verification with a Force Continue override for cross-key upgrades or downgrades.
+                CI signs release artifacts with <code>usign</code> (<code>.sig</code>, key <code>f1524a45cec5d0d9</code>). Auto-update enforces HTTPS, <code>sha256sums.sig</code>, board match, and <code>sysupgrade -T</code>. Manual WebUI uploads warn on missing/mismatched <code>.sig</code> and offer a <strong>Force Continue</strong> override for cross-key upgrades or downgrades.
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Section 5: Community & Source Code -->
+        <!-- Section 10: Community & Source Code -->
         <div class="about-section-group">
           <div class="about-subhead-row">
-            <span class="about-subhead-num">05</span>
+            <span class="about-subhead-num">10</span>
             <h2 class="about-section-heading">COMMUNITY &amp; SOURCE CODE</h2>
           </div>
 
           <div class="support-story-block">
-            <p class="entry-text" style="font-size: 14px; line-height: 1.7; color: var(--text-main); margin-bottom: 12px;">
-              MaxNet is an independent community project built on OpenWrt for Jio AirFiber IDU routers, replacing vendor firmware restrictions with open source tooling and user control.
-            </p>
             <p class="entry-text" style="font-size: 13.5px; line-height: 1.7; color: var(--text-muted); margin-bottom: 16px;">
-              Follow repository updates, inspect kernel patches and WebUI source code, or report issues on GitHub and Telegram.
+              Inspect kernel patches, WebUI source code, and CI workflows, or report sanitized bugs on GitHub and Telegram.
             </p>
 
-            <!-- Repository & Telegram Cards -->
             <div class="support-channels-row">
               <div class="support-card telegram-card">
                 <div class="support-card-header">
@@ -725,7 +1036,6 @@
                 </div>
               </div>
 
-              <!-- Telegram Direct Contact Card -->
               <div class="support-card telegram-card">
                 <div class="support-card-header">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="support-icon"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
@@ -743,19 +1053,19 @@
           </div>
         </div>
 
-        <!-- Section 6: Disclaimer & Licenses -->
+        <!-- Section 11: Disclaimer & Licenses -->
         <div class="about-section-group">
           <div class="about-subhead-row">
-            <span class="about-subhead-num">06</span>
+            <span class="about-subhead-num">11</span>
             <h2 class="about-section-heading">DISCLAIMER &amp; LICENSES</h2>
           </div>
 
           <div class="disclaimer-callout-box">
-            <strong>Disclaimer:</strong> MaxNet is an independent community project. It is <strong>not affiliated with, endorsed by, or supported by Jio, Reliance, or the OpenWrt project</strong>. Jio and all related names are trademarks of their respective owners. OpenWrt is an upstream open-source project. Flashing custom firmware can brick your device, erase data, or void your warranty. Always verify the exact device profile and follow the documented recovery procedure. <strong>Use MaxNet at your own risk.</strong>
+            <strong>Disclaimer:</strong> MaxNet is an independent community project. It is <strong>not affiliated with, endorsed by, or supported by Jio, Reliance, or the OpenWrt project</strong>. Flashing custom firmware can brick your device, erase data, or void your warranty. Always verify the exact device profile and follow the documented recovery procedure. <strong>Use MaxNet at your own risk.</strong>
           </div>
 
           <p class="entry-text">
-            <strong>Licenses:</strong> Linux <code>6.18</code> kernel patches and OpenWrt-derived init/target scripts are governed by <strong>GPL-2.0</strong>; device trees use <strong>GPL-2.0 OR MIT</strong> (or BSD-3-Clause); original MaxNet scripts, <code>frontend/</code>, and <code>tools/maxnet_wsd/</code> are under <strong>MIT</strong>; bundled third-party binaries/packages (<code>dufs 0.47.0</code>, <code>samba4</code>, <code>tailscale</code>, <code>dropbear</code>, <code>ttyd</code>) keep their upstream licenses.
+            <strong>Licenses:</strong> Linux <code>6.18</code> kernel patches and OpenWrt-derived init/target scripts are governed by <strong>GPL-2.0</strong>; device trees use <strong>GPL-2.0 OR MIT</strong> (or BSD-3-Clause); original MaxNet scripts, <code>frontend/</code>, <code>tools/maxnet_wsd/</code>, and <code>checkpass.c</code> are under <strong>MIT</strong>; bundled third-party binaries/packages (<code>dufs 0.47.0</code>, <code>samba4</code>, <code>tailscale</code>, <code>dropbear</code>, <code>ttyd</code>) keep their upstream licenses.
           </p>
         </div>
 
@@ -855,6 +1165,6 @@
     </div>
   </dialog>
 
-  <script src="./assets/js/app.js?v=20261214-01"></script>
+  <script src="./assets/js/app.js?v=20261230-01"></script>
 </body>
 </html>
