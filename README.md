@@ -3,12 +3,8 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/maxnet-logo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/maxnet-logo-light.svg">
-  <img src="docs/images/maxnet-logo-dark.svg" alt="MaxNet" width="260">
+  <img src="docs/images/maxnet-logo-dark.svg" alt="MaxNet" width="420">
 </picture>
-
-<br>
-
-**Modern OpenWrt firmware for Jio AirFiber IDU routers.**
 
 <br>
 
