@@ -746,20 +746,15 @@ window.setPortalReleaseTrack = function(track) {
 
 function renderUpgradeRollbackStep(model, guideFileId) {
   return `
-    <!-- Step 7: Upgrade, Beta Key Rotation & Rollback -->
+    <!-- Step 7: Upgrade & Rollback -->
     <div class="guide-step-section">
       ${renderGuideStepHead(7, "UPGRADE & ROLLBACK", ICONS.sha256)}
-      <p class="step-desc-mono">Moving between MaxNet releases on <strong>${escapeHtml(model.name)}</strong> (<code>v2.2.70 &harr; v3.7.72-b78</code>):</p>
+      <p class="step-desc-mono">Moving between releases on <strong>${escapeHtml(model.name)}</strong>:</p>
       <ul class="clean-list">
-        <li><strong><code>v2.2.70 &rarr; v3.7.72-b78</code></strong>: <code>v2.2.70</code> verifies SHA-256 only (no <code>usign</code> gate). Beta builds stay gated behind <code>beta: true</code>; stable users receive the update once promoted.</li>
-        <li><strong><code>v3.7.71-b74 &rarr; v3.7.72-b78</code></strong>: Old overlay pubkey (<code>c96e12cc5657678b</code>) can mask the rotated key (<code>f1524a45cec5d0d9</code>). Use WebUI <strong>Force Continue</strong> (manual override; <code>sysupgrade -T</code> still runs); <code>b78</code> refreshes from <code>/rom/etc/maxnet_release.pub</code> automatically.</li>
-        <li><strong>Rollback (<code>v3.7.72-b78 &rarr; v2.2.70-b70</code>)</strong>: Download the matching <code>maxnet-${escapeHtml(guideFileId)}-sysupgrade.bin</code> from the Firmware tab and upload via WebUI (<strong>Force Continue</strong> if unsigned). Verified on <code>JIDU6911</code> &amp; <code>JIDU6801</code> (~83s back online).</li>
+        <li><strong>Normal Update</strong>: Go to <strong>WebUI &rarr; System &rarr; Update</strong> to install signed releases automatically.</li>
+        <li><strong>Manual Upgrade / Downgrade</strong>: Download the exact <code>maxnet-${escapeHtml(guideFileId)}-sysupgrade.bin</code> from the Firmware tab and upload in WebUI. Use <strong>Force Continue</strong> only when intentionally switching across builds.</li>
+        <li><strong>Backup First</strong>: Always save a configuration backup from <strong>Maintenance</strong> before upgrading or downgrading.</li>
       </ul>
-      <p class="step-desc-mono" style="margin-top: 10px;">Detached CLI Flash (BusyBox has no <code>nohup</code>; use <code>trap "" HUP</code>):</p>
-      ${renderCmdBox(`(trap "" HUP; sleep 2; exec /sbin/sysupgrade /tmp/maxnet-${guideFileId}-sysupgrade.bin) </dev/null >/tmp/su.log 2>&1 &`)}
-      <div class="notice-3d" style="margin-top: 10px;">
-        <strong>Auto-Guard Safety:</strong> OTA saves <code>/etc/maxnet_ota_prebackup.tar.gz</code> and auto-restores config via <code>maxnet_ota_guard</code> if LAN/WebUI fails post-update boot checks.
-      </div>
       <div class="step-indicator-bar" aria-hidden="true"></div>
     </div>
   `;
