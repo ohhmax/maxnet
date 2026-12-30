@@ -15,38 +15,41 @@
 <a href="https://ohhmax.github.io/maxnet">
   <img src="https://img.shields.io/badge/OPEN%20PORTAL-ohhmax.github.io-18181B?style=for-the-badge&logo=googlechrome&logoColor=white" alt="MaxNet Portal">
 </a>
+<a href="https://t.me/the_max_lab">
+  <img src="https://img.shields.io/badge/TELEGRAM-%40the__max__lab-27272A?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram">
+</a>
+
+<br>
+
+<img src="https://img.shields.io/badge/SUPPORT%20UPI-9824584454%40ybl-059669?style=flat-square&labelColor=09090B" alt="Support UPI 9824584454@ybl">
 
 <br>
 
 <img src="https://img.shields.io/badge/STABLE-v2.2.70-059669?style=flat-square&labelColor=09090B" alt="Stable v2.2.70">
-<img src="https://img.shields.io/badge/BETA-v3.7.72-D97706?style=flat-square&labelColor=09090B" alt="Beta v3.7.72">
 <img src="https://img.shields.io/badge/OPENWRT-Linux%206.18-27272A?style=flat-square&labelColor=09090B" alt="OpenWrt Linux 6.18">
 
 </div>
 
 <br>
 
-> [!CAUTION]
-> Always match your exact `JIDUxxxx` model before flashing. Custom firmware can damage hardware or void warranty. Use at your own risk.
-
 ### What is MaxNet?
 
-An unofficial community firmware based on OpenWrt (`Linux 6.18`) for Qualcomm and MediaTek Jio AirFiber IDU routers. Clean, fast, and built to replace locked vendor software.
+A fast, clean community firmware built on OpenWrt (`Linux 6.18`) for Qualcomm and MediaTek Jio AirFiber IDU routers. Designed for speed, simplicity, and full control from both mobile and desktop.
 
-### What Makes It Different
+### Highlights
 
 - **Modern Dashboard:** Adaptive Dark & Light UI with a live network topology map and custom widgets
-- **Faster & Smoother:** Pre-tuned BBR, low-latency QoS, CAKE shaping, and built-in online/offline Speed Test
+- **Speed & Low Latency:** Pre-tuned BBR, CAKE QoS, and built-in online/offline Speed Test
 - **USB Multi-WAN:** Plug-and-play phone tethering with failover and load balancing
 - **Phone Integration:** Live battery, 5G signal, SMS/OTP viewer, and LAN ADB tools
 - **Privacy & VPNs:** Built-in Ad Blocker, Encrypted DNS, Tailscale, Cloudflare Tunnel, and V2Ray
 - **Mesh & Modes:** Router, Mesh Node, AP, Repeater, Bridge, and WISP in a few taps
 - **USB Storage:** Turn any USB drive into a web cloud and Samba 4 share
-- **Safer Updates:** Signed OTA updates, backups, and automatic recovery guard
+- **Smart Updates:** One-click OTA updates with backups and automatic recovery guard
 
 ### Live Benchmarks
 
-Real measurements recorded on `10.0.0.1` (no simulated charts).
+Real measurements recorded on `10.0.0.1`.
 
 <details open>
 <summary><b><code>JIDU6801</code> &middot; MediaTek MT7986A</b></summary>
@@ -204,12 +207,8 @@ Real measurements recorded on `10.0.0.1` (no simulated charts).
 <summary><b>Supported Models (13)</b></summary>
 <br>
 
-- **Tested (Qualcomm):** `JIDU6911`
-- **Tested (MediaTek):** `JIDU6801`
-- **Community (Qualcomm):** `JIDU6811`, `6711`, `6611`, `6411`, `6111`
-- **Community (MediaTek):** `JIDU6101`, `6401`, `6J01` (`6601` / `6701` / `6201`)
-
-<sub>Always RAM-boot community profiles before permanent flashing.</sub>
+- **Qualcomm:** `JIDU6911`, `JIDU6811`, `JIDU6711`, `JIDU6611`, `JIDU6411`, `JIDU6111`
+- **MediaTek:** `JIDU6801`, `JIDU6401`, `JIDU6101`, `JIDU6J01` (`6601` / `6701` / `6201`)
 
 </details>
 
@@ -231,26 +230,26 @@ Real measurements recorded on `10.0.0.1` (no simulated charts).
 </details>
 
 <details>
-<summary><b>First Setup</b></summary>
+<summary><b>Getting Started</b></summary>
 <br>
 
-1. Connect to LAN or default Wi-Fi (`MAXNET-<MAC4>`)
-2. Open `https://10.0.0.1`
-3. Set a strong admin password and turn on WPA2/WPA3 right away
-4. Public stable is `v2.2.70`; `v3.7.72` is opt-in beta for testers
+1. Pick your exact router model on the MaxNet Portal
+2. Connect via LAN or Wi-Fi (`MAXNET-<MAC4>`) and open `https://10.0.0.1`
+3. Set your admin password and WPA2/WPA3 Wi-Fi security
+4. Stay current with one-click stable updates (`v2.2.70`)
 
 </details>
 
 <details>
-<summary><b>Disclaimer &amp; License</b></summary>
+<summary><b>Credits &amp; License</b></summary>
 <br>
 
-MaxNet is an independent community project based on OpenWrt. Not affiliated with, endorsed by, or supported by Jio, Reliance, or OpenWrt. Original MaxNet work &copy; 2026 Mahendra Mali (Max) under MIT; OpenWrt and kernel components keep upstream licenses (GPL-2.0 / upstream).
+MaxNet is an independent community project based on OpenWrt, not affiliated with Jio, Reliance, or OpenWrt. Original MaxNet work &copy; 2026 Mahendra Mali (Max) under MIT; OpenWrt and kernel components follow upstream licenses (GPL-2.0 / upstream).
 
 </details>
 
 ---
 
 <div align="center">
-  <sub>Made by <b>Mahendra Mali (Max)</b> &middot; Community: <code>@the_max_lab</code></sub>
+  <sub>Support UPI: <code>9824584454@ybl</code> &middot; Made by <b>Mahendra Mali (Max)</b></sub>
 </div>
