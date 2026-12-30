@@ -59,7 +59,6 @@ const ICONS = {
 let currentTheme = localStorage.getItem("maxnet_theme") || "dark";
 let selectedModelId = getInitialModel();
 let selectedVersionTag = null;
-let includeBetaReleases = false;
 let availableModels = [];
 let modelDataCache = {};
 let releaseAssetsCache = new Set();
@@ -127,8 +126,7 @@ function escapeHtml(str) {
 
 // Fetch tested versions directly from GitHub raw updates/*.json (Zero GitHub API, No files created in docs/)
 async function fetchTestedFirmware(modelId) {
-  const cacheKey = `${modelId}:${includeBetaReleases ? "beta" : "stable"}`;
-  if (modelDataCache[cacheKey]) return modelDataCache[cacheKey];
+  if (modelDataCache[modelId]) return modelDataCache[modelId];
 
   let versions = [];
   try {
@@ -156,23 +154,20 @@ async function fetchTestedFirmware(modelId) {
     }
   }
 
-  // Filter tested === true for Stable; include beta/non-yanked entries only when user toggles Beta
-  const filteredVersions = includeBetaReleases
-    ? versions.filter(v => (v.yanked !== true && v.disabled !== true))
-    : versions.filter(v => v.tested === true);
+  const filteredVersions = versions.filter(v => v.tested === true);
   if (filteredVersions.length === 0) {
     if (UNIFIED_JIDU6J01_ALIASES.includes(modelId.toLowerCase())) {
       const unifiedVersions = await fetchTestedFirmware("jidu6j01");
-      modelDataCache[cacheKey] = unifiedVersions;
+      modelDataCache[modelId] = unifiedVersions;
       return unifiedVersions;
     }
-    modelDataCache[cacheKey] = [];
+    modelDataCache[modelId] = [];
     return [];
   }
 
   // Sort by build descending to guarantee latest release first
   filteredVersions.sort((a, b) => Number(b.build) - Number(a.build));
-  modelDataCache[cacheKey] = filteredVersions;
+  modelDataCache[modelId] = filteredVersions;
   return filteredVersions;
 }
 
@@ -407,21 +402,10 @@ async function updateFirmwareView() {
 
   const testedVersions = await fetchTestedFirmware(selectedModelId);
 
-  const trackToggleHtml = `
-        <div class="release-track-switch" role="group" aria-label="Release Channel">
-          <button type="button" class="release-track-btn ${!includeBetaReleases ? "active" : ""}" onclick="window.setPortalReleaseTrack('stable')" aria-pressed="${!includeBetaReleases ? "true" : "false"}">Stable</button>
-          <button type="button" class="release-track-btn ${includeBetaReleases ? "active" : ""}" onclick="window.setPortalReleaseTrack('beta')" aria-pressed="${includeBetaReleases ? "true" : "false"}">Beta (Tester)</button>
-        </div>`;
-
   if (!testedVersions || testedVersions.length === 0) {
     container.innerHTML = `
-      <div class="firmware-open-flow">
-        <div class="firmware-open-header" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:10px;">
-          ${trackToggleHtml}
-        </div>
-        <div class="empty-unavailable-wrap">
-          <span class="empty-unavailable-text">${includeBetaReleases ? "No releases found" : "No stable release yet (try Beta)"}</span>
-        </div>
+      <div class="empty-unavailable-wrap">
+        <span class="empty-unavailable-text">Unavailable</span>
       </div>
     `;
     return;
@@ -434,7 +418,6 @@ async function updateFirmwareView() {
   }
   const version = testedVersions.find(v => verKey(v) === selectedVersionTag || v.version === selectedVersionTag) || testedVersions[0];
   const isLatest = testedVersions.indexOf(version) === 0;
-  const isBetaEntry = version.beta === true || version.tested !== true;
 
   // Release base URL & individual file resolution
   const baseReleaseUrl = version.url ? version.url.substring(0, version.url.lastIndexOf("/")) : "";
@@ -460,8 +443,8 @@ async function updateFirmwareView() {
   container.innerHTML = `
     <div class="firmware-open-flow">
 
-      <!-- Clean Firmware Header: Version Selector + Stable / Beta toggle -->
-      <div class="firmware-open-header" style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
+      <!-- Clean Firmware Header: Version Selector -->
+      <div class="firmware-open-header">
         <!-- Custom Dropdown Version Selector (Inside Firmware Section) -->
         <div class="custom-model-dropdown custom-version-dropdown" id="customVersionDropdown">
           <button type="button" class="custom-dropdown-trigger" id="customVersionTrigger" aria-haspopup="listbox" aria-expanded="false" aria-label="Select Firmware Version">
@@ -469,7 +452,7 @@ async function updateFirmwareView() {
               <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
               <line x1="7" y1="7" x2="7.01" y2="7"></line>
             </svg>
-            <span class="custom-dropdown-label" id="customVersionLabel">v${escapeHtml(version.version)} (b${escapeHtml(String(version.build || ""))})${isLatest ? (isBetaEntry ? " • Beta" : " • Latest") : ""}</span>
+            <span class="custom-dropdown-label" id="customVersionLabel">v${escapeHtml(version.version)} (b${escapeHtml(String(version.build || ""))})${isLatest ? " • Latest" : ""}</span>
             <svg class="custom-dropdown-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="6 9 12 15 18 9"></polyline>
             </svg>
@@ -487,9 +470,9 @@ async function updateFirmwareView() {
                      tabindex="0">
                   <div class="dropdown-item-details">
                     <span class="dropdown-item-name">v${escapeHtml(v.version)}</span>
-                    <span class="dropdown-item-sub">${v.tested === true ? "Tested" : "Beta"} &bull; ${formatBytes(v.size)}</span>
+                    <span class="dropdown-item-sub">Tested &bull; ${formatBytes(v.size)}</span>
                   </div>
-                  <span class="dropdown-item-badge ${isVerLatest ? "qualcomm" : ""}">${isVerLatest ? (v.tested === true ? "Latest" : "Beta") : "Build #" + escapeHtml(v.build)}</span>
+                  <span class="dropdown-item-badge ${isVerLatest ? "qualcomm" : ""}">${isVerLatest ? "Latest" : "Build #" + escapeHtml(v.build)}</span>
                   <svg class="dropdown-item-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="20 6 9 17 4 12"></polyline>
                   </svg>
@@ -499,14 +482,7 @@ async function updateFirmwareView() {
           </div>
           <input type="hidden" id="versionSelect" value="${escapeHtml(version.version)}" />
         </div>
-        ${trackToggleHtml}
       </div>
-
-      ${isBetaEntry ? `
-      <div class="beta-caution-banner" role="alert">
-        <strong>TESTER BUILD ONLY:</strong> Untested firmware. May not work on your router. Non-testers: <strong>DO NOT FLASH.</strong> Verify your exact model (<code>${escapeHtml(model.name)}</code>) and back up configuration before flashing.
-      </div>
-      ` : ""}
 
       <!-- Open Files Section: Icon-Only Action Buttons for SHA Copy & Download -->
       <div class="firmware-open-files">
@@ -735,14 +711,6 @@ function renderPlatformSwitchHeader(model, isQualcomm) {
     </div>
   `;
 }
-
-window.setPortalReleaseTrack = function(track) {
-  const nextBeta = track === "beta";
-  if (includeBetaReleases === nextBeta) return;
-  includeBetaReleases = nextBeta;
-  selectedVersionTag = null;
-  updateFirmwareView();
-};
 
 function renderUpgradeRollbackStep(model, guideFileId) {
   return `
