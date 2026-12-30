@@ -10,7 +10,6 @@
 
 <p>
   <a href="https://ohhmax.github.io/maxnet"><img src="https://img.shields.io/badge/PORTAL-MAXNET-18181B?style=for-the-badge&logo=googlechrome&logoColor=white" alt="MaxNet Portal"></a>
-  <a href="https://github.com/ohhmax/maxnet/releases"><img src="https://img.shields.io/badge/RELEASES-DOWNLOAD-27272A?style=for-the-badge&logo=github&logoColor=white" alt="Releases"></a>
 </p>
 
 <p>
