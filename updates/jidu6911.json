@@ -1,6 +1,33 @@
 {
   "versions": [
     {
+      "build": 78,
+      "version": "3.7.72",
+      "channel": "stable",
+      "beta": true,
+      "tested": false,
+      "push_update": false,
+      "yanked": false,
+      "rollout_pct": 100,
+      "title": "MAXNET | V3.7.72",
+      "description": "Early build available to Beta Testers before public rollout.",
+      "url": "https://github.com/ohhmax/maxnet/releases/download/v3.7.72-b78/maxnet-jidu6911-sysupgrade.bin",
+      "sha256": "be69e2366119c0b5d3c3aa9911761c99932972b589445bf8a224e76ba22d9029",
+      "size": 45599013,
+      "sig_url": "https://github.com/ohhmax/maxnet/releases/download/v3.7.72-b78/maxnet-jidu6911-sysupgrade.bin.sig",
+      "sig_key_fp": "f1524a45cec5d0d9",
+      "itb_url": "https://github.com/ohhmax/maxnet/releases/download/v3.7.72-b78/maxnet-jidu6911-initramfs.itb",
+      "itb_sha256": "0904f76ffd0f075d94c9a47001669da50ea4c8d33ce56c7f2f818a297490a7d9",
+      "itb_sig_url": "https://github.com/ohhmax/maxnet/releases/download/v3.7.72-b78/maxnet-jidu6911-initramfs.itb.sig",
+      "factory_url": "https://github.com/ohhmax/maxnet/releases/download/v3.7.72-b78/maxnet-jidu6911-factory.ubi",
+      "factory_sha256": "a380b2b392b5bd8d433eb0f50028e51f8493ec30fdef51572195b7d741d9cfcf",
+      "factory_sig_url": "https://github.com/ohhmax/maxnet/releases/download/v3.7.72-b78/maxnet-jidu6911-factory.ubi.sig",
+      "sums_url": "https://github.com/ohhmax/maxnet/releases/download/v3.7.72-b78/sha256sums",
+      "sums_sig_url": "https://github.com/ohhmax/maxnet/releases/download/v3.7.72-b78/sha256sums.sig",
+      "manifest_url": "https://github.com/ohhmax/maxnet/releases/download/v3.7.72-b78/manifest.json",
+      "manifest_sig_url": "https://github.com/ohhmax/maxnet/releases/download/v3.7.72-b78/manifest.json.sig"
+    },
+    {
       "build": 77,
       "version": "3.7.72",
       "channel": "stable",
@@ -124,19 +151,6 @@
       "itb_sha256": "4de9b62ed09084892ab573595516b7dd385fc8a52f8b75fdd2609059a9dead13",
       "factory_url": "https://github.com/ohhmax/maxnet/releases/download/v2.2.65-b65/maxnet-jidu6911-factory.ubi",
       "factory_sha256": "9a7ce917e0e8f65210ff50a2f1035e2b9ec4eb681939c09b9a8f17f461e1c03c"
-    },
-    {
-      "build": 63,
-      "version": "2.2.63",
-      "tested": false,
-      "title": "MAXNET | V2.2.63",
-      "description": "N/A",
-      "url": "https://github.com/ohhmax/maxnet/releases/download/v2.2.63-b63/maxnet-jidu6911-sysupgrade.bin",
-      "sha256": "101562fb9a2ab90c8d1e38c153ab249adc86335bfc008cbb921cec41113b734f",
-      "itb_url": "https://github.com/ohhmax/maxnet/releases/download/v2.2.63-b63/maxnet-jidu6911-initramfs.itb",
-      "itb_sha256": "e308cda7b3c4e86da2b14f4069d84326e28e1807bbc7d966c7a560377688d725",
-      "factory_url": "https://github.com/ohhmax/maxnet/releases/download/v2.2.63-b63/maxnet-jidu6911-factory.ubi",
-      "factory_sha256": "211fa29c82de6e4eb8a1619c9e4f44c9ef76db98c6d1e89d72e58828871f8303"
     }
   ]
 }
