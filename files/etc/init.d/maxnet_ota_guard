@@ -31,6 +31,10 @@ start() {
         trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
         # Allow boot services & network up to 75 seconds to settle cleanly
         sleep 45
+        if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
+            . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+            type ensure_encrypted_dns_safe >/dev/null 2>&1 && ensure_encrypted_dns_safe 1 >/dev/null 2>&1 || true
+        fi
         healthy=0
         i=0
         while [ "$i" -lt 6 ]; do

@@ -1194,7 +1194,8 @@ export function initMaxnetWebSocket(attempt = 0) {
 
               if (document.hidden) return;
               const tabOvEl = document.getElementById('tabOverview');
-              const ovLive = tabOvEl && tabOvEl.style.display !== 'none' && !document.body.classList.contains('settings-side-open');
+              const isDesktopDrawer = window.innerWidth >= 900;
+              const ovLive = tabOvEl && tabOvEl.style.display !== 'none' && (isDesktopDrawer || !document.body.classList.contains('settings-side-open'));
               if (ovLive) {
                 updateLiveTopologySpeeds(rxM, txM);
               }

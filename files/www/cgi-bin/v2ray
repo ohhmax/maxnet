@@ -23,7 +23,9 @@ CONF_FILE="${V2_CONF_FILE:-/etc/maxnet_v2ray.json}"
 RUNTIME_CONF="${V2_RUNTIME_CONF:-/etc/v2ray/config.json}"
 V2_INIT="${V2_INIT_SCRIPT:-/etc/init.d/v2ray}"
 [ -x "$V2_INIT" ] || [ ! -x /etc/init.d/xray ] || V2_INIT="/etc/init.d/xray"
-V2_UCI_FILE="${V2_UCI_FILE:-/etc/config/v2ray}"
+V2_SVC=$(basename "$V2_INIT")
+case "$V2_SVC" in ''|*[!A-Za-z0-9_-]*) V2_SVC="v2ray" ;; esac
+V2_UCI_FILE="${V2_UCI_FILE:-/etc/config/${V2_SVC}}"
 VER_CACHE="${V2_VER_CACHE:-/tmp/v2ray_version.cache}"
 SOCKS_PORT="${V2_SOCKS_PORT:-10808}"
 HTTP_PORT="${V2_HTTP_PORT:-10809}"
@@ -75,9 +77,9 @@ atomic_write_secret() {
     _content="$2"
     _dir=$(dirname "$_dest")
     [ -d "$_dir" ] || mkdir -p "$_dir" 2>/dev/null || return 1
-    # Write temp in parent dir when target is /etc/v2ray so -confdir never sees temp json
+    # Write temp in parent dir when target is /etc/v2ray or /etc/xray so -confdir never sees temp json
     _tdir="$_dir"
-    [ "$_dir" = "/etc/v2ray" ] && _tdir="/etc"
+    case "$_dir" in /etc/v2ray|/etc/xray) _tdir="/etc" ;; esac
     _tmp="${_tdir}/.$(basename "$_dest").tmp.$$"
     _uold=$(umask)
     umask 077
@@ -105,7 +107,7 @@ is_valid_uuid() {
 init_conf() {
     if [ ! -s "$CONF_FILE" ] || ! jq -e 'type == "object"' "$CONF_FILE" >/dev/null 2>&1; then
         _ab=false
-        ls /etc/rc.d/S*v2ray >/dev/null 2>&1 && _ab=true
+        ls /etc/rc.d/S*"${V2_SVC}" >/dev/null 2>&1 && _ab=true
         _uuid=$(gen_uuid_val)
         _def=$(jq -cn --argjson ab "$_ab" --arg u "$_uuid" '{
             mode: "off",
@@ -338,12 +340,21 @@ is_safe_node_addr() {
         *[!a-zA-Z0-9._:-]*) return 1 ;;
     esac
     _alc=$(printf '%s' "$_a" | tr 'A-Z' 'a-z')
+    _alc="${_alc%.}"
     case "$_alc" in
-        localhost|*.localhost|0.*|127.*|169.254.*) return 1 ;;
-        *:*)
-            is_blocked_ip "$_alc" && return 1
-            ;;
+        ''|localhost|*.localhost|*.local|*.internal|*.lan|0x*) return 1 ;;
     esac
+    # Reject bare decimal/hex/octal/shorthand IPv4 obfuscation (e.g. 2130706433, 127.1, 0177.0.0.1, 0x7f000001)
+    if printf '%s' "$_alc" | grep -Eq '^[0-9a-fx.]+$'; then
+        if printf '%s' "$_alc" | grep -Eq '^[0-9]+$|^0[0-9x]|\.(0[0-9]|0x)'; then
+            return 1
+        fi
+        if printf '%s' "$_alc" | grep -Eq '^[0-9.]+$'; then
+            _oct_ok=$(printf '%s' "$_alc" | awk -F. 'NF==4 && $1<=255 && $2<=255 && $3<=255 && $4<=255 {print 1}')
+            [ "$_oct_ok" = "1" ] || return 1
+        fi
+    fi
+    is_blocked_ip "$_alc" && return 1
     return 0
 }
 
@@ -450,9 +461,9 @@ build_runtime_config() {
                         if $proto == "vmess" then
                             { vnext: [{ address: $c.address, port: ($c.port | tonumber), users: [{ id: $c.id, alterId: 0, security: "auto" }] }] }
                         elif $proto == "trojan" then
-                            { servers: [{ address: $c.address, port: ($c.port | tonumber), password: ($c.password // $c.id) }] }
+                            { servers: [{ address: $c.address, port: ($c.port | tonumber), password: (if ($c.password // "") != "" then $c.password else ($c.id // "") end) }] }
                         elif $proto == "shadowsocks" then
-                            { servers: [{ address: $c.address, port: ($c.port | tonumber), method: ($c.method // "aes-128-gcm"), password: ($c.password // $c.id) }] }
+                            { servers: [{ address: $c.address, port: ($c.port | tonumber), method: ($c.method // "aes-128-gcm"), password: (if ($c.password // "") != "" then $c.password else ($c.id // "") end) }] }
                         else
                             { vnext: [{ address: $c.address, port: ($c.port | tonumber), users: [({ id: $c.id, encryption: "none" } + (if ($c.flow // "") != "" then { flow: $c.flow } else {} end))] }] }
                         end
@@ -491,8 +502,8 @@ apply_v2ray_service() {
     _mode=$(jq -r '.mode // "off"' "$CONF_FILE" 2>/dev/null || echo off)
     if [ "$_mode" = "off" ]; then
         if [ -f "$V2_UCI_FILE" ] && command -v uci >/dev/null 2>&1; then
-            uci -q set v2ray.enabled.enabled='0' >/dev/null 2>&1 || true
-            uci -q commit v2ray >/dev/null 2>&1 || true
+            uci -q set "${V2_SVC}.enabled.enabled=0" >/dev/null 2>&1 || true
+            uci -q commit "$V2_SVC" >/dev/null 2>&1 || true
         fi
         [ -x "$V2_INIT" ] && "$V2_INIT" stop >/dev/null 2>&1 || true
         return 0
@@ -501,13 +512,31 @@ apply_v2ray_service() {
     _rcfg=$(build_runtime_config) || return 1
     [ -n "$_rcfg" ] && printf '%s' "$_rcfg" | jq -e 'type == "object"' >/dev/null 2>&1 || return 1
     atomic_write_secret "$RUNTIME_CONF" "$_rcfg" || return 1
+    # Keep 0600 when running as root; relax to 0640+group if init script runs daemon non-root
+    _v2_user=""
+    if [ -r "$V2_INIT" ]; then
+        _v2_user=$(awk '
+            /procd_set_param[[:space:]]+user[[:space:]]+/ { print $3; exit }
+            /^[[:space:]]*USER=/ { sub(/^[[:space:]]*USER=/,""); gsub(/["'\'']/,""); print; exit }
+            /^[[:space:]]*user=/ { sub(/^[[:space:]]*user=/,""); gsub(/["'\'']/,""); print; exit }
+        ' "$V2_INIT" 2>/dev/null | tr -cd 'A-Za-z0-9_-' || true)
+    fi
+    if [ -n "$_v2_user" ] && [ "$_v2_user" != "root" ]; then
+        _v2_grp=$(id -gn "$_v2_user" 2>/dev/null || awk -F: -v u="$_v2_user" '$1==u{print $4; exit}' /etc/passwd 2>/dev/null || true)
+        if [ -n "$_v2_grp" ]; then
+            chgrp "$_v2_grp" "$RUNTIME_CONF" 2>/dev/null || true
+            chmod 640 "$RUNTIME_CONF" 2>/dev/null || true
+        fi
+    else
+        chmod 600 "$RUNTIME_CONF" 2>/dev/null || true
+    fi
 
     if [ -f "$V2_UCI_FILE" ] && command -v uci >/dev/null 2>&1; then
-        uci -q set v2ray.enabled.enabled='1' >/dev/null 2>&1 || true
-        uci -q set v2ray.config.confdir='' >/dev/null 2>&1 || true
-        uci -q delete v2ray.config.conffiles >/dev/null 2>&1 || true
-        uci -q add_list v2ray.config.conffiles="$RUNTIME_CONF" >/dev/null 2>&1 || true
-        uci -q commit v2ray >/dev/null 2>&1 || true
+        uci -q set "${V2_SVC}.enabled.enabled=1" >/dev/null 2>&1 || true
+        uci -q set "${V2_SVC}.config.confdir=" >/dev/null 2>&1 || true
+        uci -q delete "${V2_SVC}.config.conffiles" >/dev/null 2>&1 || true
+        uci -q add_list "${V2_SVC}.config.conffiles=$RUNTIME_CONF" >/dev/null 2>&1 || true
+        uci -q commit "$V2_SVC" >/dev/null 2>&1 || true
     fi
     if [ -x "$V2_INIT" ]; then
         "$V2_INIT" restart >/dev/null 2>&1 || "$V2_INIT" start >/dev/null 2>&1 || return 1
@@ -520,7 +549,7 @@ emit_status() {
     _ab_cfg=$(jq -r 'if has("auto_boot") then (if .auto_boot == true then "true" else "false" end) else "" end' "$CONF_FILE" 2>/dev/null || echo "")
     if [ -n "$_ab_cfg" ]; then
         _auto_boot="$_ab_cfg"
-    elif ls /etc/rc.d/S*v2ray >/dev/null 2>&1; then
+    elif ls /etc/rc.d/S*"${V2_SVC}" >/dev/null 2>&1; then
         _auto_boot=true
     else
         _auto_boot=false
@@ -547,8 +576,17 @@ emit_status() {
             server: (.server // {}),
             sub_nodes: (.sub_nodes // []),
             sub_count: ((.sub_nodes // []) | length),
-            failover_status: (.failover_status // null)
-        }' "$CONF_FILE" 2>/dev/null || jq -cn --argjson installed "$V2_INSTALLED" '{status:"ok",installed:$installed,running:false,mode:"off",client:{},server:{},sub_nodes:[],sub_count:0}'
+            failover_status: (.failover_status // null),
+            feature_support: {
+                auto_failover: false,
+                auto_rotate: false,
+                kill_switch: false,
+                dns_protect: false,
+                block_ipv6_leak: false,
+                block_quic_webrtc: false,
+                lan_proxy: true
+            }
+        }' "$CONF_FILE" 2>/dev/null || jq -cn --argjson installed "$V2_INSTALLED" '{status:"ok",installed:$installed,running:false,mode:"off",client:{},server:{},sub_nodes:[],sub_count:0,feature_support:{auto_failover:false,auto_rotate:false,kill_switch:false,dns_protect:false,block_ipv6_leak:false,block_quic_webrtc:false,lan_proxy:true}}'
 }
 
 parse_ip_json() {
@@ -667,6 +705,12 @@ case "$ACTION" in
             esac
             is_safe_node_addr "$_caddr" || json_err "Invalid or blocked client server address"
         elif [ "$_nmode" = "server" ]; then
+            _sport=$(printf '%s' "$_next" | jq -r '.server.port // 8443')
+            case "$_sport" in
+                22|53|80|443|7681|7682|8080|5354|8099|5037|15600)
+                    json_err "Server port ${_sport} is reserved for router services"
+                    ;;
+            esac
             _suuid=$(printf '%s' "$_next" | jq -r '.server.uuid // ""')
             if [ -z "$_suuid" ]; then
                 _suuid=$(gen_uuid_val)
@@ -768,8 +812,8 @@ case "$ACTION" in
                     protocol: ((.protocol // "vless") | tostring | ascii_downcase),
                     address: ((.address // "") | tostring),
                     port: ((.port // 443) | tonumber? // 0 | floor),
-                    id: ((.id // .password // "") | tostring),
-                    password: ((.password // .id // "") | tostring),
+                    id: (if ((.id // "") | tostring) != "" then (.id | tostring) else ((.password // "") | tostring) end),
+                    password: (if ((.password // "") | tostring) != "" then (.password | tostring) else ((.id // "") | tostring) end),
                     method: ((.method // "aes-128-gcm") | tostring),
                     network: ((.network // "tcp") | tostring | ascii_downcase),
                     security: ((.security // "none") | tostring | ascii_downcase),
@@ -786,6 +830,24 @@ case "$ACTION" in
             )
         ' 2>/dev/null || true)
         [ -n "$_san" ] || json_err "Failed to sanitize subscription nodes"
+        _safe_tmp="/tmp/.v2_safe_nodes.$$"
+        _uold_sn=$(umask); umask 077
+        : > "$_safe_tmp"
+        chmod 600 "$_safe_tmp" 2>/dev/null || true
+        trap 'rm -f "$_safe_tmp" 2>/dev/null || true' EXIT INT TERM
+        _nlen=$(printf '%s' "$_san" | jq 'length' 2>/dev/null || echo 0)
+        _ni=0
+        while [ "$_ni" -lt "${_nlen:-0}" ]; do
+            _node_j=$(printf '%s' "$_san" | jq -c --argjson i "$_ni" '.[$i]' 2>/dev/null || true)
+            _naddr=$(printf '%s' "$_node_j" | jq -r '.address // ""' 2>/dev/null || true)
+            if is_safe_node_addr "$_naddr"; then
+                printf '%s\n' "$_node_j" >> "$_safe_tmp"
+            fi
+            _ni=$((_ni + 1))
+        done
+        _san=$(jq -sc '.' "$_safe_tmp" 2>/dev/null || echo '[]')
+        rm -f "$_safe_tmp" 2>/dev/null || true
+        umask "$_uold_sn"
         _next=$(printf '%s' "$_san" | jq -c --slurpfile cur_arr "$CONF_FILE" '. as $n | ($cur_arr[0] // {}) | .sub_nodes = $n | .client.sub_count = ($n | length)' 2>/dev/null || true)
         [ -n "$_next" ] && atomic_write_secret "$CONF_FILE" "$_next" || json_err "Failed to save subscription nodes"
         _cnt=$(printf '%s' "$_san" | jq 'length')
@@ -851,12 +913,21 @@ case "$ACTION" in
         done
 
         if [ "$_picked" -ge 0 ]; then
+            _prev_client=$(jq -c '.client // {}' "$CONF_FILE" 2>/dev/null || echo '{}')
             _rem=$(jq -r --argjson i "$_picked" '.sub_nodes[$i].remarks // (.sub_nodes[$i].address + ":" + (.sub_nodes[$i].port|tostring))' "$CONF_FILE" 2>/dev/null || true)
             _next=$(jq -c --argjson i "$_picked" --argjson ts "$_now" --arg msg "Switched to ${_rem} (${_picked_ms}ms)" \
                 '.client = (.client + .sub_nodes[$i]) | .failover_status = {state:"switched",message:$msg,ts:$ts}' "$CONF_FILE" 2>/dev/null || true)
-            [ -n "$_next" ] && atomic_write_secret "$CONF_FILE" "$_next" || true
+            [ -n "$_next" ] && atomic_write_secret "$CONF_FILE" "$_next" || json_err "Failed to save failover server selection"
             _mode=$(jq -r '.mode // "off"' "$CONF_FILE" 2>/dev/null || echo off)
-            [ "$V2_INSTALLED" = "true" ] && [ "$_mode" = "client" ] && apply_v2ray_service >/dev/null 2>&1 || true
+            if [ "$V2_INSTALLED" = "true" ] && [ "$_mode" = "client" ]; then
+                if ! apply_v2ray_service >/dev/null 2>&1; then
+                    _rev=$(jq -c --argjson prev_c "$_prev_client" --argjson ts "$_now" \
+                        --arg msg "Failed to apply ${_rem}; reverted to previous server" \
+                        '.client = $prev_c | .failover_status = {state:"failed",message:$msg,ts:$ts}' "$CONF_FILE" 2>/dev/null || true)
+                    [ -n "$_rev" ] && atomic_write_secret "$CONF_FILE" "$_rev" || true
+                    json_err "Failed to apply failover node ${_rem}; reverted to previous server"
+                fi
+            fi
         else
             _next=$(jq -c --argjson ts "$_now" --arg msg "No alternate working node found (${_checked} tested)" \
                 '.failover_status = {state:"failed",message:$msg,ts:$ts}' "$CONF_FILE" 2>/dev/null || true)

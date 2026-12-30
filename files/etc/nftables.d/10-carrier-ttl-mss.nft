@@ -3,12 +3,21 @@
 
 chain mangle_carrier_ttl {
 	type filter hook postrouting priority mangle - 5; policy accept;
-	oifname { "usb*", "ncm*", "rndis*" } ip ttl set 65 comment "!fw4: Normalise IPv4 TTL for Phone NAT decrement"
-	oifname { "usb*", "ncm*", "rndis*" } icmpv6 type != { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, nd-redirect } ip6 hoplimit set 65 comment "!fw4: Normalise IPv6 Hop Limit (preserve NDP hoplimit 255)"
+	oifname { "usb*", "ncm*", "rndis*", "464-*" } ip ttl set 65 comment "!fw4: Normalise IPv4 TTL for Phone NAT decrement"
+	oifname { "usb*", "ncm*", "rndis*", "464-*" } meta l4proto != ipv6-icmp ip6 hoplimit set 65 comment "!fw4: Normalise IPv6 Hop Limit for TCP/UDP/QUIC"
+	oifname { "usb*", "ncm*", "rndis*", "464-*" } icmpv6 type != { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, nd-redirect, mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } ip6 hoplimit set 65 comment "!fw4: Normalise ICMPv6 Hop Limit (preserve NDP 255 and MLD 1)"
 }
 
 chain mangle_cellular_mss {
+	type filter hook forward priority mangle; policy accept;
+	oifname { "usb*", "ncm*", "rndis*" } tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu comment "!fw4: Clamp Egress Cellular MSS to rt mtu"
+	iifname { "usb*", "ncm*", "rndis*" } tcp flags & (syn | rst) == syn tcp option maxseg size > 1340 tcp option maxseg size set 1340 comment "!fw4: Clamp Ingress Cellular MSS to 1340 for 1400 464XLAT/IPv6 MTU"
+	oifname "464-*" tcp flags & (syn | rst) == syn tcp option maxseg size > 1220 tcp option maxseg size set 1220 comment "!fw4: Clamp Egress 464XLAT MSS to 1220 (MTU 1280)"
+	iifname "464-*" tcp flags & (syn | rst) == syn tcp option maxseg size > 1220 tcp option maxseg size set 1220 comment "!fw4: Clamp Ingress 464XLAT MSS to 1220 (MTU 1280)"
+}
+
+chain mangle_cellular_mss_post {
 	type filter hook postrouting priority mangle + 5; policy accept;
-	oifname { "usb*", "ncm*", "rndis*" } tcp flags & (syn | rst) == syn tcp option maxseg size > 1340 tcp option maxseg size set 1340 comment "!fw4: Clamp Egress MSS to 1340 for 1400 464XLAT/IPv6 MTU"
-	iifname { "usb*", "ncm*", "rndis*" } tcp flags & (syn | rst) == syn tcp option maxseg size > 1340 tcp option maxseg size set 1340 comment "!fw4: Clamp Ingress MSS to 1340 for 1400 464XLAT/IPv6 MTU"
+	oifname { "usb*", "ncm*", "rndis*" } tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu comment "!fw4: Clamp Local Egress Cellular MSS to rt mtu"
+	oifname "464-*" tcp flags & (syn | rst) == syn tcp option maxseg size > 1220 tcp option maxseg size set 1220 comment "!fw4: Clamp Local Egress 464XLAT MSS to 1220 (MTU 1280)"
 }

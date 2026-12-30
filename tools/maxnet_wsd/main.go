@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -19,11 +20,13 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -579,38 +582,52 @@ func readTemp() float64 {
 	return 39.0
 }
 
+func isDefaultIPv4Route(fields []string) bool {
+	if len(fields) < 8 || fields[1] != "00000000" || fields[7] != "00000000" {
+		return false
+	}
+	flags, err := strconv.ParseUint(fields[3], 16, 64)
+	if err != nil || (flags&0x1) == 0 {
+		return false
+	}
+	iface := fields[0]
+	return iface != "" && iface != "lo" && iface != "br-lan"
+}
+
+func isVirtualStubIface(iface string) bool {
+	return strings.HasPrefix(iface, "464-") || strings.HasPrefix(iface, "clat")
+}
+
 func detectActiveUplinkIface() string {
-	// 1. Read default route (Destination == 00000000, RTF_UP bit 0x1 set) with lowest metric
+	// 1. Read true default route (Destination == 00000000, Mask == 00000000, RTF_UP set) with lowest metric,
+	// ignoring /32 CLAT stub routes like 464-wan_usb6_4 that precede real uplinks (usb0/wan/pppoe-wan).
 	if f, err := os.Open("/proc/net/route"); err == nil {
 		defer f.Close()
 		scanner := bufio.NewScanner(f)
 		first := true
 		bestIface := ""
 		bestMetric := int(^uint(0) >> 1)
+		bestIsStub := true
 		for scanner.Scan() {
 			if first {
 				first = false
 				continue
 			}
 			fields := strings.Fields(scanner.Text())
-			if len(fields) < 8 || fields[1] != "00000000" {
+			if !isDefaultIPv4Route(fields) {
 				continue
 			}
-			flags, err1 := strconv.ParseUint(fields[3], 16, 64)
 			metric, err2 := strconv.Atoi(fields[6])
-			if err1 != nil || (flags&0x1) == 0 {
-				continue
-			}
 			if err2 != nil {
 				metric = 0
 			}
 			iface := fields[0]
-			if iface == "lo" || iface == "br-lan" {
-				continue
-			}
-			if bestIface == "" || metric < bestMetric {
+			isStub := isVirtualStubIface(iface)
+			// Always prefer a real uplink interface over a 464XLAT/CLAT stub route.
+			if bestIface == "" || (bestIsStub && !isStub) || (bestIsStub == isStub && metric < bestMetric) {
 				bestIface = iface
 				bestMetric = metric
+				bestIsStub = isStub
 			}
 		}
 		if bestIface != "" {
@@ -1021,6 +1038,7 @@ func main() {
 	registerDeviceInspectRoutes(http.DefaultServeMux)
 	registerDiagRoutes(http.DefaultServeMux)
 	registerPerfBenchRoutes(http.DefaultServeMux)
+	registerSessionActivityRoutes(http.DefaultServeMux)
 	startDeviceNetScheduleLoop()
 	startDeviceQuotaLoop()
 	startObservatoryManager()
@@ -1079,11 +1097,20 @@ func main() {
 		}
 	}()
 
-	ln, err := listenDualStack(wsPort)
+	ln, err := listenDualStackWithRetry(wsPort, 6, time.Second)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Server listen failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Server listen failed after 6 attempts: %v\n", err)
 		os.Exit(1)
 	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-sigCh
+		obsCol.setEnabled(false)
+		obsCol.removeDnsDropinNow()
+		os.Exit(0)
+	}()
 
 	tlsCfg := newDynamicTLSConfig()
 	go startTerminalServer(tlsCfg)
@@ -1098,7 +1125,7 @@ func main() {
 	// :7682 remains LAN-bound for peer-to-peer mesh RPC (10.0.0.1 <-> 10.0.0.229); gate unauthenticated non-/mesh/* utility routes to loopback/auth.
 	secWrap := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		applyWebSecurityHeaders(w, r)
-		gatePort7682Handler(withGoAPICSRFGuard(http.DefaultServeMux)).ServeHTTP(w, r)
+		withAPIActivityTracker(gatePort7682Handler(withGoAPICSRFGuard(http.DefaultServeMux))).ServeHTTP(w, r)
 	})
 	srv := &http.Server{
 		Handler:           secWrap,
@@ -1106,7 +1133,7 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 		ErrorLog:          newRateLimitedTLSServerLogger(),
 	}
-	if err := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); err != nil {
+	if err := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintf(os.Stderr, "Server failed: %v\n", err)
 		os.Exit(1)
 	}

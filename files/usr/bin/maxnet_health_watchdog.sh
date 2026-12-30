@@ -245,16 +245,21 @@ EOF
             printf '%s\n%s\n' "$LAST_DMESG_TS" "$LAST_DMESG_LINE" > "${DMESG_WM_FILE}.tmp.$$" 2>/dev/null && mv -f "${DMESG_WM_FILE}.tmp.$$" "$DMESG_WM_FILE" 2>/dev/null || rm -f "${DMESG_WM_FILE}.tmp.$$" 2>/dev/null
         fi
     fi
-    DMESG_ERRS=$(printf '%s\n' "$NEW_DMESG" | grep -iE 'kernel panic|fatal|oom-killer|segmentation fault|out of memory|\boops\b|\bBUG:|call trace:|watchdog reset|wdt reset|xhci.*(died|host controller not responding)|ath11k.*(crash|fw assert|failed to|reset)|(mt7915e|mt7996e|mt76).*(timeout|mcu|hang|hung|crash|reset)|brownout|over-current' | tail -n 3)
+    DMESG_ERR_RE='kernel panic|fatal|oom-killer|segmentation fault|out of memory|\boops\b|\bBUG:|call trace:|watchdog reset|wdt reset|xhci.*(died|host controller not responding)|ath11k.*(crash|fw assert|failed to|reset)|(mt7915e|mt7996e|mt76).*(timeout|mcu|hang|hung|crash|reset)|brownout|over-current'
+    DMESG_ERRS=$(printf '%s\n' "$NEW_DMESG" | grep -iE "$DMESG_ERR_RE" | tail -n 3)
     DMESG_ALLOC_WARN=$(printf '%s\n' "$NEW_DMESG" | grep -iE 'page allocation failure|order:[3-9].*failed|DMA.*alloc.*fail' | tail -n 2)
-    DMESG_WARNS=$(printf '%s\n' "$NEW_DMESG" | grep -iE 'warn|error|fail|downshift|check cabling|under-voltage|thermal.*throttl|bad block|ecc.*error|crc.*error' | grep -v -iE 'loop|link|page allocation failure' | tail -n 3)
+    DMESG_WARNS=$(printf '%s\n' "$NEW_DMESG" | grep -iE 'warn|error|fail|downshift|check cabling|under-voltage|thermal.*throttl|bad block|ecc.*error|crc.*error' | grep -v -iE 'loop|link|page allocation failure' | grep -v -iE "$DMESG_ERR_RE" | tail -n 3)
 
     # 4. System Log Audit (logread)
     LOGREAD_ERRS=$(logread | tail -n 100 | grep -iE 'syntax error|crash|terminated abnormally|bad substitution' | tail -n 5)
 
     # 5. Core Services Health Check & Auto-Healing
     PROC_UHTTPD=$(pgrep -x uhttpd >/dev/null && echo "OK" || echo "DOWN")
-    PROC_WSD=$(pgrep -x maxnet_wsd >/dev/null && echo "OK" || echo "DOWN")
+    if pgrep -x maxnet_wsd >/dev/null 2>&1 && { ! type maxnet_wsd_http_healthy >/dev/null 2>&1 || maxnet_wsd_http_healthy; }; then
+        PROC_WSD="OK"
+    else
+        PROC_WSD="DOWN"
+    fi
     PROC_MONITOR=$(pgrep -f '[m]axnet_alert_monitor\.sh' >/dev/null && echo "OK" || echo "DOWN")
     PROC_DNSMASQ=$(pgrep -x dnsmasq >/dev/null && echo "OK" || echo "DOWN")
     PROC_AVAHI=$(pgrep -x avahi-daemon >/dev/null && echo "OK" || echo "DOWN")
@@ -297,9 +302,17 @@ EOF
         /etc/init.d/maxnet_alert_monitor restart >/dev/null 2>&1 || true
     fi
     if [ "$PROC_DNSMASQ" = "DOWN" ]; then
-        logger -t maxnet_watchdog "dnsmasq process DOWN; restarting dnsmasq"
-        /etc/init.d/dnsmasq restart >/dev/null 2>&1
+        IFS=' ' read -r _wd_up _ < /proc/uptime 2>/dev/null || _wd_up=999
+        _wd_up="${_wd_up%%.*}"
+        case "$_wd_up" in ''|*[!0-9]*) _wd_up=999 ;; esac
+        if [ "$CYCLE" -eq 1 ] && [ "$_wd_up" -lt 60 ]; then
+            logger -t maxnet_watchdog "dnsmasq process DOWN at uptime=${_wd_up}s (CYCLE 1 boot grace); skipping restart"
+        else
+            logger -t maxnet_watchdog "dnsmasq process DOWN; restarting dnsmasq"
+            /etc/init.d/dnsmasq restart >/dev/null 2>&1
+        fi
     fi
+    type ensure_encrypted_dns_safe >/dev/null 2>&1 && ensure_encrypted_dns_safe 1 >/dev/null 2>&1 || true
     if [ "$PROC_AVAHI" = "DOWN" ] && [ -x /etc/init.d/avahi-daemon ]; then
         avahi-daemon -k >/dev/null 2>&1 || true
         pgrep -x avahi-daemon >/dev/null 2>&1 || rm -f /var/run/avahi-daemon/pid 2>/dev/null || true
@@ -328,9 +341,15 @@ EOF
                 /inet6 [23][0-9a-fA-F:]+/ { got=1; next }
                 got && /valid_lft/ {
                     if ($0 !~ /preferred_lft 0sec/) {
-                        vl=0; for(i=1;i<=NF;i++) if($i=="valid_lft") { v=$(i+1); gsub(/[^0-9]/,"",v); vl=(v==""?999999:v+0) }
-                        if (best == 0 || vl > best) best = vl
-                        if (minv == 0 || vl < minv) minv = vl
+                        is_forever=0; vl=0
+                        for(i=1;i<=NF;i++) if($i=="valid_lft") {
+                            if ($(i+1) == "forever") { is_forever=1; break }
+                            v=$(i+1); gsub(/[^0-9]/,"",v); vl=(v==""?0:v+0)
+                        }
+                        if (!is_forever && vl > 0) {
+                            if (best == 0 || vl > best) best = vl
+                            if (minv == 0 || vl < minv) minv = vl
+                        }
                     }
                     got=0
                 }
@@ -363,7 +382,7 @@ EOF
         fi
     fi
     find /tmp -maxdepth 1 \( -name 'health_*.tmp' -o -name '_hv_user_prev*.json' \) -mmin +15 -exec rm -f {} + 2>/dev/null || true
-    find /tmp -maxdepth 1 \( -name 'phone_static_*' -o -name 'usb_ncm_*' \) -mmin +120 -exec rm -f {} + 2>/dev/null || true
+    find /tmp -maxdepth 1 -name 'phone_static_*' -mmin +120 -exec rm -f {} + 2>/dev/null || true
     [ -d /tmp/multilink_state ] && find /tmp/multilink_state -maxdepth 1 -type f -mmin +120 -exec rm -f {} + 2>/dev/null || true
     printf '%s\n[CYCLE %s] - %s\nCPU: %s%% | Load: %s | RAM: %s MB free (%s%% used) | ZRAM: %s MB free\nCore Daemons: uhttpd=%s, wsd=%s, alert_monitor=%s, dnsmasq=%s\nLAN Carriers:%s\nKernel Errors: %s\nKernel Warnings: %s\nSystem Log Errors: %s\n%s\n' \
         "--------------------------------------------------------------------------------" \
@@ -451,7 +470,14 @@ EOF
     fi
 
     if [ "$PROC_UHTTPD" = "DOWN" ] || [ "$PROC_WSD" = "DOWN" ] || [ "$PROC_MONITOR" = "DOWN" ]; then
-        write_crash_snap "daemon_down" "uhttpd=$PROC_UHTTPD wsd=$PROC_WSD monitor=$PROC_MONITOR dnsmasq=$PROC_DNSMASQ" 1
+        WSD_LOG_DIAG=$(logread 2>/dev/null | grep -E 'maxnet_wsd|procd' | tail -n 30 || true)
+        WSD_UBUS_DIAG=$(ubus call service list '{"name":"maxnet_wsd"}' 2>/dev/null || true)
+        log_msg "DAEMON_DOWN diag: uhttpd=$PROC_UHTTPD wsd=$PROC_WSD monitor=$PROC_MONITOR dnsmasq=$PROC_DNSMASQ"
+        printf '%s\n%s\n%s\n%s\n' \
+            "--- maxnet_wsd/procd logread ---" "${WSD_LOG_DIAG:-none}" \
+            "--- ubus service list maxnet_wsd ---" "${WSD_UBUS_DIAG:-none}" >> "$AUDIT_LOG"
+        write_crash_snap "daemon_down" "$(printf 'uhttpd=%s wsd=%s monitor=%s dnsmasq=%s\n--- maxnet_wsd/procd logread ---\n%s\n--- ubus service list maxnet_wsd ---\n%s' \
+            "$PROC_UHTTPD" "$PROC_WSD" "$PROC_MONITOR" "$PROC_DNSMASQ" "${WSD_LOG_DIAG:-none}" "${WSD_UBUS_DIAG:-none}")" 1
         DOWN_LIST=""
         [ "$PROC_UHTTPD" = "DOWN" ] && DOWN_LIST="${DOWN_LIST:+$DOWN_LIST, }Web Server"
         [ "$PROC_WSD" = "DOWN" ] && DOWN_LIST="${DOWN_LIST:+$DOWN_LIST, }Core Service"

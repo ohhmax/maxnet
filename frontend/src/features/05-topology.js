@@ -200,7 +200,10 @@ export function renderTooltipContent(nodeType, modemIndex) {
             const matchedLink = links.find(l => l.id === dev.net_interface) || {};
             const liveSpeedNum = Number(matchedLink.speed_mbps || 0);
             const liveSpeedStr = liveSpeedNum > 0 ? `${liveSpeedNum.toFixed(1)} Mbps` : '0.0 Mbps';
-            const usbBusStr = dev.standard === 'USB 3.0' ? '5 Gbps' : '480 Mbps';
+            const realUsbLinkMbps = Number(dev.link_speed_mbps || (d.router?.usb?.link_speed_mbps) || (d.network?.uplink?.mode === 'usb_tether' ? d.network.uplink.speed_mbps : 0) || 0);
+            const usbBusStr = realUsbLinkMbps > 0
+              ? (realUsbLinkMbps >= 1000 ? `${+(realUsbLinkMbps / 1000).toFixed(2)} Gbps` : `${Math.round(realUsbLinkMbps)} Mbps`)
+              : (dev.standard || 'USB');
 
             gridHtml = `
               <div style="display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px; width:100%; box-sizing:border-box;">
@@ -834,6 +837,7 @@ export function zoomTopology(delta) {
         S._topoPanY = Math.round(S._topoPanY * ratio);
         window._topoUserInteracted = true;
       }
+      _syncTopoLodAttr(document.getElementById('usbBwSvg'));
       applyTopoTransform(false);
     }
 
@@ -857,6 +861,12 @@ export function clampTopoPan() {
       S._topoPanY = Math.max(minY, Math.min(maxY, S._topoPanY));
     }
 
+function _syncTopoLodAttr(svg) {
+      if (!svg) return;
+      const z = Number(S._topoZoom) || 1;
+      svg.setAttribute('data-zoom-lod', z < 0.7 ? 'low' : 'high');
+    }
+
 export function applyTopologyZoom() {
       clampTopoPan();
       const svg = document.getElementById('usbBwSvg');
@@ -867,6 +877,7 @@ export function applyTopologyZoom() {
         svg.style.transform = `translate3d(${S._topoPanX}px, ${S._topoPanY}px, 0) scale(${S._topoZoom})`;
         svg.style.transformOrigin = '50% 50%';
         svg.style.transition = S._isTopoDragging ? 'none' : 'transform 0.18s cubic-bezier(0.16, 1, 0.3, 1)';
+        _syncTopoLodAttr(svg);
       }
       if (btn) btn.textContent = `${pct}%`;
       if (resetIconBtn) resetIconBtn.title = `Reset View (${pct}%)`;
@@ -912,6 +923,11 @@ export function applyTopoTransform(animate = false) {
         if (!svg) return;
         svg.style.transition = S._topoRafAnimate ? 'transform 0.2s cubic-bezier(0.16, 1, 0.3, 1)' : 'none';
         svg.style.transform = `translate3d(${S._topoPanX}px, ${S._topoPanY}px, 0) scale(${S._topoZoom})`;
+        const resetLbl = document.getElementById('topoZoomResetBtn');
+        if (resetLbl) resetLbl.textContent = `${Math.round((S._topoZoom || 1) * 100)}%`;
+        const resetBtn = document.getElementById('btnResetTopoView');
+        if (resetBtn) resetBtn.title = `Reset zoom (${Math.round((S._topoZoom || 1) * 100)}%)`;
+        _syncTopoLodAttr(svg);
       });
     }
 
@@ -954,6 +970,7 @@ export function initTopoPanDrag() {
         S._lastTouchTime = now;
         S._topoPanX = S._dragInitPanX + dx;
         S._topoPanY = S._dragInitPanY + dy;
+        if (S._topoHasMoved) window._topoUserInteracted = true;
         applyTopoTransform(false);
       });
 
@@ -961,6 +978,7 @@ export function initTopoPanDrag() {
         if (S._isTopoDragging) {
           S._isTopoDragging = false;
           if (box) box.style.cursor = '';
+          if (S._topoHasMoved) window._topoUserInteracted = true;
           applyTopoTransform(true);
           if (S._topoHasMoved) {
             setTimeout(() => { S._topoHasMoved = false; }, 80);
@@ -1018,6 +1036,7 @@ export function initTopoPanDrag() {
 
           S._topoPanX = S._dragInitPanX + dx;
           S._topoPanY = S._dragInitPanY + dy;
+          if (S._topoHasMoved) window._topoUserInteracted = true;
           applyTopoTransform(false);
         } else if (e.touches.length === 2 && _touchPinchDist > 0) {
           e.preventDefault();
@@ -1027,6 +1046,7 @@ export function initTopoPanDrag() {
           );
           const factor = curDist / _touchPinchDist;
           S._topoZoom = Math.min(3.0, Math.max(0.35, Math.round(_touchInitZoom * factor * 100) / 100));
+          window._topoUserInteracted = true;
           applyTopoTransform(false);
         }
       }, { passive: false });
@@ -1047,6 +1067,7 @@ export function initTopoPanDrag() {
               fitTopologyToScreen();
             } else {
               S._topoZoom = 1.45;
+              window._topoUserInteracted = true;
               applyTopoTransform(true);
             }
             return;
@@ -1101,18 +1122,22 @@ export function initTopoPanDrag() {
         if (e.key === 'ArrowUp') {
           e.preventDefault();
           S._topoPanY += 40;
+          window._topoUserInteracted = true;
           applyTopoTransform(true);
         } else if (e.key === 'ArrowDown') {
           e.preventDefault();
           S._topoPanY -= 40;
+          window._topoUserInteracted = true;
           applyTopoTransform(true);
         } else if (e.key === 'ArrowLeft') {
           e.preventDefault();
           S._topoPanX += 40;
+          window._topoUserInteracted = true;
           applyTopoTransform(true);
         } else if (e.key === 'ArrowRight') {
           e.preventDefault();
           S._topoPanX -= 40;
+          window._topoUserInteracted = true;
           applyTopoTransform(true);
         } else if (e.key === '+' || e.key === '=') {
           e.preventDefault();
@@ -1918,6 +1943,7 @@ export function syncTopoMoreMenuToggles() {
       setChk('topoMenuShowMap', !!p.showMap);
       setChk('topoMenuShowGlow', p.showGlow !== false);
       setChk('topoMenuShowWifiClients', p.showWifiClients !== false);
+      setChk('topoMenuShowWifiBands', !!p.showWifiBands);
       setChk('topoMenuShowFirewall', !!p.showFirewall);
       setChk('topoMenuShowAdblock', !!p.showAdblock);
       setChk('topoMenuShowSpeeds', !!p.showSpeeds);
@@ -2081,13 +2107,25 @@ export function cleanDeviceLabel(str) {
       return str.replace(/\.lan$/i, '').replace(/\.local$/i, '').replace(/\s*\[(PC|PHONE|STORAGE|ROUTER|CCTV|TV)\]/gi, '').trim();
     }
 
-export function classifyLanDevice(client) {
-      if (!client) return { type: 'client', title: 'LAN Device', icon: 'client', color: '#10b981', badge: 'DEVICE' };
+function _isUnknownOrOfflineClient(dev) {
+      if (!dev) return true;
+      if (dev.status === 'offline' || dev.connected === false) return true;
+      const disp = String(resolveDeviceDisplayName(dev) || '').trim();
+      return !disp || /^(unknown(\s+device)?|unnamed|device|client|\*)$/i.test(disp);
+    }
 
-      const name = String(client.name || '').toLowerCase().trim();
+export function classifyLanDevice(client) {
+      if (!client) return { type: 'unknown', title: 'Unknown Device', icon: 'unknown', color: '#64748b', badge: 'UNKNOWN' };
+
+      const dispName = String(resolveDeviceDisplayName(client) || '').toLowerCase().trim();
+      const rawName = String(client.name || '').toLowerCase().trim();
+      const hostName = String(client.hostname || client.dhcp_hostname || client.dhcp_name || '').toLowerCase().trim();
+      const nameList = Array.from(new Set([rawName, hostName, dispName].filter(Boolean)));
+      const name = nameList.join(' ');
       const vendor = String(client.vendor || '').toLowerCase().trim();
       const mac = String(client.mac || '').toLowerCase().trim();
-      const combined = `${name} ${vendor}`;
+      const combined = `${name} ${vendor}`.trim();
+      const isGenericLabel = !dispName || /^(unknown(\s+device)?|unnamed|device|client|\*)$/i.test(dispName);
 
       // 1. Storage / NAS / Synology / TrueNAS
       if (/\b(synology|nas|truenas|qnap|freenas|openmediavault|omv)\b/i.test(combined) ||
@@ -2102,7 +2140,7 @@ export function classifyLanDevice(client) {
 
       // 3. IoT / Smart Home / Espressif ESP8266/ESP32 / Sonoff / Tuya / WLED / Smart Sensor
       const espressifOui = /^(24:0a:c4|30:ae:a4|84:f3:eb|bc:dd:c2|ec:fa:bc|c8:2b:96|40:f5:20|ac:67:b2|94:b9:7e|a0:20:a6|cc:50:e3|dc:4f:22|08:3a:f2|7c:9e:bd|b4:e6:2d|d8:f1:5b|4c:11:ae|a4:cf:12|c4:4f:33)/i;
-      if (/^esp([_-]?|\d|led|light|lamp|relay|plug|switch|sensor|cam|home|node|bot)/i.test(name) ||
+      if (nameList.some(n => /^esp([_-]?|\d|led|light|lamp|relay|plug|switch|sensor|cam|home|node|bot)/i.test(n)) ||
           /(espressif|esp32|esp8266|esp01|sonoff|tuya|tasmota|shelly|wled|zigbee|switchbot|smartplug|smart[-_ ]?bulb|homeassistant|homekit|arduino|nodemcu|matter|sensor|relay|led[-_]?strip|thermostat)/i.test(combined) ||
           espressifOui.test(mac)) {
         return { type: 'iot', title: 'IoT / Smart Device', icon: 'iot', color: '#14b8a6', badge: 'IOT' };
@@ -2110,9 +2148,8 @@ export function classifyLanDevice(client) {
 
       // 4. Mobile Phone / Tablet
       if (/(iphone|ipad|galaxy|redmi|poco|xiaomi|vivo|oppo|realme|oneplus|pixel|android|huawei|honor|motorola|moto|iqoo|infinix|tecno|nothing|nokia|mobile|phone|tablet|tab-)/i.test(name) ||
-          /^mi[-_ ]?([a-z]?\d|note|pad|mix|max|fold|lite|pro|ultra)/i.test(name) ||
-          /\b(samsung|xiaomi|oneplus|oppo|realme|vivo|motorola|huawei|infinix|tecno|transsion)\b/i.test(vendor) ||
-          /^galaxy[-_]/i.test(name) || /^sm-[a-z]\d{3}/i.test(name) || /^m\d{4}[a-z0-9]+$/i.test(name) || /^2\d{6}[a-z0-9]{2,4}$/i.test(name)) {
+          nameList.some(n => /^mi[-_ ]?([a-z]?\d|note|pad|mix|max|fold|lite|pro|ultra)/i.test(n) || /^galaxy[-_]/i.test(n) || /^sm-[a-z]\d{3}/i.test(n) || /^m\d{4}[a-z0-9]+$/i.test(n) || /^2\d{6}[a-z0-9]{2,4}$/i.test(n)) ||
+          /\b(samsung|xiaomi|oneplus|oppo|realme|vivo|motorola|huawei|infinix|tecno|transsion)\b/i.test(vendor)) {
         const title = name.includes('iphone') ? 'iPhone' : (name.includes('ipad') ? 'iPad' : 'Mobile Phone');
         return { type: 'phone', title: title, icon: 'phone', color: '#38bdf8', badge: 'PHONE' };
       }
@@ -2120,14 +2157,14 @@ export function classifyLanDevice(client) {
       // 5. Desktop / Workstation / PC / Tower / Server (distinct from portable laptop)
       if (/(desktop|workstation|tower|imac|mac[-_ ]?mini|mac[-_ ]?studio|mac[-_ ]?pro|optiplex|thinkcentre|precision|prodesk|elitedesk|nuc|server|proxmox|homelab)/i.test(combined) ||
           (/\b(ubuntu|fedora|debian|arch|manjaro|gentoo|nixos|linux|windows|win10|win11)\b/i.test(name) && !name.includes('laptop')) ||
-          (/(^[a-z0-9_-]+os$|desktop-|pc-)/i.test(name) && !/(ios|tvos|watchos|ipados)/i.test(name)) ||
+          nameList.some(n => /(^[a-z0-9_-]+os$|desktop-|pc-)/i.test(n) && !/(ios|tvos|watchos|ipados)/i.test(n)) ||
           (/\bpc\b/i.test(name) && !/(laptop|notebook|thinkpad|macbook)/i.test(name))) {
         return { type: 'desktop', title: 'Desktop / Workstation', icon: 'desktop', color: '#10b981', badge: 'DESKTOP' };
       }
 
       // 6. Laptop / Notebook
       if (/(laptop|notebook|macbook|thinkpad|ideapad|zenbook|vivobook|chromebook|ultrabook|surface|xps|inspiron|latitude|elitebook|probook|legion|rog|omen)/i.test(combined) ||
-          /^laptop-/i.test(name)) {
+          nameList.some(n => /^laptop-/i.test(n))) {
         return { type: 'laptop', title: 'Laptop / Notebook', icon: 'laptop', color: '#10b981', badge: 'LAPTOP' };
       }
 
@@ -2157,9 +2194,9 @@ export function classifyLanDevice(client) {
         return { type: 'router', title: 'Access Point / Router', icon: 'router', color: '#0284c7', badge: 'ROUTER' };
       }
 
-      // 12. Locally Administered (Randomized) MAC on unnamed/generic client -> modern mobile phone/tablet privacy MAC
-      if (/^.[26ae]:/i.test(mac) && (!name || /^(device|unknown|\*|localhost|android|client)$/i.test(name))) {
-        return { type: 'phone', title: 'Mobile Device', icon: 'phone', color: '#38bdf8', badge: 'MOBILE' };
+      // 12. Unknown / unnamed clients -> muted unknown device icon (do not guess phone from privacy MAC)
+      if (isGenericLabel) {
+        return { type: 'unknown', title: 'Unknown Device', icon: 'unknown', color: '#64748b', badge: 'UNKNOWN' };
       }
 
       return { type: 'client', title: 'Network Device', icon: 'client', color: '#10b981', badge: 'DEVICE' };
@@ -2167,7 +2204,11 @@ export function classifyLanDevice(client) {
 
 export function drawLanClientDeviceIcon(x, y, devClass, parent) {
       const g = S.mk("g", { class: "topo-client-icon", style: `color:${devClass.color}; pointer-events:none;` }, parent);
-      if (devClass.type === 'phone') {
+      if (devClass.type === 'unknown') {
+        S.mk("rect", { x: x - 5.5, y: y - 5.5, width: 11, height: 11, rx: 2.5, fill: "none", stroke: "currentColor", "stroke-width": 1.1, "stroke-dasharray": "2.2 1.6" }, g);
+        const qt = S.mk("text", { x, y: y + 3.0, "text-anchor": "middle", style: "font-size:8.6px; font-weight:700; font-family:var(--font-mono); fill:currentColor;" }, g);
+        qt.textContent = "?";
+      } else if (devClass.type === 'phone') {
         S.mk("rect", { x: x - 4, y: y - 6.5, width: 8, height: 13, rx: 1.5, fill: "none", stroke: "currentColor", "stroke-width": 1.1 }, g);
         S.mk("line", { x1: x - 1.5, y1: y - 4.5, x2: x + 1.5, y2: y - 4.5, stroke: "currentColor", "stroke-width": 0.8, "stroke-linecap": "round" }, g);
         S.mk("circle", { cx: x, cy: y + 4.2, r: 0.7, fill: "currentColor" }, g);
@@ -2624,9 +2665,9 @@ function _topoCompactLinkSpeed(rawRate) {
       const v = parseFloat(m[1]);
       if (!Number.isFinite(v) || v <= 0) return '';
       const u = String(m[2] || '').toLowerCase();
-      if (u.startsWith('g')) return `${v % 1 === 0 ? Math.round(v) : v.toFixed(1)}G`;
-      if (v >= 1000) return `${v % 1000 === 0 ? Math.round(v / 1000) : (v / 1000).toFixed(1)}G`;
-      return `${Math.round(v)}M`;
+      if (u.startsWith('g')) return `${v % 1 === 0 ? Math.round(v) : v.toFixed(1)} Gbps`;
+      if (v >= 1000) return `${v % 1000 === 0 ? Math.round(v / 1000) : (v / 1000).toFixed(1)} Gbps`;
+      return `${Math.round(v)} Mbps`;
     }
 
 function resolveRootWanPortTelemetry(node, cacheData) {
@@ -2870,12 +2911,19 @@ export function getTopologyPrefs() {
       } catch (e) {}
       const validQuality = ['eco', 'balanced', 'high', 'ultra'].includes(saved.quality) ? saved.quality : S.DEFAULT_TOPO_PREFS.quality;
       const validSpeed = ['slow', 'normal', 'fast'].includes(saved.animSpeed) ? saved.animSpeed : S.DEFAULT_TOPO_PREFS.animSpeed;
+      const validLineStyle = (saved.lineStyle === 'orthogonal' || saved.lineStyle === 'bezier')
+        ? saved.lineStyle
+        : (S.DEFAULT_TOPO_PREFS.lineStyle || 'orthogonal');
+      const validSpeedUnit = (saved.speedUnit === 'MBps') ? 'MBps' : 'mbps';
       return Object.assign({}, S.DEFAULT_TOPO_PREFS, {
         quality: validQuality,
+        lineStyle: validLineStyle,
+        speedUnit: validSpeedUnit,
         showWan: saved.showWan !== undefined ? !!saved.showWan : S.DEFAULT_TOPO_PREFS.showWan,
         showMap: saved.showMap !== undefined ? !!saved.showMap : S.DEFAULT_TOPO_PREFS.showMap,
         showApps: false,
         showWifiClients: saved.showWifiClients !== undefined ? !!saved.showWifiClients : S.DEFAULT_TOPO_PREFS.showWifiClients,
+        showWifiBands: saved.showWifiBands !== undefined ? !!saved.showWifiBands : !!S.DEFAULT_TOPO_PREFS.showWifiBands,
         showNodeStats: saved.showNodeStats !== undefined ? !!saved.showNodeStats : S.DEFAULT_TOPO_PREFS.showNodeStats,
         showGlow: saved.showGlow !== undefined ? !!saved.showGlow : S.DEFAULT_TOPO_PREFS.showGlow,
         autoFit: saved.autoFit !== undefined ? !!saved.autoFit : S.DEFAULT_TOPO_PREFS.autoFit,
@@ -2920,6 +2968,7 @@ export function syncTopoDisplayToggles() {
       setChk('topoSetShowWan', p.showWan !== false);
       setChk('topoSetShowMap', !!p.showMap);
       setChk('topoSetShowWifiClients', p.showWifiClients !== false);
+      setChk('topoSetShowWifiBands', !!p.showWifiBands);
       setChk('topoSetShowNodeStats', p.showNodeStats !== false);
       setChk('topoSetShowGlow', p.showGlow !== false);
       setChk('topoSetAutoFit', p.autoFit !== false);
@@ -2943,6 +2992,13 @@ export function syncTopoDisplayToggles() {
       if (sSeg) {
         sSeg.querySelectorAll('[data-topo-speed]').forEach(btn => {
           btn.classList.toggle('active', btn.getAttribute('data-topo-speed') === (p.animSpeed || 'normal'));
+        });
+      }
+      const uSeg = document.getElementById('topoSpeedUnitSeg');
+      if (uSeg) {
+        const curU = p.speedUnit === 'MBps' ? 'MBps' : 'mbps';
+        uSeg.querySelectorAll('[data-topo-unit]').forEach(btn => {
+          btn.classList.toggle('active', btn.getAttribute('data-topo-unit') === curU);
         });
       }
     }
@@ -3080,7 +3136,9 @@ export function updateTopologyPref(key, value) {
         svgEl.style.setProperty('--topo-anim-dur', dur);
         svgEl.setAttribute('data-anim-mode', prefs.animMode || 'flowing');
         svgEl.setAttribute('data-quality', prefs.quality || 'balanced');
-        svgEl.setAttribute('data-line-style', prefs.lineStyle || 'bezier');
+        svgEl.setAttribute('data-line-style', prefs.lineStyle || 'orthogonal');
+        svgEl.setAttribute('data-show-speeds', prefs.showSpeeds ? '1' : '0');
+        svgEl.setAttribute('data-show-latency', prefs.showLatency ? '1' : '0');
       }
       if (key === 'refreshRate' || key === 'quality') {
         setupTopologyAutoRefresh();
@@ -3090,6 +3148,9 @@ export function updateTopologyPref(key, value) {
       }
       if (typeof syncTopoMoreMenuToggles === 'function') syncTopoMoreMenuToggles();
       if (typeof syncTopoDisplayToggles === 'function') syncTopoDisplayToggles();
+      if (key === 'speedUnit' && typeof updateLiveTopologySpeeds === 'function') {
+        updateLiveTopologySpeeds(window._currentRxMbps, window._currentTxMbps);
+      }
       if (typeof buildUsbBwSvg === 'function') {
         buildUsbBwSvg();
       }
@@ -3217,15 +3278,272 @@ export function setupTopologyAutoRefresh() {
       }
     }
 
+const TOPO_MIN_TRACK_GAP = 14;
+const TOPO_TOP_STUB = 14;
+const TOPO_BOT_STUB = 14;
+const TOPO_USB_WAN_TOP_STUB = 26;
+
+function _classifyWifiBand(obj, fallback = '2.4') {
+      if (!obj) return fallback;
+      const raw = `${obj.band || ''} ${obj.radio || ''} ${obj.ifname || ''} ${obj.ssid || ''}`.toLowerCase();
+      const freq = Number(obj.freq || obj.frequency || 0);
+      const ch = Number(obj.channel || obj.ch || 0);
+      if (/\b5\s*g|\b5ghz|phy1|wlan1|rax|ac\/ax/i.test(raw) || freq >= 4900 || ch >= 32) return '5';
+      if (/2\.4|\b2g|phy0|wlan0/i.test(raw) || (freq >= 2400 && freq < 2500) || (ch >= 1 && ch <= 14)) return '2.4';
+      const ls = String(obj.linkSpeed || obj.bitrate || '');
+      const m = ls.match(/([\d.]+)\s*(m|g)/i);
+      if (m) {
+        const mb = m[2].toLowerCase() === 'g' ? parseFloat(m[1]) * 1000 : parseFloat(m[1]);
+        if (mb >= 400) return '5';
+      }
+      return fallback;
+    }
+
+function _resolveWifiBandChannel(node, bandKey, clients = []) {
+      const d = window._lastDataCache || {};
+      const chHit = (Array.isArray(clients) ? clients : []).find(cl => Number(cl?.channel || cl?.ch) > 0);
+      if (chHit) return Number(chHit.channel || chHit.ch);
+      const wf = d.wifi || {};
+      const rep = d.repeater || {};
+      const rKey = bandKey === '5' ? 'radio_5g' : 'radio_2g';
+      const rCh = Number(node?.radios?.[bandKey]?.channel || node?.wifi?.[rKey]?.channel || wf[rKey]?.channel || d.radios?.[bandKey]?.channel || 0);
+      if (rCh > 0) return rCh;
+      if (Number(rep.channel) > 0 && _classifyWifiBand(rep, '') === bandKey) return Number(rep.channel);
+      return 0;
+    }
+
+function _buildWifiClusterRows(node, wClients) {
+      const splitBands = !!(window._topoPrefs ? window._topoPrefs.showWifiBands : getTopologyPrefs().showWifiBands);
+      const knownWClients = wClients.filter(wc => !_isUnknownOrOfflineClient(wc));
+      const unknownWClients = wClients.filter(wc => _isUnknownOrOfflineClient(wc));
+      const clients5g = [];
+      const clients24g = [];
+      knownWClients.forEach(wc => {
+        if (_classifyWifiBand(wc, '2.4') === '5') clients5g.push(wc);
+        else clients24g.push(wc);
+      });
+      const shouldGroupUnknown = unknownWClients.length >= 2;
+      const isUnknownExpanded = shouldGroupUnknown && !!(window._topoUnknownExpanded && window._topoUnknownExpanded[node.id]);
+      const rows = [];
+      let cursorY = 0;
+      const addRow = (item, h, gapAfter) => {
+        rows.push({ ...item, relY: cursorY, rowH: h });
+        cursorY += h + gapAfter;
+      };
+      if (splitBands) {
+        if (clients5g.length > 0) {
+          const ch5 = _resolveWifiBandChannel(node, '5', clients5g);
+          addRow({ kind: 'band_hdr', band: '5', channel: ch5, label: ch5 ? `5 GHz · Ch ${ch5}` : '5 GHz', count: clients5g.length }, 19, 8);
+          clients5g.forEach((wc, i) => addRow({ kind: 'client', wc, band: '5' }, 34, i === clients5g.length - 1 ? 10 : 8));
+        }
+        if (clients24g.length > 0) {
+          const ch24 = _resolveWifiBandChannel(node, '2.4', clients24g);
+          addRow({ kind: 'band_hdr', band: '2.4', channel: ch24, label: ch24 ? `2.4 GHz · Ch ${ch24}` : '2.4 GHz', count: clients24g.length }, 19, 8);
+          clients24g.forEach((wc, i) => addRow({ kind: 'client', wc, band: '2.4' }, 34, i === clients24g.length - 1 ? 10 : 8));
+        }
+      } else {
+        knownWClients.forEach((wc) => addRow({ kind: 'client', wc, band: '' }, 34, 8));
+      }
+      if (shouldGroupUnknown) {
+        addRow({ kind: 'unknown_group', clients: unknownWClients, expanded: isUnknownExpanded }, 34, 8);
+        if (isUnknownExpanded) {
+          unknownWClients.forEach(wc => addRow({ kind: 'client', wc, inGroup: true, band: _classifyWifiBand(wc, '2.4') }, 34, 8));
+        }
+      } else if (unknownWClients.length === 1) {
+        const u = unknownWClients[0];
+        const ub = _classifyWifiBand(u, '2.4');
+        addRow({ kind: 'client', wc: u, band: ub }, 34, 8);
+      }
+      const totalH = rows.length > 0 ? Math.max(34, rows[rows.length - 1].relY + rows[rows.length - 1].rowH) : 0;
+      return { rows, knownWClients, unknownWClients, clients5g, clients24g, shouldGroupUnknown, isUnknownExpanded, totalH };
+    }
+
+function _getWifiClusterGeometry(c, wifiSockX) {
+      const cardW = c.w || 162;
+      const stubSpan = 48; // Wide enough for an inline link-rate capsule right on the wire before every client card
+      const subW = c.subtreeW || (cardW + stubSpan + 20);
+      const clusterLeft = c.centerX - subW / 2;
+      const clusterRight = c.centerX + subW / 2;
+      const enterFromRight = wifiSockX > (c.centerX + cardW / 2);
+      if (enterFromRight) {
+        const wcX = clusterLeft + 8;
+        const cardEntryX = wcX + cardW;
+        const spineX = cardEntryX + stubSpan;
+        return { cardW, stubSpan, clusterLeft, clusterRight, enterFromRight, wcX, cardEntryX, spineX };
+      }
+      const spineX = clusterLeft + 12;
+      const wcX = spineX + stubSpan;
+      const cardEntryX = wcX;
+      return { cardW, stubSpan, clusterLeft, clusterRight, enterFromRight, wcX, cardEntryX, spineX };
+    }
+
+function _allocateEdgeTracks(items, topBusY, minGap = TOPO_MIN_TRACK_GAP) {
+      const laneYByIdx = new Map();
+      if (!Array.isArray(items) || items.length === 0) {
+        return { laneYByIdx, numTracks: 0, maxTrackIdx: -1 };
+      }
+      const padX = 8;
+      const occupiedByTrack = [];
+      const overlapsTrack = (t, a, b) => {
+        const list = occupiedByTrack[t];
+        if (!list) return false;
+        for (let i = 0; i < list.length; i++) {
+          if (!(b < list[i][0] || a > list[i][1])) return true;
+        }
+        return false;
+      };
+      const occupyTrack = (t, a, b) => {
+        if (!occupiedByTrack[t]) occupiedByTrack[t] = [];
+        occupiedByTrack[t].push([a, b]);
+      };
+
+      const left = [];
+      const right = [];
+      const center = [];
+      items.forEach((m) => {
+        const dx = m.cx - m.sx;
+        if (dx < -4) left.push(m);
+        else if (dx > 4) right.push(m);
+        else center.push(m);
+      });
+
+      // Left side: leftmost child (smallest cx) gets highest track (t=0) so outer horizontal trunks
+      // sit strictly above inner vertical drops with zero crossings.
+      left.sort((a, b) => (a.cx - b.cx) || (a.sx - b.sx) || (a.idx - b.idx));
+      let maxTrackIdx = -1;
+      left.forEach((m, i) => {
+        const t = i;
+        occupyTrack(t, Math.min(m.sx, m.cx) - padX, Math.max(m.sx, m.cx) + padX);
+        laneYByIdx.set(m.idx, topBusY + t * minGap);
+        if (t > maxTrackIdx) maxTrackIdx = t;
+      });
+
+      // Right side: rightmost child (largest cx) gets highest available track monotonically.
+      // Interval-graph overlap check lets disjoint left/right spans share height safely while
+      // guaranteeing collinear horizontal segments never overlap.
+      right.sort((a, b) => (b.cx - a.cx) || (b.sx - a.sx) || (a.idx - b.idx));
+      let nextRightTrack = 0;
+      right.forEach((m) => {
+        const x1 = Math.min(m.sx, m.cx) - padX;
+        const x2 = Math.max(m.sx, m.cx) + padX;
+        let t = nextRightTrack;
+        while (overlapsTrack(t, x1, x2)) t += 1;
+        occupyTrack(t, x1, x2);
+        laneYByIdx.set(m.idx, topBusY + t * minGap);
+        nextRightTrack = t + 1;
+        if (t > maxTrackIdx) maxTrackIdx = t;
+      });
+
+      center.forEach((m) => {
+        laneYByIdx.set(m.idx, topBusY);
+      });
+
+      return { laneYByIdx, numTracks: maxTrackIdx + 1, maxTrackIdx };
+    }
+
+function _computeNodeEdgeItems(node, screenW, hasUsbWan = false) {
+      const l = node?._layout;
+      if (!l || !Array.isArray(l.children) || l.children.length === 0) return [];
+      const isPhone = screenW < 480;
+      if (node.type === 'hub') {
+        const pList = (Array.isArray(node.ports_list) && node.ports_list.length > 0) ? node.ports_list : [
+          { port: 1, version: 'U3.0', status: 'available' },
+          { port: 2, version: 'U3.0', status: 'available' },
+          { port: 3, version: 'U2.0', status: 'connected', name: 'Disk 2.0' },
+          { port: 4, version: 'U3.0', status: 'available' }
+        ];
+        const numPorts = Math.max(1, pList.length);
+        const pMargin = 6;
+        const pGap = 4;
+        const pillW = (l.w - pMargin * 2 - (numPorts - 1) * pGap) / numPorts;
+        const portX = {};
+        pList.forEach((p, pIdx) => {
+          portX[p.port || (pIdx + 1)] = l.x + pMargin + pIdx * (pillW + pGap) + pillW / 2;
+        });
+        return l.children.map((c, idx) => ({
+          idx,
+          sx: portX[c.port_idx || 3] ?? (l.x + l.w / 2),
+          sy: l.y + l.h,
+          cx: c.child._layout.centerX,
+          cy: c.child._layout.topY
+        }));
+      }
+      const isRoot = (node.id === 'root');
+      const slots = computeNodeInterfaceSlots(node, isPhone);
+      const numSlots = Math.max(1, slots.length);
+      const bayPad = 6;
+      const socketGap = 4;
+      const socketW = Math.floor((l.w - bayPad * 2 - (numSlots - 1) * socketGap) / numSlots);
+      const headerH = 44;
+      const socketY = l.y + headerH + 4;
+      const socketH = 34;
+      const sockXMap = new Map();
+      slots.forEach((slot, sIdx) => {
+        const scx = l.x + bayPad + sIdx * (socketW + socketGap) + socketW / 2;
+        if (slot.type === 'lan' && slot.port) sockXMap.set(slot.port.id, scx);
+        else if (slot.type === 'usb') sockXMap.set('root-usb', scx);
+        else if (slot.type !== 'wan') sockXMap.set('wifi', scx);
+      });
+      const hasUsbOutgoing = isRoot && l.children.some(c => c.type === 'usb_hub' || c.type === 'usb_storage');
+      return l.children.map((c, idx) => {
+        let sx = l.x + l.w / 2;
+        let cx = sx;
+        let cy = l.y + l.h;
+        if (c.type === 'lan') {
+          if (c.port && sockXMap.has(c.port.id)) sx = sockXMap.get(c.port.id);
+          cx = c.child._layout.centerX;
+          cy = c.child._layout.topY;
+        } else if (c.type === 'wifi_cluster') {
+          if (sockXMap.has('wifi')) sx = sockXMap.get('wifi');
+          cx = _getWifiClusterGeometry(c, sx).spineX;
+          cy = c.topY;
+        } else if (c.type === 'usb_hub' || c.type === 'usb_storage') {
+          if (sockXMap.has('root-usb')) {
+            sx = sockXMap.get('root-usb') - ((isRoot && hasUsbWan && hasUsbOutgoing) ? 6 : 0);
+          }
+          cx = c.child._layout.centerX;
+          cy = c.child._layout.topY;
+        }
+        return { idx, sx, sy: socketY + socketH, cx, cy };
+      });
+    }
+
+function _ensureDynamicLayerGaps(node, screenW, hasUsbWan = false) {
+      const l = node?._layout;
+      if (!l || !Array.isArray(l.children) || l.children.length === 0) return false;
+      let changed = false;
+      let maxChildH = 0;
+      l.children.forEach((c) => {
+        if (c.type !== 'wifi_cluster' && c.child) {
+          if (_ensureDynamicLayerGaps(c.child, screenW, hasUsbWan)) changed = true;
+          maxChildH = Math.max(maxChildH, c.child._layout?.subtreeH || 0);
+        } else {
+          maxChildH = Math.max(maxChildH, c.subtreeH || 0);
+        }
+      });
+      const isRoot = (node.id === 'root');
+      const topStub = (isRoot && hasUsbWan) ? TOPO_USB_WAN_TOP_STUB : TOPO_TOP_STUB;
+      const items = _computeNodeEdgeItems(node, screenW, hasUsbWan);
+      const alloc = _allocateEdgeTracks(items, l.y + l.h + topStub, TOPO_MIN_TRACK_GAP);
+      const requiredGap = topStub + alloc.numTracks * TOPO_MIN_TRACK_GAP + TOPO_BOT_STUB;
+      if (requiredGap > (l.layerGapY || 0)) {
+        l.layerGapY = requiredGap;
+        changed = true;
+      }
+      l.subtreeH = l.h + l.layerGapY + maxChildH;
+      return changed;
+    }
+
 export function makeStepEdgePath(x1, y1, x2, y2, midY, r = 12) {
-      if (Math.abs(x1 - x2) < 4) {
+      const dx = x2 - x1;
+      if (Math.abs(dx) < 1) {
         return `M ${x1} ${y1} L ${x2} ${y2}`;
       }
-      const signX = x2 > x1 ? 1 : -1;
+      const signX = dx > 0 ? 1 : -1;
       const signY1 = midY >= y1 ? 1 : -1;
       const signY2 = y2 >= midY ? 1 : -1;
-      const r1 = Math.max(0, Math.min(r, Math.abs(midY - y1) * 0.65, Math.abs(x2 - x1) / 2));
-      const r2 = Math.max(0, Math.min(r, Math.abs(y2 - midY) * 0.65, Math.abs(x2 - x1) / 2));
+      const r1 = Math.max(0, Math.min(r, Math.abs(midY - y1) * 0.45, Math.abs(dx) / 2));
+      const r2 = Math.max(0, Math.min(r, Math.abs(y2 - midY) * 0.45, Math.abs(dx) / 2));
       return `M ${x1} ${y1} ` +
              `L ${x1} ${midY - signY1 * r1} ` +
              `Q ${x1} ${midY} ${x1 + signX * r1} ${midY} ` +
@@ -3235,16 +3553,28 @@ export function makeStepEdgePath(x1, y1, x2, y2, midY, r = 12) {
     }
 
 export function makeTopoEdgePath(x1, y1, x2, y2, midY, lineStyle) {
-      if (Math.abs(x1 - x2) < 4) {
+      const dx = x2 - x1;
+      if (Math.abs(dx) < 1) {
         return `M ${x1} ${y1} L ${x2} ${y2}`;
       }
-      // Smooth curved Bezier paths for all connected device edges (no square elbows)
-      if (x2 < x1 - 150) {
-        const dy = Math.max(24, Math.abs(y2 - y1) * 0.48);
-        return `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
+      const safeMidY = Number.isFinite(midY) ? midY : (y1 + y2) * 0.5;
+      const style = (lineStyle === 'bezier') ? 'bezier' : 'orthogonal';
+      if (style === 'orthogonal') {
+        return makeStepEdgePath(x1, y1, x2, y2, safeMidY, 8);
       }
-      const dy = Math.max(20, Math.abs(y2 - y1) * 0.55);
-      return `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`;
+      // Constrained two-segment smooth Bezier passing horizontally through (midX, safeMidY),
+      // bounded strictly inside [y1, safeMidY] and [safeMidY, y2] corridors with vertical exit/entry.
+      const dxHalf = dx * 0.5;
+      const midX = x1 + dxHalf;
+      const dy1 = safeMidY - y1;
+      const dy2 = y2 - safeMidY;
+      const c1y = y1 + dy1 * 0.65;
+      const c2x = x1 + dxHalf * 0.55;
+      const c3x = midX + dxHalf * 0.45;
+      const c4y = y2 - dy2 * 0.65;
+      return `M ${x1} ${y1} ` +
+             `C ${x1} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${safeMidY.toFixed(1)}, ${midX.toFixed(1)} ${safeMidY.toFixed(1)} ` +
+             `C ${c3x.toFixed(1)} ${safeMidY.toFixed(1)}, ${x2} ${c4y.toFixed(1)}, ${x2} ${y2}`;
     }
 
 function _isTopoMotionDisabled() {
@@ -3264,38 +3594,87 @@ function _getTopoQualityCaps(prefs) {
       return { maxPackets: 2, allowGlow: prefs?.showGlow !== false, allowReverse: true, stagger: 0.92 };
     }
 
+function _edgeDurFromMbps(speedMbps, fallbackSec) {
+      const s = Math.max(0, Number(speedMbps) || 0);
+      if (s >= 150) return '0.58s';
+      if (s >= 80) return '0.78s';
+      if (s >= 30) return '1.08s';
+      if (s >= 10) return '1.45s';
+      if (s >= 3) return '1.95s';
+      if (s >= 0.5) return '2.60s';
+      if (s >= 0.05) return '3.40s';
+      return fallbackSec || '4.60s';
+    }
+
 function _addEdgeFlowBeads(parent, d, color, opts = {}) {
       if (!parent || !d || _isTopoMotionDisabled()) return;
       const rev = !!opts.reverse;
       const caps = _getTopoQualityCaps(window._topoPrefs || getTopologyPrefs());
       if (rev && !caps.allowReverse) return;
-      const r = Number(opts.r || 2.3);
-      const glowR = r + 2.4;
-      const op = opts.opacity != null ? opts.opacity : 0.96;
-      const cls = rev ? 'topo-flow-bead-rev' : 'topo-flow-bead';
-      const baseDelay = opts.delay ? parseFloat(String(opts.delay)) || 0 : 0;
-      const packets = Math.max(1, Math.min(caps.maxPackets, Number(opts.packets) || 1));
-      const staggerSec = Number(opts.stagger || caps.stagger);
-      for (let i = 0; i < packets; i++) {
-        const dly = baseDelay - i * staggerSec;
-        const delayCss = dly !== 0 ? `animation-delay:${dly.toFixed(2)}s;` : '';
-        if (caps.allowGlow) {
-          S.mk("circle", {
-            class: cls,
-            cx: 0, cy: 0, r: glowR,
-            fill: color,
-            style: `offset-path:path("${d}"); ${delayCss} opacity:${(op * 0.28).toFixed(2)};`
-          }, parent);
-        }
-        S.mk("circle", {
-          class: cls,
-          cx: 0, cy: 0, r,
-          fill: opts.coreColor || '#ffffff',
-          stroke: color,
-          "stroke-width": 0.95,
-          style: `offset-path:path("${d}"); ${delayCss} opacity:${op};`
-        }, parent);
+      const isLightDoc = document.documentElement.getAttribute("data-theme") === "light";
+      const op = opts.opacity != null ? opts.opacity : 0.94;
+      const cls = rev ? 'topo-flow-wave-rev' : 'topo-flow-wave';
+      const staggerSec = Number(opts.stagger || Math.max(1.25, caps.stagger));
+      const rawDelay = opts.delay ? parseFloat(String(opts.delay)) || 0 : 0;
+      const baseDelay = (rev && !opts.delay) ? (rawDelay - staggerSec * 0.55) : rawDelay;
+      const hasLiveSpd = opts.speedMbps !== undefined && opts.speedMbps !== null;
+      const liveSpd = Math.max(0, Number(opts.speedMbps) || 0);
+      const edgeDur = hasLiveSpd ? _edgeDurFromMbps(liveSpd, '3.60s') : null;
+      const durCss = edgeDur ? `--edge-dur:${edgeDur};` : '';
+      const edgeAttrs = {};
+      if (opts.edgeFrom) edgeAttrs['data-edge-from'] = opts.edgeFrom;
+      if (opts.edgeTo) edgeAttrs['data-edge-to'] = opts.edgeTo;
+
+      // Measure actual path length so stacked bulge strokes keep exact pixel size & hug EVERY curve/bend seamlessly
+      const probe = S.mk("path", { d, fill: "none", stroke: "none" }, parent);
+      let pathLen = 180;
+      try {
+        const measured = probe.getTotalLength();
+        if (Number.isFinite(measured) && measured > 8) pathLen = measured;
+      } catch (_e) {}
+      probe.remove();
+
+      const scale = hasLiveSpd ? (liveSpd >= 20 ? 1.08 : (liveSpd >= 1 ? 0.98 : 0.84)) : 0.94;
+      const slim = rev ? 0.84 : 1.0;
+      const sW = scale * slim;
+      const effOp = (hasLiveSpd && liveSpd < 0.05) ? (op * 0.72) : op;
+      const coreCol = isLightDoc ? '#ffffff' : '#f8fafc';
+
+      // Peristaltic "snake swallowed prey" cross-section: every layer bends 100% along the exact SVG wire path!
+      const layers = [];
+      if (caps.allowGlow && !isLightDoc) {
+        layers.push({ dash: 18 * scale, w: 9.8 * sW, fill: color, a: effOp * 0.22 });
       }
+      layers.push({ dash: 28 * scale, w: 3.4 * sW, fill: color, a: effOp * 0.55 });
+      layers.push({ dash: 17 * scale, w: 5.2 * sW, fill: color, a: effOp * 0.88 });
+      layers.push({ dash: 7.5 * scale, w: 7.0 * sW, fill: color, a: effOp * 0.98 });
+      layers.push({ dash: 5.5 * scale, w: 2.8 * sW, fill: coreCol, a: effOp * (isLightDoc ? 0.62 : 0.56) });
+
+      // Smoothly travel from just before start (-pad) to just past end (pathLen + pad); 1 bulge per cycle (2 if long & fast)
+      const pad = 22 * scale;
+      const travel = pathLen + pad * 2;
+      const useDouble = hasLiveSpd && liveSpd >= 25 && pathLen >= 220 && caps.maxPackets >= 2;
+      const cyclePeriod = useDouble ? (travel / 2) : Math.max(travel + 60, pathLen + 96);
+      const delayCss = baseDelay !== 0 ? `animation-delay:${baseDelay.toFixed(2)}s;` : '';
+
+      layers.forEach((ly) => {
+        const dLen = Math.max(1.5, ly.dash);
+        const gap = Math.max(20, cyclePeriod - dLen);
+        // Align every layer's midpoint at exact center s = -pad at t=0, advancing to s = pathLen + pad at t=1
+        const sdFrom = (pad + dLen * 0.5).toFixed(2);
+        const sdTo = (-(pathLen + pad - dLen * 0.5)).toFixed(2);
+        S.mk("path", {
+          ...edgeAttrs,
+          class: cls,
+          d,
+          fill: "none",
+          stroke: ly.fill,
+          "stroke-width": ly.w.toFixed(2),
+          "stroke-dasharray": `${dLen.toFixed(2)} ${gap.toFixed(2)}`,
+          "stroke-opacity": ly.a.toFixed(2),
+          style: `--sd-from:${sdFrom}px; --sd-to:${sdTo}px; ${durCss} ${delayCss}`
+        }, parent);
+      });
     }
 
 export function computeLayeredSubtreeBounds(node, screenW) {
@@ -3315,7 +3694,7 @@ export function computeLayeredSubtreeBounds(node, screenW) {
         node._layout = {
           w: w,
           h: h,
-          subtreeW: w + 10,
+          subtreeW: w + 18,
           subtreeH: h,
           children: []
         };
@@ -3328,7 +3707,7 @@ export function computeLayeredSubtreeBounds(node, screenW) {
         node._layout = {
           w: w,
           h: h,
-          subtreeW: w + 10,
+          subtreeW: w + 18,
           subtreeH: h,
           children: []
         };
@@ -3340,15 +3719,21 @@ export function computeLayeredSubtreeBounds(node, screenW) {
         const h = 58;
         const children = [];
         if (Array.isArray(node.children) && node.children.length > 0) {
-          node.children.forEach(c => {
+          node.children.forEach((c, origIdx) => {
             computeLayeredSubtreeBounds(c.child, screenW);
             children.push({
               type: c.type || 'usb_storage',
               port_idx: c.port_idx || 1,
+              _origIdx: origIdx,
               child: c.child,
               subtreeW: c.child._layout.subtreeW,
               subtreeH: c.child._layout.subtreeH
             });
+          });
+          children.sort((a, b) => {
+            const pa = Number(a.port_idx) > 0 ? Number(a.port_idx) : 999;
+            const pb = Number(b.port_idx) > 0 ? Number(b.port_idx) : 999;
+            return (pa - pb) || (a._origIdx - b._origIdx);
           });
         }
         let sumChildW = 0;
@@ -3358,8 +3743,9 @@ export function computeLayeredSubtreeBounds(node, screenW) {
           sumChildW += c.subtreeW + (i > 0 ? gapX : 0);
           maxChildH = Math.max(maxChildH, c.subtreeH);
         });
-        const layerGapY = 56;
-        const subW = Math.max(w, sumChildW);
+        const hubMinTracksGap = TOPO_TOP_STUB + Math.max(1, Math.ceil(children.length / 2)) * TOPO_MIN_TRACK_GAP + TOPO_BOT_STUB;
+        const layerGapY = Math.max(56, children.length > 0 ? hubMinTracksGap : 56);
+        const subW = Math.max(w + 16, sumChildW + (children.length > 0 ? 16 : 0));
         const subH = h + (children.length > 0 ? (layerGapY + maxChildH) : 0);
         node._layout = {
           w: w,
@@ -3400,11 +3786,13 @@ export function computeLayeredSubtreeBounds(node, screenW) {
 
       const children = [];
       const ports = node.ports || [];
-      ports.forEach(p => {
+      ports.forEach((p, pIdx) => {
         if (p.role !== 'empty' && p.child) {
           computeLayeredSubtreeBounds(p.child, screenW);
           children.push({
             type: 'lan',
+            socketIdx: pIdx,
+            _origIdx: children.length,
             port: p,
             child: p.child,
             subtreeW: p.child._layout.subtreeW,
@@ -3422,16 +3810,26 @@ export function computeLayeredSubtreeBounds(node, screenW) {
           window._topoWifiExpanded[node.id] = true;
         }
         const isExpanded = !!window._topoWifiExpanded[node.id];
+        if (!window._topoUnknownExpanded) window._topoUnknownExpanded = {};
+        const wifiPack = _buildWifiClusterRows(node, wClients);
         const clientCardW = isPhone ? 144 : 162;
-        const clientCardH = 34;
-        const clientGapY = 42;
-        const totalH = isExpanded ? (wClients.length * clientGapY) : 0;
-        const subW = isExpanded ? (clientCardW + 22) : 0;
+        const totalH = isExpanded ? wifiPack.totalH : 0;
+        const subW = isExpanded ? (clientCardW + 68) : 0;
         if (isExpanded) {
           children.push({
             type: 'wifi_cluster',
+            socketIdx: ports.length,
+            _origIdx: children.length,
             node: node,
             clients: wClients,
+            knownClients: wifiPack.knownWClients,
+            unknownClients: wifiPack.unknownWClients,
+            clients5g: wifiPack.clients5g,
+            clients24g: wifiPack.clients24g,
+            wifiRows: wifiPack.rows,
+            groupUnknown: wifiPack.shouldGroupUnknown,
+            unknownExpanded: wifiPack.isUnknownExpanded,
+            visibleRowCount: wifiPack.rows.length,
             isExpanded: isExpanded,
             w: clientCardW,
             h: totalH,
@@ -3494,6 +3892,8 @@ export function computeLayeredSubtreeBounds(node, screenW) {
           computeLayeredSubtreeBounds(hubNode, screenW);
           children.push({
             type: 'usb_hub',
+            socketIdx: ports.length + 1,
+            _origIdx: children.length,
             port: { id: 'root-usb' },
             child: hubNode,
             subtreeW: hubNode._layout.subtreeW,
@@ -3517,6 +3917,8 @@ export function computeLayeredSubtreeBounds(node, screenW) {
           computeLayeredSubtreeBounds(storageNode, screenW);
           children.push({
             type: 'usb_storage',
+            socketIdx: ports.length + 1,
+            _origIdx: children.length,
             port: { id: 'root-usb' },
             child: storageNode,
             subtreeW: storageNode._layout.subtreeW,
@@ -3524,6 +3926,9 @@ export function computeLayeredSubtreeBounds(node, screenW) {
           });
         }
       }
+
+      // Keep children ordered left-to-right to match physical port bay socketIdx order
+      children.sort((a, b) => ((a.socketIdx ?? 999) - (b.socketIdx ?? 999)) || ((a._origIdx ?? 0) - (b._origIdx ?? 0)));
 
       const gapX = isPhone ? 18 : (isTablet ? 28 : 40);
       let sumChildW = 0;
@@ -3534,7 +3939,7 @@ export function computeLayeredSubtreeBounds(node, screenW) {
         if (c.subtreeH > maxChildH) maxChildH = c.subtreeH;
       });
 
-      const subtreeW = Math.max(rtrW + 14, sumChildW);
+      const subtreeW = Math.max(rtrW + 16, sumChildW);
       const layerGapY = node.id === 'root'
         ? (isPhone ? 76 : (isTablet ? 90 : 108))
         : (isPhone ? 62 : (isTablet ? 70 : 78));
@@ -3631,7 +4036,7 @@ export function toggleExpandCollapseAll() {
 
       setExpand(window._topoTree, hasCollapsed);
       buildUsbBwSvg();
-      setTimeout(fitTopologyToScreen, 60);
+      if (!window._topoUserInteracted) setTimeout(fitTopologyToScreen, 60);
     }
 
 export function setTopologyActiveLayer(layer) {
@@ -3695,36 +4100,141 @@ export function renderTopologyMinimap(tree, bounds, screenW) {
       drawMini(tree);
     }
 
-export function formatTopoSpeed(mbps) {
-      const v = Math.max(0, Number(mbps) || 0);
-      return v >= 1000 ? `${(v / 1000).toFixed(2)} Gbps` : `${v.toFixed(1)} Mbps`;
+function _getTopoSpeedUnit() {
+      const p = window._topoPrefs || getTopologyPrefs();
+      return (p && p.speedUnit === 'MBps') ? 'MBps' : 'mbps';
+    }
+
+export function formatTopoSpeed(mbps, forceUnit) {
+      const unit = forceUnit || _getTopoSpeedUnit();
+      const rawMbps = Math.max(0, Number(mbps) || 0);
+      if (unit === 'MBps') {
+        // 1 Byte/s = 8 bits/s (exact divide by 8 conversion).
+        const mBps = rawMbps / 8;
+        if (mBps >= 1000) return `${(mBps / 1000).toFixed(2)} GB/s`;
+        if (mBps >= 10) return `${mBps.toFixed(1)} MB/s`;
+        if (mBps >= 1) return `${mBps.toFixed(2)} MB/s`;
+        if (mBps >= 0.001) return `${Math.round(mBps * 1000)} KB/s`;
+        if (mBps > 0) return `${Math.max(1, Math.round(mBps * 1000000))} B/s`;
+        return '0 KB/s';
+      }
+      if (rawMbps >= 1000) return `${(rawMbps / 1000).toFixed(2)} Gbps`;
+      if (rawMbps >= 10) return `${rawMbps.toFixed(1)} Mbps`;
+      if (rawMbps >= 1) return `${rawMbps.toFixed(2)} Mbps`;
+      if (rawMbps >= 0.001) return `${Math.round(rawMbps * 1000)} Kbps`;
+      if (rawMbps > 0) return `${Math.max(1, Math.round(rawMbps * 1000000))} bps`;
+      return '0 Kbps';
+    }
+
+function _updateTopoGwSparkline(hist) {
+      const lineEl = document.getElementById("topoGwSparkLine");
+      const areaEl = document.getElementById("topoGwSparkArea");
+      if (!lineEl || !Array.isArray(hist) || hist.length < 2) return;
+      const w = parseFloat(lineEl.getAttribute("data-w") || "48");
+      const h = parseFloat(lineEl.getAttribute("data-h") || "12");
+      const x0 = parseFloat(lineEl.getAttribute("data-x") || "0");
+      const y0 = parseFloat(lineEl.getAttribute("data-y") || "0");
+      const maxVal = Math.max(0.5, ...hist);
+      const step = w / Math.max(1, hist.length - 1);
+      const pts = hist.map((val, i) => {
+        const px = x0 + i * step;
+        const py = y0 + h - (Math.max(0, val) / maxVal) * (h - 2) - 1;
+        return [px.toFixed(1), py.toFixed(1)];
+      });
+      lineEl.setAttribute("points", pts.map(p => `${p[0]},${p[1]}`).join(" "));
+      if (areaEl) {
+        const baseY = (y0 + h).toFixed(1);
+        const firstX = pts[0][0];
+        const lastX = pts[pts.length - 1][0];
+        areaEl.setAttribute("d", `M ${firstX} ${baseY} L ${pts.map(p => `${p[0]} ${p[1]}`).join(" L ")} L ${lastX} ${baseY} Z`);
+      }
     }
 
 export function formatCompactEdgeRate(liveMbps, fallbackLabel) {
-      const v = Math.max(0, Number(liveMbps) || 0);
+      const isBytes = _getTopoSpeedUnit() === 'MBps';
+      const v = Math.max(0, Number(liveMbps) || 0) / (isBytes ? 8 : 1);
       if (v > 0) {
-        if (v >= 1000) return `${(v / 1000).toFixed(1)}G`;
-        if (v >= 100) return `${Math.round(v)}M`;
-        return `${v.toFixed(1)}M`;
+        if (v >= 1000) return `${(v / 1000).toFixed(1)} ${isBytes ? 'GB/s' : 'Gbps'}`;
+        if (v >= 100) return `${Math.round(v)} ${isBytes ? 'MB/s' : 'Mbps'}`;
+        if (v >= 1) return `${v.toFixed(1)} ${isBytes ? 'MB/s' : 'Mbps'}`;
+        return `${Math.max(1, Math.round(v * 1000))} ${isBytes ? 'KB/s' : 'Kbps'}`;
       }
       return fallbackLabel || '--';
     }
 
 export function formatCompactRxTxLine(rxMbps, txMbps) {
-      const fmtOne = (v) => {
-        const n = Math.max(0, Number(v) || 0);
-        if (n >= 1000) return `${(n / 1000).toFixed(2)} GB`;
-        if (n >= 10) return `${n.toFixed(1)} MB`;
-        if (n >= 1) return `${n.toFixed(2)} MB`;
-        return `${Math.round(n * 1000)} KB`;
+      const isBytes = _getTopoSpeedUnit() === 'MBps';
+      const fmtOne = (raw) => {
+        const n = Math.max(0, Number(raw) || 0) / (isBytes ? 8 : 1);
+        if (n >= 1000) return `${(n / 1000).toFixed(1)} ${isBytes ? 'GB/s' : 'Gbps'}`;
+        if (n >= 10) return `${n.toFixed(1)} ${isBytes ? 'MB/s' : 'Mbps'}`;
+        if (n >= 1) return `${n.toFixed(2)} ${isBytes ? 'MB/s' : 'Mbps'}`;
+        return `${Math.round(n * 1000)} ${isBytes ? 'KB/s' : 'Kbps'}`;
       };
-      return `↓ ${fmtOne(rxMbps)}  ↑ ${fmtOne(txMbps)}`;
+      return `↓${fmtOne(rxMbps)} ↑${fmtOne(txMbps)}`;
+    }
+
+function _topoLoadBucketKey(speedMbps) {
+      const s = Math.max(0, Number(speedMbps) || 0);
+      if (s >= 150) return 6;
+      if (s >= 80) return 5;
+      if (s >= 30) return 4;
+      if (s >= 10) return 3;
+      if (s >= 3) return 2;
+      if (s >= 0.5) return 1;
+      if (s >= 0.05) return 0;
+      return -1;
+    }
+
+function _applyLiveWireLoadStyles(totalWanMbps) {
+      // Pure client-side quantized style updates: zero SVG rebuilds & zero extra router CPU.
+      const isLight = document.documentElement.getAttribute("data-theme") === "light";
+      const applyEl = (el, speedMbps, flowSel, linkCap) => {
+        const b = String(_topoLoadBucketKey(speedMbps));
+        if (el.getAttribute('data-load-b') === b) return;
+        el.setAttribute('data-load-b', b);
+        el.setAttribute('stroke-width', calcSpeedFlowWidth(speedMbps, isLight, linkCap).toFixed(2));
+        if (flowSel) {
+          const dur = _edgeDurFromMbps(speedMbps, '4.60s');
+          document.querySelectorAll(flowSel).forEach(fe => {
+            fe.style.setProperty('--edge-dur', dur);
+          });
+        }
+      };
+      const wanCap = Number(window._lastDataCache?.network?.uplink?.speed_mbps || 0);
+      document.querySelectorAll('#usbBwSvg path.base[data-edge-from="wan-uplink"][data-edge-to="root"]').forEach(el => {
+        applyEl(
+          el,
+          totalWanMbps,
+          '#usbBwSvg .topo-flow-wave[data-edge-from="wan-uplink"][data-edge-to="root"], #usbBwSvg .topo-flow-wave-rev[data-edge-from="wan-uplink"][data-edge-to="root"]',
+          wanCap
+        );
+      });
+      if (window._clientLiveRateMap && window._clientLiveRateMap.size) {
+        document.querySelectorAll('#usbBwSvg path.base[data-live-ip]').forEach(el => {
+          const ip = el.getAttribute('data-live-ip');
+          if (!ip) return;
+          const liveM = getDeviceSpeedMbps(ip);
+          const toId = el.getAttribute('data-edge-to') || '';
+          const linkCap = Number(el.getAttribute('data-link-cap') || 0);
+          const flowSel = toId
+            ? `#usbBwSvg .topo-flow-wave[data-edge-to="${toId}"], #usbBwSvg .topo-flow-wave-rev[data-edge-to="${toId}"]`
+            : '';
+          applyEl(el, liveM, flowSel, linkCap);
+        });
+      }
     }
 
 export function updateLiveTopologySpeeds(rxVal, txVal) {
       const rx = Math.max(0, Number(rxVal) || 0);
       const tx = Math.max(0, Number(txVal) || 0);
       const total = rx + tx;
+      if (!Array.isArray(window._topoGwSparkHist)) {
+        window._topoGwSparkHist = new Array(16).fill(total > 0 ? total * 0.25 : 0);
+      }
+      window._topoGwSparkHist.push(total);
+      if (window._topoGwSparkHist.length > 20) window._topoGwSparkHist.shift();
+      _updateTopoGwSparkline(window._topoGwSparkHist);
       const spdStr = formatTopoSpeed(total);
       const rxTxStr = formatCompactRxTxLine(rx, tx);
       const isLightMode = document.documentElement.getAttribute("data-theme") === "light";
@@ -3732,7 +4242,7 @@ export function updateLiveTopologySpeeds(rxVal, txVal) {
       const wanSpdEl = document.getElementById("topoWanSpeedText");
       if (wanSpdEl) {
         wanSpdEl.textContent = spdStr;
-        wanSpdEl.style.fill = isLightMode ? "#334155" : "#94a3b8";
+        wanSpdEl.style.fill = isLightMode ? "#0f172a" : "#e2e8f0";
       }
 
       const wanRxTxEl = document.getElementById("topoWanRxTxText");
@@ -3742,7 +4252,7 @@ export function updateLiveTopologySpeeds(rxVal, txVal) {
 
       const rtrSpdEl = document.getElementById("rtrCombinedSpeed");
       if (rtrSpdEl) {
-        rtrSpdEl.textContent = "⇄ " + spdStr;
+        rtrSpdEl.textContent = spdStr;
       }
 
       const rtrRxTxEl = document.getElementById("rtrRxTxSpeed");
@@ -3750,11 +4260,34 @@ export function updateLiveTopologySpeeds(rxVal, txVal) {
         rtrRxTxEl.textContent = rxTxStr;
       }
 
+      const gwPingEl = document.getElementById("topoGwPingText");
+      const gwTitleEl = document.getElementById("topoGwTitleText");
+      const cachePing = window._topoRealtimePingMs ?? window._lastDataCache?.router?.wan_ping_ms;
+      const cacheData = window._lastDataCache;
+      const cacheOnline = cacheData?.router?.wan_online
+        ?? cacheData?.network?.uplink?.connected
+        ?? cacheData?.network?.uplink?.up
+        ?? (cacheData?.multilink ? (Number(cacheData.multilink.active_count || 0) > 0 || cacheData.mobile?.connected === true) : (cacheData?.mobile?.connected));
+      if (gwTitleEl && cacheOnline !== undefined) {
+        gwTitleEl.textContent = cacheOnline ? 'Connected' : 'Disconnected';
+        gwTitleEl.style.fill = cacheOnline ? '#10b981' : '#ef4444';
+      }
+      if (gwPingEl) {
+        const pVal = Number(cachePing);
+        gwPingEl.textContent = cacheOnline === false
+          ? 'No Internet'
+          : (Number.isFinite(pVal) && pVal > 0 ? `Ping ${Math.round(pVal)} ms` : gwPingEl.textContent);
+        if (cacheOnline !== undefined) {
+          gwPingEl.style.fill = cacheOnline ? (isLightMode ? '#475569' : '#94a3b8') : '#ef4444';
+        }
+      }
+
       document.querySelectorAll(".topo-edge-speed-pill text[data-speed-ip]").forEach((el) => {
         const ip = el.getAttribute("data-speed-ip");
         const fallback = el.getAttribute("data-fallback-speed") || "--";
         el.textContent = formatCompactEdgeRate(getDeviceSpeedMbps(ip), fallback);
       });
+      _applyLiveWireLoadStyles(total);
     }
 
 export function getCombinedRouterSpeed() {
@@ -3764,21 +4297,20 @@ export function getCombinedRouterSpeed() {
     }
 
 export function calcSpeedFlowDuration(speedMbps) {
-      const s = parseFloat(speedMbps) || 0;
-      if (s >= 50) return "0.45s";
-      if (s >= 20) return "0.75s";
-      if (s >= 10) return "1.1s";
-      if (s >= 5)  return "1.5s";
-      if (s >= 1)  return "2.0s";
-      if (s >= 0.1) return "3.0s";
-      return "5.0s";
+      return _edgeDurFromMbps(speedMbps, "4.60s");
     }
 
-export function calcSpeedFlowWidth(speedMbps) {
-      const s = parseFloat(speedMbps) || 0;
-      if (s >= 10) return 2.4;
-      if (s >= 1)  return 1.8;
-      return 1.3;
+export function calcSpeedFlowWidth(speedMbps, isLight = false, linkCapMbps = 0) {
+      const s = Math.max(0, parseFloat(speedMbps) || 0);
+      const capBoost = (Number(linkCapMbps) >= 1000) ? 0.2 : 0;
+      const lightBoost = isLight ? 0.2 : 0;
+      let w = 1.35;
+      if (s >= 150) w = 3.6;
+      else if (s >= 50) w = 3.0;
+      else if (s >= 10) w = 2.45;
+      else if (s >= 1) w = 1.95;
+      else if (s >= 0.05) w = 1.6;
+      return Math.min(4.2, w + capBoost + lightBoost);
     }
 
 export function getDeviceSpeedMbps(ip) {
@@ -4131,7 +4663,8 @@ export function _topoGeoSig(s) {
       const ta = (Array.isArray(s && s.top_apps) ? s.top_apps : []).slice(0, 7).map(x => `${x.app_key || ''}:${x.queries || 0}`).join(',');
       const bl = (s && s.dns && s.dns.blocked_today) || 0;
       const cn = (s && s.health && s.health.conns) || 0;
-      return `${o}|${cs}|${lc}|${ta}|${bl}|${Math.round(cn / 10)}`;
+      const pg = (Array.isArray(s && s.pings) ? s.pings : []).slice(0, 6).map(p => `${p.target || p.host || ''}:${p.ok ? 1 : 0}:${Math.round(Number(p.rtt_ms) || 0)}`).join(',');
+      return `${o}|${cs}|${lc}|${ta}|${bl}|${Math.round(cn / 10)}|${pg}`;
     }
 
 export function loadTopoGeoTrafficSnapshot(force = false) {
@@ -4188,7 +4721,7 @@ export function buildUsbBwSvg() {
       const box = svg.parentElement;
       const boxW = (box ? box.clientWidth : 0);
       const boxH = (box ? box.clientHeight : 0) || window.innerHeight || 0;
-      const screenW = (boxW > 100) ? Math.min(window.innerWidth, boxW) : window.innerWidth;
+      const screenW = (boxW > 100) ? boxW : window.innerWidth;
       const isPhone = screenW < 480;
       const isPortraitMobile = screenW < 640 && boxH >= screenW * 1.05;
       const isTablet = screenW >= 480 && screenW <= 900;
@@ -4235,6 +4768,8 @@ export function buildUsbBwSvg() {
       svg.setAttribute('data-anim-mode', prefs.animMode || 'flowing');
       svg.setAttribute('data-quality', prefs.quality || 'balanced');
       svg.setAttribute('data-line-style', prefs.lineStyle || 'orthogonal');
+      svg.setAttribute('data-show-speeds', prefs.showSpeeds ? '1' : '0');
+      svg.setAttribute('data-show-latency', prefs.showLatency ? '1' : '0');
       svg.setAttribute('data-info-density', prefs.infoDensity || 'full');
       svg.style.setProperty('--topo-anim-dur', animDurVar);
       loadTopoServicesSnapshot(false);
@@ -4249,25 +4784,41 @@ export function buildUsbBwSvg() {
         : '';
       const _activeAccent = _computedAccent || themeColors.accent || (isLight ? '#ea580c' : '#f97316');
 
-      // Explicit Theme Palette synced to active MaxNet accent (zero SVG drop-shadow filters = silky 60fps zoom/pan!)
+      // Explicit Glassmorphism Theme Palette (Linear / Vercel / UniFi aesthetic — zero SVG <filter> blurs for silky 60fps zoom/pan!)
       const topoTheme = {
-        cardBg: isLight ? "#ffffff" : "#0e1014",
-        cardBgAlt: isLight ? "#f8f9fb" : "#15181e",
-        cardBorder: isLight ? "#cbd5e1" : "#28303d",
-        cardBorderIdle: isLight ? "#e2e8f0" : "#1b212b",
+        cardBg: "url(#topoGlassCardBg)",
+        cardBgSolid: isLight ? "rgba(255, 255, 255, 0.96)" : "rgba(17, 22, 32, 0.92)",
+        cardBgAlt: isLight ? "rgba(15, 23, 42, 0.055)" : "rgba(255, 255, 255, 0.045)",
+        heroBg: "url(#topoGlassHeroBg)",
+        cardBorder: isLight ? "rgba(15, 23, 42, 0.20)" : "rgba(255, 255, 255, 0.11)",
+        cardBorderIdle: isLight ? "rgba(15, 23, 42, 0.13)" : "rgba(255, 255, 255, 0.06)",
+        heroBorder: "url(#topoHeroBorderGrad)",
+        shadowSoft: isLight ? "rgba(15, 23, 42, 0.095)" : "rgba(0, 0, 0, 0.34)",
+        shadowDeep: isLight ? "rgba(15, 23, 42, 0.065)" : "rgba(0, 0, 0, 0.20)",
+        specular: isLight ? "rgba(255, 255, 255, 0.96)" : "rgba(255, 255, 255, 0.14)",
         accent: _activeAccent,
-        accentSoft: _topoHexToRgba(_activeAccent, isLight ? 0.12 : 0.16),
-        accentFillStrong: _topoHexToRgba(_activeAccent, isLight ? 0.22 : 0.28),
-        borderActive: _activeAccent,
-        borderLan: isLight ? "#ca8a04" : "#facc15",
-        borderSwitch: isLight ? "#64748b" : "#94a3b8",
-        borderAp: isLight ? "#7c3aed" : "#a855f7",
-        borderDev: isLight ? "#0f9d68" : "#10b981",
-        borderWifi: isLight ? "#0284c7" : "#38bdf8",
-        textMain: isLight ? "#0f172a" : "#f3f5f8",
-        textDim: isLight ? "#475569" : "#9aa3b2",
-        textMuted: isLight ? "#64748b" : "#687282",
-        conduitIdle: isLight ? "rgba(17, 20, 24, 0.14)" : "rgba(255, 255, 255, 0.14)",
+        accentSoft: _topoHexToRgba(_activeAccent, isLight ? 0.12 : 0.14),
+        accentFillStrong: _topoHexToRgba(_activeAccent, isLight ? 0.20 : 0.24),
+        borderActive: isLight ? "#047857" : "#10b981",
+        edgeEmerald: isLight ? "#047857" : "#10b981",
+        edgeAmber: isLight ? "#b45309" : "#f59e0b",
+        edgeCyan: isLight ? "#0369a1" : "#38bdf8",
+        edgeViolet: isLight ? "#6d28d9" : "#a78bfa",
+        edgeSlate: isLight ? "#64748b" : "#475569",
+        iconMono: isLight ? "#1e293b" : "#cbd5e1",
+        iconTileBg: isLight ? "rgba(15, 23, 42, 0.06)" : "rgba(255, 255, 255, 0.05)",
+        iconTileBorder: isLight ? "rgba(15, 23, 42, 0.13)" : "rgba(255, 255, 255, 0.08)",
+        slotBg: isLight ? "rgba(15, 23, 42, 0.055)" : "rgba(2, 6, 18, 0.46)",
+        slotBorder: isLight ? "rgba(15, 23, 42, 0.14)" : "rgba(255, 255, 255, 0.08)",
+        borderLan: isLight ? "#047857" : "#10b981",
+        borderSwitch: isLight ? "#475569" : "#94a3b8",
+        borderAp: isLight ? "#0369a1" : "#38bdf8",
+        borderDev: isLight ? "#047857" : "#10b981",
+        borderWifi: isLight ? "#0369a1" : "#38bdf8",
+        textMain: isLight ? "#0f172a" : "#f1f5f9",
+        textDim: isLight ? "#334155" : "#94a3b8",
+        textMuted: isLight ? "#475569" : "#64748b",
+        conduitIdle: isLight ? "rgba(15, 23, 42, 0.22)" : "rgba(255, 255, 255, 0.12)",
         cardShadow: "none"
       };
 
@@ -4307,14 +4858,58 @@ export function buildUsbBwSvg() {
       const isEthActiveWan = !isApBridgeWan && isWanUp;
       const hasAnyWan = isApBridgeWan || isUsbActiveWan || isEthActiveWan || isRepeaterActiveWan;
 
+      const _geoDbSnap = (window._topoGeoSnap && ((window._topoGeoSnap.top_devices || []).length || window._topoGeoSnap.router_geo))
+        ? window._topoGeoSnap
+        : (window._settingsObsSnap || {});
+      const _geoSnapEarly = (window._topoGeoSnap && (window._topoGeoSnap.router_geo || (window._topoGeoSnap.countries || []).length))
+        ? window._topoGeoSnap
+        : (window._settingsObsSnap || {});
+      const _cfPingEarly = (Array.isArray(_geoSnapEarly.pings) ? _geoSnapEarly.pings : []).find(p => p.online && Number(p.rtt_ms) > 0);
+      const _gwPingMs = _cfPingEarly
+        ? Math.round(Number(_cfPingEarly.rtt_ms))
+        : (Number(d.internet?.rtt_ms || d.ping?.rtt_ms || activeUplink.rtt_ms) > 0
+          ? Math.round(Number(d.internet?.rtt_ms || d.ping?.rtt_ms || activeUplink.rtt_ms))
+          : null);
+      const _gwInternetOk = !!(
+        hasAnyWan &&
+        d.internet?.connected !== false &&
+        d.internet?.online !== false &&
+        activeUplink.has_internet !== false &&
+        !(Array.isArray(_geoSnapEarly.pings) && _geoSnapEarly.pings.length > 0 && !_cfPingEarly)
+      );
+      const _gwStatusCol = _gwInternetOk ? topoTheme.edgeEmerald : (isLight ? '#e11d48' : '#fb7185');
+      const _hasLatencyPill = !!(prefs.showLatency && _cfPingEarly);
+      const _secHConst = 27;
+      let _wanCursor = 0;
+      let _latencyYOff = 0;
+      let _fwYOff = 0;
+      let _abYOff = 0;
+      if (_hasLatencyPill) {
+        _latencyYOff = 6;
+        _wanCursor = _latencyYOff + 13;
+      }
+      if (prefs.showFirewall) {
+        _fwYOff = _wanCursor + (_wanCursor ? 8 : 12);
+        _wanCursor = _fwYOff + _secHConst;
+      }
+      if (prefs.showAdblock) {
+        _abYOff = _wanCursor + (_wanCursor ? 10 : 12);
+        _wanCursor = _abYOff + _secHConst;
+      }
+      const _portraitSvcMargin = (isPortraitMobile && prefs.showServices) ? 48 : 0;
+      const _usbTurnMargin = isUsbActiveWan ? 28 : (_wanCursor > 0 ? 18 : (isPortraitMobile ? 64 : 44));
+      const _wanLayoutMetrics = {
+        hasLatencyPill: _hasLatencyPill,
+        latencyYOff: _latencyYOff,
+        fwYOff: _fwYOff,
+        abYOff: _abYOff,
+        lastGateBottomOff: _wanCursor
+      };
       const wanCardH = isUsbActiveWan ? 74 : 44;
-      const _secGatesCount = (prefs.showFirewall ? 1 : 0) + (prefs.showAdblock ? 1 : 0);
-      const wanGap = _secGatesCount === 0
-        ? (isPortraitMobile ? 64 : 44)
-        : (_secGatesCount === 1 ? (isPortraitMobile ? 102 : 74) : (isPortraitMobile ? 140 : 104));
+      const wanGap = Math.max(isPortraitMobile ? 64 : 44, _wanCursor + _usbTurnMargin + _portraitSvcMargin);
       const inetCardW = isPortraitMobile ? 416 : (isPhone ? 416 : 484);
       const inetCardH = isPortraitMobile ? 178 : (isPhone ? 178 : 204);
-      const inetGap = prefs.showMap ? (isPortraitMobile ? 48 : (isPhone ? 24 : 28)) : 0;
+      const inetGap = prefs.showMap ? (isPortraitMobile ? 32 : (isPhone ? 24 : 28)) : 0;
       const _nodeUpPts = new Map();
       const _clientFlowRoutes = [];
       const _ptsToRoundedD = (pts, radius = 9) => {
@@ -4374,9 +4969,10 @@ export function buildUsbBwSvg() {
         return rfD;
       };
       const inetTopOffset = (prefs.showWan && prefs.showMap && hasAnyWan) ? (inetCardH + inetGap) : 0;
-      const _geoDbSnap = (window._topoGeoSnap && ((window._topoGeoSnap.top_devices || []).length || window._topoGeoSnap.router_geo))
-        ? window._topoGeoSnap
-        : (window._settingsObsSnap || {});
+      const _rawAppsPre = Array.isArray(_geoSnapEarly.top_apps) && _geoSnapEarly.top_apps.length
+        ? _geoSnapEarly.top_apps
+        : (Array.isArray(_geoSnapEarly.domain_rank) ? _geoSnapEarly.domain_rank : []);
+      const _portraitTopSitesH = (isPortraitMobile && prefs.showWan && prefs.showMap && hasAnyWan && _rawAppsPre.some(a => a && (a.app_name || a.domain))) ? 38 : 0;
       const _topoDevDbByIp = new Map();
       const _topoDevDbByMac = new Map();
       (Array.isArray(_geoDbSnap.top_devices) ? _geoDbSnap.top_devices : []).forEach((td) => {
@@ -4390,63 +4986,371 @@ export function buildUsbBwSvg() {
         return (mac && _topoDevDbByMac.get(mac)) || (ip && _topoDevDbByIp.get(ip)) || null;
       };
       const treeBounds = tree._layout || { subtreeW: 600, subtreeH: 500 };
-      const rootY = (prefs.showWan && hasAnyWan) ? (wanCardH + wanGap + inetTopOffset + (isPhone ? 24 : 32)) : (isPhone ? 50 : 60);
+      const rootY = (prefs.showWan && hasAnyWan) ? (wanCardH + wanGap + inetTopOffset + _portraitTopSitesH + (isPhone ? 24 : 32)) : (isPhone ? 50 : 60);
       const initialW = isPhone ? Math.max(390, treeBounds.subtreeW + 60) : Math.max(boxW || 640, treeBounds.subtreeW + 80);
       const rtrCenterX = initialW / 2;
 
-      // Assign Coordinates (Phase 2)
+      // Assign Coordinates (Phase 2), then dynamically grow layerGapY if any parent needs more tracks
       assignLayeredPositions(tree, rtrCenterX, rootY, 0, screenW);
+      if (_ensureDynamicLayerGaps(tree, screenW, isUsbActiveWan)) {
+        assignLayeredPositions(tree, rtrCenterX, rootY, 0, screenW);
+      }
 
       const defs = S.mk("defs", {}, svg);
+      // Lightweight layered glass gradients (zero continuous SVG <filter> blurs -> smooth 60fps zoom/pan)
+      const _mkLinGrad = (id, x1, y1, x2, y2, stops) => {
+        const lg = S.mk("linearGradient", { id, x1, y1, x2, y2 }, defs);
+        stops.forEach(([off, col, op]) => {
+          const st = { offset: off, "stop-color": col };
+          if (op != null) st["stop-opacity"] = String(op);
+          S.mk("stop", st, lg);
+        });
+      };
+      _mkLinGrad("topoGlassCardBg", "0%", "0%", "0%", "100%", isLight
+        ? [["0%", "#ffffff", "0.97"], ["100%", "#f1f5f9", "0.92"]]
+        : [["0%", "#161b26", "0.88"], ["100%", "#0f131b", "0.82"]]);
+      _mkLinGrad("topoGlassHeroBg", "0%", "0%", "0%", "100%", _gwInternetOk
+        ? (isLight
+          ? [["0%", "#ffffff", "0.99"], ["100%", "#eef2f6", "0.95"]]
+          : [["0%", "#1a2232", "0.92"], ["100%", "#101520", "0.88"]])
+        : (isLight
+          ? [["0%", "#fff5f5", "0.99"], ["100%", "#ffe4e6", "0.95"]]
+          : [["0%", "#2a141c", "0.92"], ["100%", "#140c11", "0.88"]]));
+      _mkLinGrad("topoHeroBorderGrad", "0%", "0%", "100%", "100%", _gwInternetOk
+        ? (isLight
+          ? [["0%", "#047857", "0.68"], ["50%", "#0369a1", "0.42"], ["100%", "#475569", "0.32"]]
+          : [["0%", "#34d399", "0.55"], ["50%", "#38bdf8", "0.30"], ["100%", "#ffffff", "0.14"]])
+        : (isLight
+          ? [["0%", "#e11d48", "0.78"], ["50%", "#f43f5e", "0.52"], ["100%", "#9f1239", "0.38"]]
+          : [["0%", "#fb7185", "0.72"], ["50%", "#f43f5e", "0.48"], ["100%", "#fda4af", "0.22"]]));
+      _mkLinGrad("topoGwSparkGrad", "0%", "0%", "0%", "100%", _gwInternetOk
+        ? (isLight
+          ? [["0%", "#047857", "0.24"], ["100%", "#047857", "0.0"]]
+          : [["0%", "#10b981", "0.32"], ["100%", "#10b981", "0.0"]])
+        : (isLight
+          ? [["0%", "#e11d48", "0.22"], ["100%", "#e11d48", "0.0"]]
+          : [["0%", "#f43f5e", "0.28"], ["100%", "#f43f5e", "0.0"]]));
+      const _gwAmb = S.mk("radialGradient", { id: "topoGwAmbientGlow", cx: "50%", cy: "50%", r: "50%" }, defs);
+      if (_gwInternetOk) {
+        S.mk("stop", { offset: "0%", "stop-color": "#10b981", "stop-opacity": isLight ? "0.075" : "0.16" }, _gwAmb);
+        S.mk("stop", { offset: "48%", "stop-color": isLight ? "#0284c7" : "#38bdf8", "stop-opacity": isLight ? "0.03" : "0.07" }, _gwAmb);
+      } else {
+        S.mk("stop", { offset: "0%", "stop-color": "#f43f5e", "stop-opacity": isLight ? "0.12" : "0.24" }, _gwAmb);
+        S.mk("stop", { offset: "48%", "stop-color": "#e11d48", "stop-opacity": isLight ? "0.045" : "0.10" }, _gwAmb);
+      }
+      S.mk("stop", { offset: "100%", "stop-color": isLight ? "#f8fafc" : "#0b0d12", "stop-opacity": "0" }, _gwAmb);
 
-      // LAYER GROUPS: EDGES LAYER (BEHIND), NODES LAYER (MIDDLE), LABELS LAYER (FOREGROUND)
+      const _escTopoHtml = (v) => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+      const _semanticPctColor = (val) => {
+        const n = Number(val);
+        if (n >= 85) return isLight ? '#e11d48' : '#fb7185';
+        if (n >= 60) return isLight ? '#d97706' : '#fbbf24';
+        return isLight ? '#059669' : '#34d399';
+      };
+      const _semanticTempColor = (val) => {
+        const n = Number(val);
+        if (n >= 70) return isLight ? '#e11d48' : '#fb7185';
+        if (n >= 55) return isLight ? '#d97706' : '#fbbf24';
+        return isLight ? '#059669' : '#34d399';
+      };
+      const _drawGlassCardShell = (parent, x, y, w, h, rx, opts = {}) => {
+        S.mk("rect", {
+          x: x, y: y + 4, width: w, height: h, rx, ry: rx,
+          fill: topoTheme.shadowDeep, "pointer-events": "none"
+        }, parent);
+        S.mk("rect", {
+          x: x, y: y + 1.5, width: w, height: h, rx, ry: rx,
+          fill: topoTheme.shadowSoft, "pointer-events": "none"
+        }, parent);
+        const body = S.mk("rect", {
+          class: "topo-card-body",
+          x, y, width: w, height: h, rx, ry: rx,
+          fill: opts.fill || topoTheme.cardBg,
+          stroke: opts.stroke || topoTheme.cardBorder,
+          "stroke-width": opts.strokeWidth != null ? opts.strokeWidth : 1.0,
+          style: opts.opacity != null ? `opacity:${opts.opacity};` : ""
+        }, parent);
+        if (opts.specular !== false) {
+          const inset = Math.min(rx, 12);
+          S.mk("line", {
+            x1: x + inset, y1: y + 0.85, x2: x + w - inset, y2: y + 0.85,
+            stroke: topoTheme.specular, "stroke-width": 0.8, "pointer-events": "none",
+            style: `opacity:${isLight ? '0.9' : '0.68'};`
+          }, parent);
+        }
+        return body;
+      };
+
+      // Focus Mode Adjacency Graph (built once per render for zero-lag hover dimming)
+      const _focusAdjUp = new Map();
+      const _focusAdjDown = new Map();
+      const _registerFocusEdge = (fromId, toId) => {
+        if (!fromId || !toId) return;
+        _focusAdjUp.set(toId, fromId);
+        if (!_focusAdjDown.has(fromId)) _focusAdjDown.set(fromId, new Set());
+        _focusAdjDown.get(fromId).add(toId);
+      };
+      const _clearTopoFocus = () => {
+        svg.classList.remove('is-focus-mode');
+        svg.querySelectorAll('.topo-focus-active, .topo-focus-dim').forEach(el => {
+          el.classList.remove('topo-focus-active', 'topo-focus-dim');
+        });
+      };
+      const _applyTopoFocus = ({ nodeId = null, edgeFrom = null, edgeTo = null, portOnlyTarget = null } = {}) => {
+        if (S._isTopoDragging) return;
+        const activeNodes = new Set();
+        const activeEdges = new Set();
+        const walkUp = (id) => {
+          let cur = id;
+          let guard = 0;
+          while (cur && guard++ < 24) {
+            activeNodes.add(cur);
+            const p = _focusAdjUp.get(cur);
+            if (p) {
+              activeEdges.add(`${p}=>${cur}`);
+              activeNodes.add(p);
+            }
+            cur = p;
+          }
+        };
+        const walkDown = (id) => {
+          const stack = [id];
+          const seen = new Set();
+          while (stack.length) {
+            const cur = stack.pop();
+            if (!cur || seen.has(cur)) continue;
+            seen.add(cur);
+            activeNodes.add(cur);
+            const kids = _focusAdjDown.get(cur);
+            if (kids) {
+              kids.forEach(k => {
+                activeEdges.add(`${cur}=>${k}`);
+                activeNodes.add(k);
+                stack.push(k);
+              });
+            }
+          }
+        };
+        if (portOnlyTarget) {
+          activeNodes.add(nodeId);
+          activeEdges.add(`${nodeId}=>${portOnlyTarget}`);
+          walkDown(portOnlyTarget);
+          walkUp(nodeId);
+        } else if (edgeFrom && edgeTo) {
+          activeNodes.add(edgeFrom);
+          activeNodes.add(edgeTo);
+          activeEdges.add(`${edgeFrom}=>${edgeTo}`);
+          walkUp(edgeFrom);
+          walkDown(edgeTo);
+        } else if (nodeId) {
+          walkUp(nodeId);
+          walkDown(nodeId);
+        } else {
+          _clearTopoFocus();
+          return;
+        }
+        svg.classList.add('is-focus-mode');
+        svg.querySelectorAll('[data-node-id]').forEach(el => {
+          const id = el.getAttribute('data-node-id');
+          if (activeNodes.has(id)) {
+            el.classList.add('topo-focus-active');
+            el.classList.remove('topo-focus-dim');
+          } else {
+            el.classList.add('topo-focus-dim');
+            el.classList.remove('topo-focus-active');
+          }
+        });
+        svg.querySelectorAll('[data-edge-from][data-edge-to]').forEach(el => {
+          const key = `${el.getAttribute('data-edge-from')}=>${el.getAttribute('data-edge-to')}`;
+          if (activeEdges.has(key)) {
+            el.classList.add('topo-focus-active');
+            el.classList.remove('topo-focus-dim');
+          } else {
+            el.classList.add('topo-focus-dim');
+            el.classList.remove('topo-focus-active');
+          }
+        });
+      };
+      const _bindFocusNode = (el, nodeId) => {
+        if (!el || !nodeId) return;
+        el.addEventListener('mouseenter', () => _applyTopoFocus({ nodeId }));
+        el.addEventListener('mouseleave', () => _clearTopoFocus());
+      };
+      const _addEdgeHit = (dPath, fromId, toId) => {
+        if (!dPath) return;
+        const hit = S.mk("path", {
+          class: "topo-edge-hit",
+          d: dPath,
+          stroke: "transparent",
+          "stroke-width": 12,
+          fill: "none"
+        }, edgeBaseLayer);
+        hit.addEventListener('mouseenter', () => _applyTopoFocus({ edgeFrom: fromId, edgeTo: toId }));
+        hit.addEventListener('mouseleave', () => _clearTopoFocus());
+      };
+      let _portTipActive = false;
+      const _showPortTooltip = (e, meta) => {
+        if (S._activeTooltipNode) return;
+        const tt = document.getElementById('topoHoverTooltip');
+        if (!tt) return;
+        _portTipActive = true;
+        const rows = [];
+        rows.push(`<span class="topo-pt-lbl">Status</span><span class="topo-pt-val" style="color:${_escTopoHtml(meta.ledCol)}">${_escTopoHtml(meta.status)}</span>`);
+        if (meta.speed) rows.push(`<span class="topo-pt-lbl">Link Speed</span><span class="topo-pt-val">${_escTopoHtml(meta.speed)}</span>`);
+        if (meta.targetName) rows.push(`<span class="topo-pt-lbl">Connected</span><span class="topo-pt-val">${_escTopoHtml(meta.targetName)}</span>`);
+        if (meta.ip) rows.push(`<span class="topo-pt-lbl">IP</span><span class="topo-pt-val">${_escTopoHtml(meta.ip)}</span>`);
+        if (meta.mac) rows.push(`<span class="topo-pt-lbl">MAC</span><span class="topo-pt-val">${_escTopoHtml(meta.mac)}</span>`);
+        tt.className = 'topo-tooltip is-port-tooltip';
+        tt.innerHTML = `<div class="topo-pt-head"><span class="topo-pt-title"><span class="topo-pt-dot" style="background:${_escTopoHtml(meta.ledCol)};box-shadow:0 0 8px ${_escTopoHtml(meta.ledCol)};"></span>${_escTopoHtml(meta.label)}</span><span class="topo-pt-badge" style="color:${_escTopoHtml(meta.ledCol)};background:${_topoHexToRgba(meta.ledCol, isLight ? 0.12 : 0.18)};">${_escTopoHtml(meta.badge || (meta.active ? 'UP' : 'IDLE'))}</span></div><div class="topo-pt-grid">${rows.join('')}</div>`;
+        const anchor = e && e.currentTarget ? e.currentTarget.getBoundingClientRect() : null;
+        const tw = 236;
+        tt.style.width = `${tw}px`;
+        tt.style.transform = '';
+        tt.style.visibility = 'hidden';
+        tt.style.display = 'block';
+        const th = tt.offsetHeight || 136;
+        let left = anchor ? (anchor.left + anchor.width / 2 - tw / 2) : ((e?.clientX || 120) - tw / 2);
+        let top = anchor ? (anchor.bottom + 14) : ((e?.clientY || 120) + 18);
+        if (top + th > window.innerHeight - 64) {
+          top = anchor ? (anchor.top - th - 58) : ((e?.clientY || 120) - th - 14);
+        }
+        left = Math.max(10, Math.min(window.innerWidth - tw - 10, left));
+        top = Math.max(60, Math.min(window.innerHeight - th - 10, top));
+        tt.style.left = `${left}px`;
+        tt.style.top = `${top}px`;
+        tt.style.visibility = '';
+        requestAnimationFrame(() => { if (_portTipActive) tt.classList.add('visible'); });
+      };
+      const _hidePortTooltip = () => {
+        if (!_portTipActive) return;
+        _portTipActive = false;
+        if (S._activeTooltipNode) return;
+        const tt = document.getElementById('topoHoverTooltip');
+        if (tt) {
+          tt.classList.remove('visible');
+          setTimeout(() => {
+            if (!_portTipActive && !S._activeTooltipNode) {
+              tt.style.display = 'none';
+              tt.classList.remove('is-port-tooltip');
+            }
+          }, 150);
+        }
+      };
+
+      // LAYER GROUPS: EDGES LAYER (BEHIND) with strict z-order sub-layers, NODES LAYER, LABELS LAYER
       const edgesLayer = S.mk("g", { id: "topoEdgesLayer" }, svg);
+      const edgeGlowsLayer = S.mk("g", { id: "topoEdgeGlowsLayer" }, edgesLayer);
+      const edgeBaseLayer = S.mk("g", { id: "topoEdgeBaseLayer" }, edgesLayer);
+      const edgeAnchorsLayer = S.mk("g", { id: "topoEdgeAnchorsLayer" }, edgesLayer);
+      const edgeFlowLayer = S.mk("g", { id: "topoEdgeFlowLayer" }, edgesLayer);
       const nodesLayer = S.mk("g", { id: "topoNodesLayer" }, svg);
       const labelsLayer = S.mk("g", { id: "topoLabelsLayer" }, svg);
-
-      function renderEdgeSpeedPill(labelX, midY, edge, conduitColor, isLayerDimmed) {
-        if (!prefs.showSpeeds || !edge || edge.type === "wifi_cluster") return;
-        const pillW = 44;
-        const lblG = S.mk("g", { class: `topo-edge-speed-pill ${isLayerDimmed ? 'topo-dimmed' : ''}` }, labelsLayer);
-        S.mk("rect", {
-          x: labelX - pillW / 2,
-          y: midY - 8,
-          width: pillW,
-          height: 16,
-          rx: 4,
-          ry: 4,
-          fill: topoTheme.cardBg,
-          stroke: conduitColor,
-          "stroke-width": 0.9
-        }, lblG);
-
-        let fallback = "--";
-        if (edge.type === "usb_hub" || edge.type === "usb_storage") {
-          fallback = (edge.child?.speed_mbps && edge.child.speed_mbps >= 1000) ? "5Gbps" : "480M";
-        } else {
-          const portSpeed = Number(edge.child?.speed_mbps || edge.port?.speed_mbps || edge.speed_mbps || 0);
-          if (portSpeed >= 1000) {
-            fallback = (portSpeed % 1000 === 0) ? `${portSpeed / 1000}G` : `${(portSpeed / 1000).toFixed(1)}G`;
-          } else if (portSpeed > 0) {
-            fallback = `${Math.round(portSpeed)}M`;
-          } else {
-            fallback = _topoCompactLinkSpeed(edge.child?.linkSpeed || edge.port?.link_speed) || "--";
+      const _placedLabelBoxes = [];
+      const _registerLabelBox = (x, y, w, h, pad = 2) => {
+        _placedLabelBoxes.push({ x1: x - pad, y1: y - pad, x2: x + w + pad, y2: y + h + pad });
+      };
+      const _placeNonOverlappingPillBox = (cx, cy, w, h, pad = 3) => {
+        const yOffs = [0, -18, 18, -36, 36];
+        const xOffs = [0, -28, 28, -54, 54];
+        for (let xi = 0; xi < xOffs.length; xi++) {
+          for (let yi = 0; yi < yOffs.length; yi++) {
+            const px = cx + xOffs[xi];
+            const py = cy + yOffs[yi];
+            const box = { x1: px - w / 2 - pad, y1: py - h / 2 - pad, x2: px + w / 2 + pad, y2: py + h / 2 + pad };
+            const hit = _placedLabelBoxes.some(b => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2));
+            if (!hit) {
+              _placedLabelBoxes.push(box);
+              return { x: px, y: py };
+            }
           }
         }
+        _registerLabelBox(cx - w / 2, cy - h / 2, w, h, pad);
+        return { x: cx, y: cy };
+      };
 
-        const childIp = edge.child?.ip || "";
-        const attrs = {
-          x: labelX,
-          y: midY + 3.5,
-          "text-anchor": "middle",
-          style: `font-size:7.5px; font-weight:800; font-family:var(--font-mono); fill:${conduitColor};`
+      function _renderLinkCapsule(cx, cy, labelText, strokeCol, isLayerDimmed, edgeFromId = '', edgeToId = '', extraClass = '') {
+        if (!labelText) return;
+        const cleanTxt = String(labelText).trim();
+        if (!cleanTxt) return;
+        const pillW = Math.max(24, Math.ceil(cleanTxt.length * 3.85 + 9));
+        const pillH = 12.5;
+        const placed = _placeNonOverlappingPillBox(cx, cy, pillW, pillH, 2);
+        const pillAttrs = {
+          class: `topo-edge-speed-pill ${extraClass} ${isLayerDimmed ? 'topo-dimmed' : ''}`.trim(),
+          "data-pill-kind": "linkrate"
         };
-        if (childIp) {
-          attrs["data-speed-ip"] = childIp;
-          attrs["data-fallback-speed"] = fallback;
+        if (edgeFromId) pillAttrs["data-edge-from"] = edgeFromId;
+        if (edgeToId) pillAttrs["data-edge-to"] = edgeToId;
+        const lblG = S.mk("g", pillAttrs, labelsLayer);
+        S.mk("rect", {
+          x: placed.x - pillW / 2,
+          y: placed.y - pillH / 2,
+          width: pillW,
+          height: pillH,
+          rx: pillH / 2,
+          ry: pillH / 2,
+          fill: topoTheme.cardBgSolid,
+          stroke: _topoHexToRgba(strokeCol, isLight ? 0.46 : 0.42),
+          "stroke-width": 0.8
+        }, lblG);
+        S.mk("text", {
+          x: placed.x,
+          y: placed.y + 2.35,
+          "text-anchor": "middle",
+          style: `font-size:5.8px; font-weight:700; font-family:var(--font-mono); fill:${strokeCol}; font-variant-numeric:tabular-nums;`
+        }, lblG).textContent = cleanTxt;
+      }
+
+      function renderEdgeSpeedPill(labelX, midY, edge, conduitColor, isLayerDimmed, edgeFromId = '', edgeToId = '') {
+        if (!prefs.showSpeeds || !edge || edge.type === "wifi_cluster") return;
+        let fallback = "";
+        if (edge.type === "usb_hub" || edge.type === "usb_storage") {
+          const sp = Number(edge.child?.speed_mbps || 0);
+          fallback = sp >= 1000 ? `${sp >= 10000 ? '10 Gbps' : '5 Gbps'}` : (sp > 0 ? `${Math.round(sp)} Mbps` : "USB");
+        } else {
+          const portSpeed = Number(edge.port?.speed_mbps || edge.child?.speed_mbps || edge.speed_mbps || 0);
+          if (portSpeed >= 1000) {
+            fallback = (portSpeed % 1000 === 0) ? `${portSpeed / 1000} Gbps` : `${(portSpeed / 1000).toFixed(1)} Gbps`;
+          } else if (portSpeed > 0) {
+            fallback = `${Math.round(portSpeed)} Mbps`;
+          } else {
+            fallback = _topoCompactLinkSpeed(edge.child?.linkSpeed || edge.port?.link_speed || edge.child?.bitrate) || "";
+          }
+        }
+        const edgeIp = edge.child?.ip || "";
+        const liveM = getDeviceSpeedMbps(edgeIp);
+        const displayTxt = liveM > 0 ? formatCompactEdgeRate(liveM, fallback || "--") : (fallback || "--");
+        const pillW = Math.max(30, Math.ceil(displayTxt.length * 3.7 + 10));
+        const pillH = 12.5;
+        const placed = _placeNonOverlappingPillBox(labelX, midY, pillW, pillH, 2);
+        const pillAttrs = { class: `topo-edge-speed-pill ${isLayerDimmed ? 'topo-dimmed' : ''}`, "data-pill-kind": "speed" };
+        if (edgeFromId) pillAttrs["data-edge-from"] = edgeFromId;
+        if (edgeToId) pillAttrs["data-edge-to"] = edgeToId;
+        const lblG = S.mk("g", pillAttrs, labelsLayer);
+        S.mk("rect", {
+          x: placed.x - pillW / 2,
+          y: placed.y - pillH / 2,
+          width: pillW,
+          height: pillH,
+          rx: pillH / 2,
+          ry: pillH / 2,
+          fill: topoTheme.cardBgSolid,
+          stroke: _topoHexToRgba(conduitColor, isLight ? 0.46 : 0.44),
+          "stroke-width": 0.8
+        }, lblG);
+
+        const attrs = {
+          x: placed.x,
+          y: placed.y + 2.35,
+          "text-anchor": "middle",
+          style: `font-size:5.6px; font-weight:700; font-family:var(--font-mono); fill:${conduitColor}; font-variant-numeric:tabular-nums;`
+        };
+        if (edgeIp) {
+          attrs["data-speed-ip"] = edgeIp;
+          attrs["data-fallback-speed"] = fallback || "--";
         }
         const tSpd = S.mk("text", attrs, lblG);
-        tSpd.textContent = formatCompactEdgeRate(getDeviceSpeedMbps(childIp), fallback);
+        tSpd.textContent = displayTxt;
       }
 
       let globalMinX = rtrCenterX - 100;
@@ -4455,20 +5359,30 @@ export function buildUsbBwSvg() {
       let usbWanCableSpec = null;
       let rootUsbSocketPos = null;
 
-      // Detect USB standard: USB 3.0 (5Gbps) or USB 2.0 (480Mbps)
-      let isUsb3 = true;
-      let usbWireSpeed = "5Gbps";
+      // Detect USB standard from bus speed, but display REAL netdev link speed (never fake 5Gbps bus max)
+      let isUsb3 = false;
+      let usbWireSpeed = "Offline";
       const rtrUsb = d.router && d.router.usb;
       const usbDev = Array.isArray(d.usb_devices) && d.usb_devices[0];
-      const spd = (rtrUsb && rtrUsb.speed_mbps) || (usbDev && usbDev.speed_mbps) || (isUsbWanConn ? 5000 : 0);
-      if (spd > 0 && spd < 1000) {
-        isUsb3 = false;
-        usbWireSpeed = "480Mbps";
-      } else if (spd >= 1000) {
+      const busSpd = Number((rtrUsb && rtrUsb.speed_mbps) || (usbDev && usbDev.bus_speed_mbps) || (usbDev && usbDev.speed_mbps) || 0);
+      const realLinkSpd = Number(
+        (usbDev && usbDev.link_speed_mbps) ||
+        (rtrUsb && rtrUsb.link_speed_mbps) ||
+        ((d.network?.uplink?.mode === 'usb_tether' && d.network?.uplink?.speed_mbps) ? d.network.uplink.speed_mbps : 0) ||
+        0
+      );
+      if (busSpd >= 1000) {
         isUsb3 = true;
-        usbWireSpeed = "5Gbps";
-      } else {
+      } else if (busSpd > 0) {
         isUsb3 = false;
+      } else if (isUsbWanConn) {
+        isUsb3 = realLinkSpd >= 1000;
+      }
+      if (realLinkSpd > 0) {
+        usbWireSpeed = realLinkSpd >= 1000 ? `${+(realLinkSpd / 1000).toFixed(2)}Gbps` : `${Math.round(realLinkSpd)}Mbps`;
+      } else if (busSpd > 0) {
+        usbWireSpeed = isUsb3 ? "USB 3.0" : "USB 2.0";
+      } else {
         usbWireSpeed = "Offline";
       }
       const usbStyle = getUsbThemeStyle(isUsb3 ? "usb3" : "usb2", isLight);
@@ -4487,10 +5401,14 @@ export function buildUsbBwSvg() {
         globalMinX = Math.min(globalMinX, wanX);
         globalMaxX = Math.max(globalMaxX, wanX + wanW);
 
-        // WAN conduit is consistently Blue; LAN conduits are Yellow
-        const wanWireCol = isLight ? '#2563eb' : '#38bdf8';
+        // Harmonious WAN conduit color: amber/gold for high-speed USB3/1G primary, emerald for standard active WAN, cyan for Wi-Fi repeater
+        const liveWanTotalSpeed = Math.max(0, Number(window._currentRxMbps) || 0) + Math.max(0, Number(window._currentTxMbps) || 0);
+        const wanWireCol = isRepeaterActive
+          ? topoTheme.edgeCyan
+          : (isUsbActiveWan && isUsb3 ? topoTheme.edgeAmber : topoTheme.edgeEmerald);
         const isAnim = (prefs.animMode === 'flowing' || !prefs.animMode);
         const isGlow = (prefs.animMode === 'glow');
+        _registerFocusEdge('wan-uplink', 'root');
         if (isUsbActiveWan) {
           usbWanCableSpec = {
             startX: wanX + wanW - 22,
@@ -4498,35 +5416,39 @@ export function buildUsbBwSvg() {
             color: wanWireCol,
             isAnim,
             isGlow,
+            speedMbps: liveWanTotalSpeed,
             speedLabel: usbWireSpeed !== 'Offline' ? (isUsb3 ? 'USB 3.0' : 'USB 2.0') : 'USB'
           };
         } else {
           const dWanTrunk = `M ${rtrCenterX} ${wanY + wanH} L ${rtrCenterX} ${rootY}`;
-          S.mk("path", {
-            class: "base",
-            d: dWanTrunk,
-            stroke: wanWireCol,
-            "stroke-width": 2.2,
-            fill: "none",
-            style: "opacity:0.9;"
-          }, edgesLayer);
-
-          // Smooth continuous glowing light-pulse stream ON TOP of solid WAN uplink
-          if (_qCaps.allowGlow && (isGlow || isAnim)) {
+          if (!isLight && _qCaps.allowGlow && (isGlow || isAnim)) {
             S.mk("path", {
+              "data-edge-from": "wan-uplink",
+              "data-edge-to": "root",
               d: dWanTrunk,
               stroke: wanWireCol,
-              "stroke-width": 5.2,
+              "stroke-width": 4.8,
               fill: "none",
-              style: `opacity:${isLight ? '0.10' : '0.14'};`
-            }, edgesLayer);
+              style: "opacity:0.12;"
+            }, edgeGlowsLayer);
           }
+            S.mk("path", {
+              class: "base",
+              "data-edge-from": "wan-uplink",
+              "data-edge-to": "root",
+              d: dWanTrunk,
+              stroke: wanWireCol,
+              "stroke-width": calcSpeedFlowWidth(liveWanTotalSpeed, isLight, rootWanTel?.speed_mbps || 0).toFixed(2),
+              fill: "none",
+              style: isLight ? "opacity:0.95;" : "opacity:0.94;"
+            }, edgeBaseLayer);
+          _addEdgeHit(dWanTrunk, 'wan-uplink', 'root');
+
           if (isAnim) {
-            _addEdgeFlowBeads(edgesLayer, dWanTrunk, wanWireCol, { r: 2.35, opacity: isLight ? 0.92 : 0.98, coreColor: '#ffffff', packets: _qCaps.maxPackets });
-            _addEdgeFlowBeads(edgesLayer, dWanTrunk, isLight ? '#059669' : '#34d399', { reverse: true, r: 1.95, delay: '-0.45s', opacity: isLight ? 0.88 : 0.95, coreColor: '#ffffff', packets: Math.min(2, _qCaps.maxPackets) });
+            _addEdgeFlowBeads(edgeFlowLayer, dWanTrunk, wanWireCol, { r: 2.2, opacity: isLight ? 0.9 : 0.96, coreColor: '#ffffff', speedMbps: liveWanTotalSpeed, edgeFrom: 'wan-uplink', edgeTo: 'root' });
+            _addEdgeFlowBeads(edgeFlowLayer, dWanTrunk, isLight ? '#0284c7' : '#38bdf8', { reverse: true, r: 1.8, delay: '-0.45s', opacity: isLight ? 0.82 : 0.9, coreColor: '#ffffff', speedMbps: liveWanTotalSpeed, edgeFrom: 'wan-uplink', edgeTo: 'root' });
           }
         }
-        const liveWanTotalSpeed = Math.max(0, Number(window._currentRxMbps) || 0) + Math.max(0, Number(window._currentTxMbps) || 0);
 
         const repInfo = d.repeater || d.topology_layers?.tree?.repeater_uplink || {};
         const cacheNet = window._lastDataCache?.network || {};
@@ -4618,94 +5540,87 @@ export function buildUsbBwSvg() {
           }, false, e);
         };
 
-        S.mk("rect", {
-          x: wanX,
-          y: wanY,
-          width: wanW,
-          height: wanH,
-          rx: 11,
-          ry: 11,
+        _bindFocusNode(wanG, 'wan-uplink');
+        _drawGlassCardShell(wanG, wanX, wanY, wanW, wanH, 14, {
           fill: topoTheme.cardBg,
-          stroke: topoTheme.cardBorder,
-          "stroke-width": 1.3,
-          style: `filter:${topoTheme.cardShadow};`
-        }, wanG);
+          stroke: _topoHexToRgba(wanWireCol, isLight ? 0.28 : 0.34),
+          strokeWidth: 1.1
+        });
 
         // Detect connected USB device type: mobile phone vs storage/pendrive
         const uDev = usbWanDev || {};
         const isStorageDev = (uDev.device_type === "storage" || uDev.device_type === "ssd" || uDev.device_type === "pendrive" || uDev.has_storage) && !uDev.has_tethering;
 
-        // Fixed icon container box on the left side of WAN card
-        const wanIconBoxX = wanX + 7;
-        const wanIconBoxY = wanY + (isUsbActiveWan ? 7 : 8);
-        const wanIconBoxW = isUsbActiveWan ? 26 : 24;
-        const wanIconBoxH = isUsbActiveWan ? 26 : 24;
+        // Sleek icon container box on the left side of WAN card
+        const wanIconBoxX = wanX + 9;
+        const wanIconBoxY = wanY + (isUsbActiveWan ? 8 : 9);
+        const wanIconBoxW = 26;
+        const wanIconBoxH = 26;
         S.mk("rect", {
           x: wanIconBoxX,
           y: wanIconBoxY,
           width: wanIconBoxW,
           height: wanIconBoxH,
-          rx: 6,
-          ry: 6,
-          fill: isLight ? "rgba(0,0,0,0.03)" : "rgba(255,255,255,0.04)"
+          rx: 8,
+          ry: 8,
+          fill: _topoHexToRgba(wanWireCol, isLight ? 0.09 : 0.14),
+          stroke: _topoHexToRgba(wanWireCol, isLight ? 0.20 : 0.26),
+          "stroke-width": 0.75
         }, wanG);
 
         if (isUsbActiveWan) {
-          drawMobilePhoneIcon(wanIconBoxX + wanIconBoxW / 2, wanIconBoxY + wanIconBoxH / 2, "#38bdf8", wanG);
+          drawMobilePhoneIcon(wanIconBoxX + wanIconBoxW / 2, wanIconBoxY + wanIconBoxH / 2, wanWireCol, wanG);
         } else if (isRepeaterActive) {
-          drawWifiAntennaIcon(wanIconBoxX + wanIconBoxW / 2, wanIconBoxY + wanIconBoxH / 2, "#38bdf8", wanG);
+          drawWifiAntennaIcon(wanIconBoxX + wanIconBoxW / 2, wanIconBoxY + wanIconBoxH / 2, wanWireCol, wanG);
         } else {
-          drawSwitchIcon(wanIconBoxX + wanIconBoxW / 2, wanIconBoxY + wanIconBoxH / 2, "#0284c7", wanG);
+          drawSwitchIcon(wanIconBoxX + wanIconBoxW / 2, wanIconBoxY + wanIconBoxH / 2, wanWireCol, wanG);
         }
 
-        const textStartX = wanX + wanIconBoxW + 13;
+        const textStartX = wanX + wanIconBoxW + 17;
 
         // WAN Title on top row
         const tWanTitle = S.mk("text", {
           x: textStartX,
-          y: wanY + 16,
-          style: `font-size:8.3px; font-weight:800; font-family:var(--font-mono); fill:${topoTheme.textMain};`
+          y: wanY + 18,
+          style: `font-size:8.6px; font-weight:700; font-family:var(--font-family); fill:${topoTheme.textMain}; letter-spacing:-0.01em;`
         }, wanG);
         tWanTitle.textContent = wanTitleStr;
 
         // WAN IP + real negotiated link rate directly below label
         const tWanIp = S.mk("text", {
           x: textStartX,
-          y: wanY + 28,
-          style: `font-size:7.3px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMuted};`
+          y: wanY + 30,
+          style: `font-size:7.3px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMuted}; font-variant-numeric:tabular-nums;`
         }, wanG);
         const _wanRateLabel = isUsbActiveWan ? (usbWireSpeed !== "Offline" ? usbWireSpeed : "") : wanLinkBadge;
-        tWanIp.textContent = _wanRateLabel ? `${effectiveWanIp} • ${_wanRateLabel}` : effectiveWanIp;
+        tWanIp.textContent = _wanRateLabel ? `${effectiveWanIp} · ${_wanRateLabel}` : effectiveWanIp;
 
-        // Live measured total speed + RX/TX breakdown on the right
-        // When only a single USB tethering uplink is active, show speed ONLY on the router node (avoid duplicate readout).
-        const _usbNetDevCount = Array.isArray(d.usb_devices) ? d.usb_devices.filter(isUsbNetworkDevice).length : 0;
-        const _hideWanCardSpeed = isUsbActiveWan && _usbNetDevCount <= 1;
-        if (!_hideWanCardSpeed) {
+        // Live measured total speed + RX/TX breakdown on the right (always visible for active WAN including USB tethering)
+        {
           const liveSpeedStr = formatTopoSpeed(liveWanTotalSpeed);
           const liveRxTxStr = formatCompactRxTxLine(window._currentRxMbps, window._currentTxMbps);
-          const softDarkSpeedColor = isLight ? "#334155" : "#94a3b8";
+          const softDarkSpeedColor = isLight ? "#0f172a" : "#e2e8f0";
 
           const tWanSpd = S.mk("text", {
             id: "topoWanSpeedText",
-            x: wanX + wanW - 14,
-            y: wanY + 17.5,
+            x: wanX + wanW - 18,
+            y: wanY + 18.5,
             "text-anchor": "end",
-            style: `font-size:8.6px; font-weight:800; font-family:var(--font-mono); fill:${softDarkSpeedColor};`
+            style: `font-size:8.8px; font-weight:700; font-family:var(--font-mono); fill:${softDarkSpeedColor}; font-variant-numeric:tabular-nums;`
           }, wanG);
           tWanSpd.textContent = liveSpeedStr;
 
           const tWanRxTx = S.mk("text", {
             id: "topoWanRxTxText",
-            x: wanX + wanW - 14,
-            y: wanY + 28.5,
+            x: wanX + wanW - 18,
+            y: wanY + 29.5,
             "text-anchor": "end",
-            style: `font-size:6.8px; font-weight:700; font-family:var(--font-mono); fill:${topoTheme.textDim};`
+            style: `font-size:6.8px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textDim}; font-variant-numeric:tabular-nums;`
           }, wanG);
           tWanRxTx.textContent = liveRxTxStr;
         }
 
-        // Detailed USB Mobile Telemetry Badges Row (OS + SDK, Battery %, Cellular Signal & Operator)
+        // Detailed USB Mobile Telemetry Badges Row (OS + SDK, Battery %, Carrier & Live Signal Bars)
         if (isUsbActiveWan && !isStorageDev) {
           const osStr = mobInfo.os ? String(mobInfo.os).trim() : '';
           const sdkStr = mobInfo.sdk ? String(mobInfo.sdk).trim() : '';
@@ -4718,21 +5633,21 @@ export function buildUsbBwSvg() {
           const cellBars = cellObj.bars != null ? Math.max(0, Math.min(4, Number(cellObj.bars))) : null;
           const cellRsrp = cellObj.rsrp_dbm != null ? Number(cellObj.rsrp_dbm) : null;
 
-          const badgeY = wanY + 41;
+          const badgeY = wanY + 42;
           const badgeH = 22;
-          const chipFill = isLight ? "rgba(15,23,42,0.04)" : "rgba(255,255,255,0.05)";
-          const chipStroke = isLight ? "rgba(15,23,42,0.10)" : "rgba(255,255,255,0.10)";
-          let curChipX = wanX + 7;
+          const chipFill = isLight ? "rgba(15,23,42,0.038)" : "rgba(255,255,255,0.045)";
+          const chipStroke = isLight ? "rgba(15,23,42,0.08)" : "rgba(255,255,255,0.085)";
+          let curChipX = wanX + 9;
 
           const drawWanBadgeChip = (w, drawFn) => {
-            if (curChipX + w > wanX + wanW - 7) return;
+            if (curChipX + w > wanX + wanW - 9) return;
             S.mk("rect", {
               x: curChipX,
               y: badgeY,
               width: w,
               height: badgeH,
-              rx: 6,
-              ry: 6,
+              rx: 7,
+              ry: 7,
               fill: chipFill,
               stroke: chipStroke,
               "stroke-width": 0.75
@@ -4742,34 +5657,33 @@ export function buildUsbBwSvg() {
           };
 
           // 1. Android Version & SDK chip
-          const osChipW = Math.min(112, Math.max(66, Math.round(osBadgeTxt.length * 5.0 + 18)));
+          const osChipW = Math.min(110, Math.max(66, Math.round(osBadgeTxt.length * 4.9 + 18)));
           drawWanBadgeChip(osChipW, (cx, cy, cw, ch) => {
-            drawAdbIconSmall(cx + 11, cy + ch / 2, "#38bdf8", wanG, 0.6);
+            drawAdbIconSmall(cx + 11, cy + ch / 2, topoTheme.edgeCyan, wanG, 0.58);
             S.mk("text", {
               x: cx + 20,
               y: cy + 14,
-              style: `font-size:7.1px; font-weight:700; font-family:var(--font-mono); fill:${topoTheme.textMain};`
+              style: `font-size:6.9px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMain}; font-variant-numeric:tabular-nums;`
             }, wanG).textContent = osBadgeTxt;
           });
 
           // 2. Battery % chip
-          const battCol = battLvl == null ? topoTheme.textMuted : (battLvl <= 20 ? '#ef4444' : (battLvl <= 45 ? '#f59e0b' : '#10b981'));
+          const battCol = battLvl == null ? topoTheme.textMuted : (battLvl <= 20 ? '#fb7185' : (battLvl <= 45 ? '#f59e0b' : '#10b981'));
           const battTxt = battLvl != null ? `${battLvl}%${battCharging ? '⚡' : ''}` : 'PWR --';
-          const battChipW = Math.max(46, Math.round(battTxt.length * 5.2 + 20));
+          const battChipW = Math.max(46, Math.round(battTxt.length * 5.1 + 21));
           drawWanBadgeChip(battChipW, (cx, cy, cw, ch) => {
-            // Mini battery glyph
-            S.mk("rect", { x: cx + 6, y: cy + 7.5, width: 10, height: 6.5, rx: 1.2, fill: "none", stroke: battCol, "stroke-width": 1.0 }, wanG);
-            S.mk("rect", { x: cx + 16, y: cy + 9.2, width: 1.4, height: 3, rx: 0.4, fill: battCol }, wanG);
+            S.mk("rect", { x: cx + 6, y: cy + 7.7, width: 10, height: 6.4, rx: 1.5, fill: "none", stroke: battCol, "stroke-width": 0.95 }, wanG);
+            S.mk("rect", { x: cx + 16.2, y: cy + 9.4, width: 1.3, height: 3, rx: 0.4, fill: battCol }, wanG);
             const fillW = battLvl != null ? Math.max(1.5, Math.round((battLvl / 100) * 7.6)) : 4;
-            S.mk("rect", { x: cx + 7.2, y: cy + 8.7, width: fillW, height: 4.1, rx: 0.6, fill: battCol }, wanG);
+            S.mk("rect", { x: cx + 7.2, y: cy + 8.9, width: fillW, height: 4.0, rx: 0.7, fill: battCol }, wanG);
             S.mk("text", {
-              x: cx + 20,
+              x: cx + 20.5,
               y: cy + 14,
-              style: `font-size:7.1px; font-weight:800; font-family:var(--font-mono); fill:${battCol};`
+              style: `font-size:6.9px; font-weight:700; font-family:var(--font-mono); fill:${battCol}; font-variant-numeric:tabular-nums;`
             }, wanG).textContent = battTxt;
           });
 
-          // 3. SIM / Cellular Signal chip (fills remaining row cleanly)
+          // 3. Carrier & live cellular signal bars chip
           let shortCellNet = cellNet;
           if (/5G\s+Standalone/i.test(shortCellNet) || /NR_SA/i.test(shortCellNet)) shortCellNet = '5G NR';
           else if (/5G\s+NSA|NR_NSA/i.test(shortCellNet)) shortCellNet = '5G NSA';
@@ -4780,9 +5694,8 @@ export function buildUsbBwSvg() {
           if (shortCellOp) simLabelParts.push(shortCellOp.length > 8 ? shortCellOp.substring(0, 8) : shortCellOp);
           if (cellRsrp != null && !isNaN(cellRsrp)) simLabelParts.push(`${cellRsrp}dBm`);
           const simText = simLabelParts.length > 0 ? simLabelParts.join(' · ') : 'Cellular';
-          const remW = Math.max(60, (wanX + wanW - 7) - curChipX);
+          const remW = Math.max(60, (wanX + wanW - 9) - curChipX);
           drawWanBadgeChip(remW, (cx, cy, cw, ch) => {
-            // 4 cellular signal bars SVG
             const bars = cellBars != null ? cellBars : 3;
             for (let b = 0; b < 4; b++) {
               const bh = 2.6 + b * 1.9;
@@ -4793,8 +5706,8 @@ export function buildUsbBwSvg() {
                 y: by,
                 width: 1.8,
                 height: bh,
-                rx: 0.5,
-                fill: b < bars ? "#10b981" : (isLight ? "rgba(15,23,42,0.18)" : "rgba(255,255,255,0.18)")
+                rx: 0.6,
+                fill: b < bars ? topoTheme.edgeEmerald : (isLight ? "rgba(15,23,42,0.16)" : "rgba(255,255,255,0.16)")
               }, wanG);
             }
             const maxChars = Math.max(8, Math.floor((cw - 22) / 4.35));
@@ -4802,17 +5715,25 @@ export function buildUsbBwSvg() {
             S.mk("text", {
               x: cx + 20,
               y: cy + 14,
-              style: `font-size:6.8px; font-weight:700; font-family:var(--font-mono); fill:${topoTheme.textMain};`
+              style: `font-size:6.8px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMain}; font-variant-numeric:tabular-nums;`
             }, wanG).textContent = trimmedSim;
           });
         }
 
-        // Soft pulse online dot at top-right (r: 1.8)
+        // Small emerald status pulse dot inset cleanly away from rounded corner
         S.mk("circle", {
-          cx: wanX + wanW - 8,
-          cy: wanY + 7.5,
-          r: 1.8,
-          class: "topo-pulse-dot",
+          cx: wanX + wanW - 14,
+          cy: wanY + 13,
+          r: 1.75,
+          class: "topo-wan-pulse-ring",
+          fill: "none",
+          stroke: "#10b981",
+          "stroke-width": 0.9
+        }, wanG);
+        S.mk("circle", {
+          cx: wanX + wanW - 14,
+          cy: wanY + 13,
+          r: 1.6,
           fill: "#10b981"
         }, wanG);
       }
@@ -4866,22 +5787,14 @@ export function buildUsbBwSvg() {
           devG.onclick = (e) => {
             showTopoNodeDetail(dev, false, e);
           };
+          _bindFocusNode(devG, nodeId);
 
-          S.mk("rect", {
-            x: devBoxX,
-            y: l.y,
-            width: devW,
-            height: devH,
-            rx: 10,
-            ry: 10,
+          _drawGlassCardShell(devG, devBoxX, l.y, devW, devH, 11, {
             fill: topoTheme.cardBg,
             stroke: isNodeOnline ? topoTheme.cardBorder : topoTheme.cardBorderIdle,
-            "stroke-width": 1.0,
-            style: isNodeOnline ? "" : "opacity:0.75;"
-          }, devG);
-          if (isNodeOnline) {
-            S.mk("rect", { x: devBoxX + 1.5, y: l.y + 9, width: 2.2, height: Math.max(10, devH - 18), rx: 1.1, fill: devColor, style: "opacity:0.85;" }, devG);
-          }
+            strokeWidth: 0.95,
+            opacity: isNodeOnline ? 1 : 0.72
+          });
 
           const iconBoxX = devBoxX + 8;
           const iconBoxY = l.y + (devH - 26) / 2;
@@ -4890,13 +5803,13 @@ export function buildUsbBwSvg() {
             y: iconBoxY,
             width: 26,
             height: 26,
-            rx: 7,
-            ry: 7,
-            fill: isLight ? `${devColor}14` : `${devColor}1A`,
-            stroke: isNodeOnline ? `${devColor}38` : topoTheme.cardBorderIdle,
+            rx: 8,
+            ry: 8,
+            fill: topoTheme.iconTileBg,
+            stroke: topoTheme.iconTileBorder,
             "stroke-width": 0.75
           }, devG);
-          drawLanClientDeviceIcon(iconBoxX + 13, iconBoxY + 13, { ...devClass, color: isNodeOnline ? devColor : topoTheme.textDim }, devG);
+          drawLanClientDeviceIcon(iconBoxX + 13, iconBoxY + 13, { ...devClass, color: (!isNodeOnline || devClass.type === 'unknown') ? topoTheme.textMuted : topoTheme.iconMono }, devG);
 
           const textStartX = devBoxX + 41;
           let devName = resolveDeviceDisplayName(dev);
@@ -4911,7 +5824,7 @@ export function buildUsbBwSvg() {
             x: textStartX,
             y: isCompact ? (l.y + devH / 2 + 3.5) : (l.y + 17.5),
             "clip-path": `url(#${devIpClipId})`,
-            style: `font-size:9.8px; font-weight:700; font-family:var(--font-family); fill:${isNodeOnline ? topoTheme.textMain : topoTheme.textDim};`
+            style: `font-size:9.6px; font-weight:600; font-family:var(--font-family); fill:${isNodeOnline ? topoTheme.textMain : topoTheme.textDim}; letter-spacing:-0.01em;`
           }, devG).textContent = devName;
 
           if (!isCompact) {
@@ -4920,30 +5833,30 @@ export function buildUsbBwSvg() {
             const shortLeafIp = rawLeafIp.length > leafIpLimit ? (rawLeafIp.substring(0, leafIpLimit - 1) + "\u2026") : rawLeafIp;
             S.mk("text", {
               x: textStartX,
-              y: l.y + 30.5,
+              y: l.y + 30.2,
               "clip-path": `url(#${devIpClipId})`,
-              style: `font-size:7.6px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMuted};`
+              style: `font-size:7.4px; font-weight:500; font-family:var(--font-mono); fill:${topoTheme.textMuted}; font-variant-numeric:tabular-nums;`
             }, devG).textContent = shortLeafIp;
             if (devBytesTxt || devSiteTxt) {
               S.mk("text", {
-                x: devBoxX + devW - 7,
-                y: l.y + 30.5,
+                class: "topo-lod-detail",
+                x: devBoxX + devW - 8,
+                y: l.y + 30.2,
                 "text-anchor": "end",
-                style: `font-size:6.3px; font-weight:700; font-family:var(--font-mono); fill:${devColor};`
+                style: `font-size:6.3px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textDim}; font-variant-numeric:tabular-nums;`
               }, devG).textContent = devBytesTxt || devSiteTxt;
             }
           }
 
           const isDevBlocked = (typeof S.blockedIps !== 'undefined' && S.blockedIps.has(dev.ip)) || !!dev.blocked;
-          const devStatusCol = isDevBlocked ? "#ef4444" : (isNodeOnline ? "#10b981" : (isLight ? "#94a3b8" : "#52525b"));
+          const devStatusCol = isDevBlocked ? "#fb7185" : (isNodeOnline ? "#10b981" : (isLight ? "#94a3b8" : "#475569"));
           if (isNodeOnline && !isDevBlocked) {
-            S.mk("circle", { cx: devBoxX + devW - 8, cy: l.y + 8, r: 4.2, fill: "rgba(16,185,129,0.18)" }, devG);
+            S.mk("circle", { cx: devBoxX + devW - 10.5, cy: l.y + 10.5, r: 2.7, fill: "rgba(16,185,129,0.22)" }, devG);
           }
           S.mk("circle", {
-            cx: devBoxX + devW - 8,
-            cy: l.y + 8,
-            r: 2.2,
-            class: (isNodeOnline && !isDevBlocked) ? "topo-pulse-dot" : "",
+            cx: devBoxX + devW - 10.5,
+            cy: l.y + 10.5,
+            r: 1.45,
             fill: devStatusCol
           }, devG);
 
@@ -4967,32 +5880,28 @@ export function buildUsbBwSvg() {
           storG.onclick = (e) => {
             showTopoNodeDetail(node, false, e);
           };
+          _bindFocusNode(storG, nodeId);
 
-          S.mk("rect", {
-            x: storX,
-            y: storY,
-            width: storW,
-            height: storH,
-            rx: 10,
-            ry: 10,
+          _drawGlassCardShell(storG, storX, storY, storW, storH, 12, {
             fill: topoTheme.cardBg,
             stroke: topoTheme.cardBorder,
-            "stroke-width": 1.25,
-            style: `filter:${topoTheme.cardShadow};`
-          }, storG);
+            strokeWidth: 1.0
+          });
 
-          const iconBoxX = storX + 6;
-          const iconBoxY = storY + 6;
+          const iconBoxX = storX + 8;
+          const iconBoxY = storY + (storH - 26) / 2;
           S.mk("rect", {
             x: iconBoxX,
             y: iconBoxY,
             width: 26,
             height: 26,
-            rx: 5,
-            ry: 5,
-            fill: isLight ? "rgba(192, 132, 252, 0.08)" : "rgba(192, 132, 252, 0.12)"
+            rx: 8,
+            ry: 8,
+            fill: _topoHexToRgba(topoTheme.edgeViolet, isLight ? 0.09 : 0.14),
+            stroke: _topoHexToRgba(topoTheme.edgeViolet, isLight ? 0.20 : 0.28),
+            "stroke-width": 0.75
           }, storG);
-          drawPendriveIcon(iconBoxX + 13, iconBoxY + 13, "#c084fc", storG);
+          drawPendriveIcon(iconBoxX + 13, iconBoxY + 13, topoTheme.edgeViolet, storG);
 
           const textX = storX + 38;
           let storTitle = node.name || "USB storage";
@@ -5013,10 +5922,9 @@ export function buildUsbBwSvg() {
           }, storG).textContent = storSub;
 
           S.mk("circle", {
-            cx: storX + storW - 6,
-            cy: storY + 6,
-            r: 2.0,
-            class: "topo-pulse-dot",
+            cx: storX + storW - 11,
+            cy: storY + 11,
+            r: 1.45,
             fill: "#10b981"
           }, storG);
           return;
@@ -5039,34 +5947,31 @@ export function buildUsbBwSvg() {
           hubG.onclick = (e) => {
             showTopoNodeDetail(node, false, e);
           };
+          _bindFocusNode(hubG, nodeId);
 
-          // Outer Hub Card Body
-          S.mk("rect", {
-            x: hubX,
-            y: hubY,
-            width: hubW,
-            height: hubH,
-            rx: 7,
-            ry: 7,
+          // Elevated glass Hub Card body
+          const hubCol = isUsb3 ? topoTheme.edgeAmber : topoTheme.edgeCyan;
+          _drawGlassCardShell(hubG, hubX, hubY, hubW, hubH, 14, {
             fill: topoTheme.cardBg,
-            stroke: usbStyle.lineStroke || "#0284c7",
-            "stroke-width": 1.4,
-            style: `filter:${topoTheme.cardShadow};`
-          }, hubG);
+            stroke: _topoHexToRgba(hubCol, isLight ? 0.28 : 0.34),
+            strokeWidth: 1.05
+          });
 
           // Hub Icon Box
-          const iconBoxX = hubX + 6;
+          const iconBoxX = hubX + 7;
           const iconBoxY = hubY + 6;
           S.mk("rect", {
             x: iconBoxX,
             y: iconBoxY,
-            width: 22,
-            height: 22,
-            rx: 4,
-            ry: 4,
-            fill: isLight ? "rgba(2, 132, 199, 0.08)" : "rgba(56, 189, 248, 0.12)"
+            width: 24,
+            height: 24,
+            rx: 7,
+            ry: 7,
+            fill: _topoHexToRgba(hubCol, isLight ? 0.09 : 0.14),
+            stroke: _topoHexToRgba(hubCol, isLight ? 0.20 : 0.26),
+            "stroke-width": 0.75
           }, hubG);
-          drawHubIcon(iconBoxX + 11, iconBoxY + 11, usbStyle.lineStroke || "#0284c7", hubG);
+          drawHubIcon(iconBoxX + 12, iconBoxY + 12, hubCol, hubG);
 
           // Hub Title & Speed Subtitle
           const textX = hubX + 34;
@@ -5084,10 +5989,9 @@ export function buildUsbBwSvg() {
           }, hubG).textContent = `${node.ports || 4}-Port Hub • ${spdText}`;
 
           S.mk("circle", {
-            cx: hubX + hubW - 8,
-            cy: hubY + 10,
-            r: 2.2,
-            class: "topo-pulse-dot",
+            cx: hubX + hubW - 12,
+            cy: hubY + 12,
+            r: 1.5,
             fill: "#10b981"
           }, hubG);
 
@@ -5151,8 +6055,16 @@ export function buildUsbBwSvg() {
             }, pillG).textContent = pLabel;
           });
 
-          // Render Downstream Child Nodes attached to Hub ports (e.g. Pendrive Disk 2.0 on Port 3)
+          // Render Downstream Child Nodes attached to Hub ports using collision-free track allocator
           if (l.children && l.children.length > 0) {
+            const hubTopBusY = hubY + hubH + TOPO_TOP_STUB;
+            const hubItems = l.children.map((c, edgeIdx) => {
+              const pIdx = c.port_idx || 3;
+              const pMeta = portCenters[pIdx] || { x: hubX + hubW / 2, y: hubY + hubH, verCol: '#c084fc' };
+              return { idx: edgeIdx, sx: pMeta.x, sy: hubY + hubH, cx: c.child._layout.centerX, cy: c.child._layout.topY };
+            });
+            const hubAlloc = _allocateEdgeTracks(hubItems, hubTopBusY, TOPO_MIN_TRACK_GAP);
+
             l.children.forEach((c, edgeIdx) => {
               const pIdx = c.port_idx || 3;
               const pMeta = portCenters[pIdx] || { x: hubX + hubW / 2, y: hubY + hubH, verCol: '#c084fc' };
@@ -5162,37 +6074,46 @@ export function buildUsbBwSvg() {
               const childY = c.child._layout.topY;
               const conduitColor = pMeta.verCol || '#c084fc';
 
-              const midY = startY + (childY - startY) * 0.5;
+              const midY = hubAlloc.laneYByIdx.get(edgeIdx) ?? (startY + (childY - startY) * 0.5);
               const dConduit = makeTopoEdgePath(startX, startY, childX, childY, midY, prefs.lineStyle);
+              const hubChildId = c.child.id || 'hub-child';
+              _registerFocusEdge(nodeId, hubChildId);
 
+              if (!isLight && _qCaps.allowGlow && (prefs.animMode === 'glow' || prefs.animMode === 'flowing')) {
+                S.mk("path", {
+                  "data-edge-from": nodeId,
+                  "data-edge-to": hubChildId,
+                  d: dConduit,
+                  stroke: conduitColor,
+                  "stroke-width": 4.2,
+                  fill: "none",
+                  style: "opacity:0.11;"
+                }, edgeGlowsLayer);
+              }
               // Downstream wire from Hub Port to Storage / Device
               S.mk("path", {
                 class: `base ${isLayerDimmed ? 'topo-dimmed' : ''}`,
                 "data-edge-from": nodeId,
-                "data-edge-to": c.child.id || 'hub-child',
+                "data-edge-to": hubChildId,
                 d: dConduit,
                 stroke: conduitColor,
-                "stroke-width": 1.8,
+                "stroke-width": 1.6,
                 fill: "none",
-                style: isLight ? "opacity:0.75;" : "opacity:0.9;"
-              }, edgesLayer);
-
-              if (prefs.animMode === 'glow' || prefs.animMode === 'flowing') {
-                S.mk("path", {
-                  d: dConduit,
-                  stroke: conduitColor,
-                  "stroke-width": 4.4,
-                  fill: "none",
-                  style: `opacity:${isLight ? '0.09' : '0.13'};`
-                }, edgesLayer);
+                style: isLight ? "opacity:0.80;" : "opacity:0.90;"
+              }, edgeBaseLayer);
+              _addEdgeHit(dConduit, nodeId, hubChildId);
+              if (prefs.showAnchors !== false) {
+                S.mk("circle", { "data-edge-from": nodeId, "data-edge-to": hubChildId, cx: startX, cy: startY, r: 1.9, fill: conduitColor, opacity: 0.85 }, edgeAnchorsLayer);
+                S.mk("circle", { "data-edge-from": nodeId, "data-edge-to": hubChildId, cx: childX, cy: childY, r: 1.9, fill: conduitColor, opacity: 0.85 }, edgeAnchorsLayer);
               }
               if (prefs.animMode === 'flowing') {
-                _addEdgeFlowBeads(edgesLayer, dConduit, conduitColor, { r: 2.1, opacity: isLight ? 0.9 : 0.98, coreColor: '#ffffff', packets: 2 });
-                _addEdgeFlowBeads(edgesLayer, dConduit, isLight ? '#059669' : '#34d399', { reverse: true, r: 1.8, delay: '-0.5s', opacity: isLight ? 0.85 : 0.94, coreColor: '#ffffff', packets: 1 });
+                const hubLiveSpd = getDeviceSpeedMbps(c.child?.ip);
+                _addEdgeFlowBeads(edgeFlowLayer, dConduit, conduitColor, { r: 2.0, opacity: isLight ? 0.88 : 0.96, coreColor: '#ffffff', speedMbps: hubLiveSpd, edgeFrom: nodeId, edgeTo: hubChildId });
+                _addEdgeFlowBeads(edgeFlowLayer, dConduit, isLight ? '#059669' : '#34d399', { reverse: true, r: 1.7, delay: '-0.5s', opacity: isLight ? 0.82 : 0.92, coreColor: '#ffffff', speedMbps: hubLiveSpd, edgeFrom: nodeId, edgeTo: hubChildId });
               }
 
               // Speed label on wire
-              renderEdgeSpeedPill((startX + childX) / 2, midY, c, conduitColor, isLayerDimmed);
+              renderEdgeSpeedPill((startX + childX) / 2, midY, c, conduitColor, isLayerDimmed, nodeId, hubChildId);
 
               // Recursively render child node!
               renderLayeredNode(c.child);
@@ -5221,27 +6142,28 @@ export function buildUsbBwSvg() {
           highlightPathToRoot(node);
           showTopoNodeDetail(node, false, e);
         };
+        _bindFocusNode(chassisG, nodeId);
 
-        S.mk("rect", {
-          x: rtrX,
-          y: l.y,
-          width: rtrW,
-          height: rtrH,
-          rx: 12,
-          ry: 12,
-          fill: topoTheme.cardBg,
-          stroke: isNodeOnline ? (isRoot ? topoTheme.borderActive : topoTheme.cardBorder) : topoTheme.cardBorderIdle,
-          "stroke-width": isRoot ? 1.5 : 1.25,
-          style: `filter:${topoTheme.cardShadow};`
-        }, chassisG);
-        S.mk("line", {
-          x1: rtrX + 14, y1: l.y + 0.9, x2: rtrX + rtrW - 14, y2: l.y + 0.9,
-          stroke: isLight ? "rgba(255,255,255,0.85)" : "rgba(255,255,255,0.10)",
-          "stroke-width": 0.9, "pointer-events": "none"
-        }, chassisG);
+        // Soft ambient radial glow behind the Core Gateway hero node (zero SVG <filter> cost!)
+        if (isRoot) {
+          S.mk("ellipse", {
+            cx: rtrX + rtrW / 2,
+            cy: l.y + rtrH / 2,
+            rx: Math.max(190, rtrW * 0.95),
+            ry: Math.max(108, rtrH * 1.48),
+            fill: "url(#topoGwAmbientGlow)",
+            "pointer-events": "none"
+          }, edgeGlowsLayer);
+        }
 
-        // Fixed 30px tinted squircle icon container
-        const rtrIconBoxX = rtrX + 8;
+        _drawGlassCardShell(chassisG, rtrX, l.y, rtrW, rtrH, isRoot ? 16 : 14, {
+          fill: isRoot ? topoTheme.heroBg : topoTheme.cardBg,
+          stroke: isNodeOnline ? (isRoot ? topoTheme.heroBorder : topoTheme.cardBorder) : topoTheme.cardBorderIdle,
+          strokeWidth: isRoot ? 1.35 : 1.05
+        });
+
+        // Fixed 30px rounded squircle icon container
+        const rtrIconBoxX = rtrX + 9;
         const rtrIconBoxY = l.y + 7;
         const rtrIconBoxW = 30;
         const rtrIconBoxH = 30;
@@ -5250,11 +6172,11 @@ export function buildUsbBwSvg() {
           y: rtrIconBoxY,
           width: rtrIconBoxW,
           height: rtrIconBoxH,
-          rx: 8,
-          ry: 8,
-          fill: isRoot ? topoTheme.accentSoft : topoTheme.cardBgAlt,
-          stroke: isRoot ? _topoHexToRgba(topoTheme.borderActive, isLight ? 0.34 : 0.42) : topoTheme.cardBorderIdle,
-          "stroke-width": 0.9
+          rx: 9,
+          ry: 9,
+          fill: isRoot ? _topoHexToRgba(_gwStatusCol, isLight ? 0.11 : 0.16) : topoTheme.iconTileBg,
+          stroke: isRoot ? _topoHexToRgba(_gwStatusCol, isLight ? 0.34 : 0.42) : topoTheme.iconTileBorder,
+          "stroke-width": 0.85
         }, chassisG);
 
         const rawNodeMode = isRoot
@@ -5263,115 +6185,214 @@ export function buildUsbBwSvg() {
         const modeMeta = getMaxnetModeMeta(rawNodeMode);
         const isMeshNode = (modeMeta.type === 'mesh_node');
         if (isMeshNode) {
-          drawMeshNodeIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, modeMeta.color, chassisG);
+          drawMeshNodeIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, topoTheme.edgeCyan, chassisG);
         } else if (isRoot) {
-          drawRouterBoxIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, topoTheme.borderActive, chassisG);
+          drawRouterBoxIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, _gwStatusCol, chassisG);
         } else if (isSwitch || modeMeta.type === 'bridge') {
-          drawSwitchIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, modeMeta.color || nodeLayerColor, chassisG);
+          drawSwitchIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, topoTheme.iconMono, chassisG);
         } else if (modeMeta.type === 'repeater' || modeMeta.type === 'wisp') {
-          drawWifiAntennaIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, modeMeta.color, chassisG);
+          drawWifiAntennaIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, topoTheme.edgeCyan, chassisG);
         } else {
-          drawRouterApIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, modeMeta.color || nodeLayerColor, chassisG);
+          drawRouterApIcon(rtrIconBoxX + 15, rtrIconBoxY + 15, topoTheme.edgeCyan, chassisG);
         }
 
-        // Router / Mesh Node Name on top row
+        // Router / Peer Node Name on top row (clipped cleanly clear of role badge pill so badges NEVER clip!)
+        const rawNodeShort = (!isRoot && !isSwitch) ? String((getMaxnetModeMeta(rawNodeMode)).short || '').trim() : '';
+        const badgePillW = rawNodeShort ? Math.max(26, Math.ceil(rawNodeShort.length * 4.95 + 12)) : 0;
+        const badgePillRight = rtrX + rtrW - 19;
+        const badgePillX = badgePillRight - badgePillW;
+        const titleMaxW = isRoot
+          ? Math.max(60, rtrW - 140)
+          : (rawNodeShort ? Math.max(48, badgePillX - (rtrX + 47) - 6) : Math.max(64, rtrW - 64));
+        const rtrTitleClipId = `clip_rtr_title_${String(nodeId).replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+        const rtrTitleClip = S.mk("clipPath", { id: rtrTitleClipId }, defs);
+        S.mk("rect", { x: rtrX + 46, y: l.y + 4, width: titleMaxW, height: 22 }, rtrTitleClip);
         const tTitle = S.mk("text", {
-          x: rtrX + 46,
+          ...(isRoot ? { id: "topoGwTitleText" } : {}),
+          x: rtrX + 47,
           y: l.y + 18.5,
-          style: `font-size:10.8px; font-weight:700; font-family:var(--font-family); fill:${topoTheme.textMain};`
+          "clip-path": `url(#${rtrTitleClipId})`,
+          style: `font-size:10.6px; font-weight:700; font-family:var(--font-family); fill:${isRoot ? _gwStatusCol : topoTheme.textMain}; letter-spacing:-0.015em;`
         }, chassisG);
-        let apTitle = isRoot ? ((window._lastDataCache && window._lastDataCache.router && window._lastDataCache.router.hostname) || node.name || "MAXNET") : (node.name || modeMeta.modelLabel);
-        if (apTitle.length > 14) apTitle = apTitle.substring(0, 13) + "…";
+        let apTitle = isRoot
+          ? (_gwInternetOk ? 'Connected' : 'Disconnected')
+          : (node.name || modeMeta.modelLabel);
+        const maxTitleChars = Math.max(7, Math.floor(titleMaxW / 6.0));
+        if (!isRoot && apTitle.length > maxTitleChars) apTitle = apTitle.substring(0, maxTitleChars - 1) + "…";
         tTitle.textContent = apTitle;
 
-        // Router / Peer Node IP & Mode on bottom row directly under label
-        const tIp = S.mk("text", {
-          x: rtrX + 46,
-          y: l.y + 31.5,
-          style: `font-size:8.4px; font-weight:600; font-family:var(--font-mono); fill:${isRoot ? topoTheme.textMuted : modeMeta.color};`
-        }, chassisG);
-        const rtrRawIp = (isRoot ? ((window._lastDataCache && window._lastDataCache.network && window._lastDataCache.network.lan_ip) || node.ip || (window.location && window.location.hostname) || "10.0.0.1") : (node.ip || "--"));
-        const rtrIp = String(rtrRawIp).split(/[\s,]+/)[0].replace(/\/\d+$/, '');
-        tIp.textContent = rtrIp;
+        // Core Gateway row 2: Ping readout (where IP used to be); Peer nodes: IP
+        if (isRoot) {
+          const pingLabel = _gwInternetOk
+            ? (_gwPingMs ? `Ping ${_gwPingMs} ms` : 'Ping --')
+            : 'No Internet';
+          const tGwPing = S.mk("text", {
+            id: "topoGwPingText",
+            x: rtrX + 47,
+            y: l.y + 31.5,
+            style: `font-size:8.0px; font-weight:600; font-family:var(--font-mono); fill:${_gwInternetOk ? topoTheme.textDim : _gwStatusCol}; font-variant-numeric:tabular-nums;`
+          }, chassisG);
+          tGwPing.textContent = pingLabel;
+        } else {
+          const tIp = S.mk("text", {
+            x: rtrX + 47,
+            y: l.y + 31.5,
+            style: `font-size:8.0px; font-weight:500; font-family:var(--font-mono); fill:${topoTheme.textDim}; font-variant-numeric:tabular-nums;`
+          }, chassisG);
+          const rtrRawIp = (node.ip || "--");
+          const rtrIp = String(rtrRawIp).split(/[\s,]+/)[0].replace(/\/\d+$/, '');
+          tIp.textContent = rtrIp;
+        }
 
-        // Combined Live Speed in Root Header or Mode Badge on downstream MAXNET/Switch nodes
+        // Core Gateway hero readout + live mini sparkline OR AP/Repeater semantic metric pills
         if (isRoot) {
           const spdG = S.mk("g", { class: "topo-router-combined-speed" }, chassisG);
-          const softDarkSpeedColor = isLight ? "#334155" : "#cbd5e1";
+          const heroSpdCol = isLight ? "#0f172a" : "#f8fafc";
           const tSpdVal = S.mk("text", {
             id: "rtrCombinedSpeed",
-            x: rtrX + rtrW - 13,
-            y: l.y + 20.5,
+            x: rtrX + rtrW - 18,
+            y: l.y + 19.5,
             "text-anchor": "end",
-            style: `font-size:10.8px; font-weight:800; font-family:var(--font-mono); fill:${softDarkSpeedColor}; letter-spacing:-0.2px;`
+            style: `font-size:10.5px; font-weight:700; font-family:var(--font-mono); fill:${heroSpdCol}; letter-spacing:-0.02em; font-variant-numeric:tabular-nums;`
           }, spdG);
-          const curSpd = (typeof getCombinedRouterSpeed === "function") ? getCombinedRouterSpeed() : "0.000 Mbps";
-          tSpdVal.textContent = "⇄ " + curSpd;
+          const curSpd = (typeof getCombinedRouterSpeed === "function") ? getCombinedRouterSpeed() : "0.0 Mbps";
+          tSpdVal.textContent = curSpd;
 
           const tRxTxVal = S.mk("text", {
             id: "rtrRxTxSpeed",
-            x: rtrX + rtrW - 13,
-            y: l.y + 32.5,
+            x: rtrX + rtrW - 18,
+            y: l.y + 31.8,
             "text-anchor": "end",
-            style: `font-size:6.5px; font-weight:700; font-family:var(--font-mono); fill:${topoTheme.textDim}; letter-spacing:-0.1px;`
+            style: `font-size:6.6px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textDim}; font-variant-numeric:tabular-nums;`
           }, spdG);
           tRxTxVal.textContent = formatCompactRxTxLine(window._currentRxMbps, window._currentTxMbps);
+
+          // Lightweight mini sparkline between title column and throughput column
+          const sparkW = rtrW >= 280 ? 48 : (rtrW >= 255 ? 36 : 24);
+          const sparkH = 13;
+          const sparkX = rtrX + rtrW - 92 - sparkW;
+          const sparkY = l.y + 19.5;
+          if (sparkX > rtrX + 124) {
+            const sparkHist = Array.isArray(window._topoGwSparkHist) && window._topoGwSparkHist.length >= 2
+              ? window._topoGwSparkHist
+              : new Array(12).fill(Math.max(0.05, (Number(window._currentRxMbps) || 0) + (Number(window._currentTxMbps) || 0)));
+            const maxS = Math.max(0.5, ...sparkHist);
+            const stepS = sparkW / Math.max(1, sparkHist.length - 1);
+            const ptsS = sparkHist.map((val, i) => [
+              (sparkX + i * stepS).toFixed(1),
+              (sparkY + sparkH - (Math.max(0, val) / maxS) * (sparkH - 2) - 1).toFixed(1)
+            ]);
+            const baseSY = (sparkY + sparkH).toFixed(1);
+            S.mk("path", {
+              id: "topoGwSparkArea",
+              d: `M ${ptsS[0][0]} ${baseSY} L ${ptsS.map(p => `${p[0]} ${p[1]}`).join(" L ")} L ${ptsS[ptsS.length - 1][0]} ${baseSY} Z`,
+              fill: "url(#topoGwSparkGrad)",
+              "pointer-events": "none"
+            }, spdG);
+            S.mk("polyline", {
+              id: "topoGwSparkLine",
+              points: ptsS.map(p => `${p[0]},${p[1]}`).join(" "),
+              "data-x": String(sparkX),
+              "data-y": String(sparkY),
+              "data-w": String(sparkW),
+              "data-h": String(sparkH),
+              fill: "none",
+              stroke: _gwStatusCol,
+              "stroke-width": 1.15,
+              "stroke-linecap": "round",
+              "stroke-linejoin": "round",
+              "pointer-events": "none"
+            }, spdG);
+          }
         } else if (!isSwitch) {
-          const _hasNodeStats = prefs.showNodeStats !== false && (
-            (node.cpu_pct !== undefined && node.cpu_pct !== null && Number.isFinite(Number(node.cpu_pct)))
-            || (node.ram_pct !== undefined && node.ram_pct !== null && Number.isFinite(Number(node.ram_pct)))
-            || (node.temp_c !== undefined && node.temp_c !== null && Number(node.temp_c) > 0)
-          );
-          const badgeTxt = S.mk("text", {
-            x: rtrX + rtrW - 12,
-            y: _hasNodeStats ? (l.y + 18.5) : (l.y + 23.5),
-            "text-anchor": "end",
-            style: `font-size:8.5px; font-weight:800; font-family:var(--font-mono); fill:${modeMeta.color}; letter-spacing:0.4px;`
-          }, chassisG);
-          badgeTxt.textContent = modeMeta.short;
+          const hasCpu = node.cpu_pct !== undefined && node.cpu_pct !== null && Number.isFinite(Number(node.cpu_pct));
+          const hasRam = node.ram_pct !== undefined && node.ram_pct !== null && Number.isFinite(Number(node.ram_pct));
+          const hasTemp = node.temp_c !== undefined && node.temp_c !== null && Number(node.temp_c) > 0;
+          const _hasNodeStats = prefs.showNodeStats !== false && (hasCpu || hasRam || hasTemp);
+          if (rawNodeShort) {
+            const bH = 13.5;
+            const bY = _hasNodeStats ? (l.y + 7.5) : (l.y + 15);
+            const bG = S.mk("g", { class: "topo-role-badge", style: "overflow:visible;" }, chassisG);
+            S.mk("rect", {
+              x: badgePillX, y: bY, width: badgePillW, height: bH, rx: 4.5, ry: 4.5,
+              fill: _topoHexToRgba(topoTheme.edgeCyan, isLight ? 0.11 : 0.14),
+              stroke: _topoHexToRgba(topoTheme.edgeCyan, isLight ? 0.30 : 0.32),
+              "stroke-width": 0.7
+            }, bG);
+            S.mk("text", {
+              x: badgePillX + badgePillW / 2,
+              y: bY + 9.2,
+              "text-anchor": "middle",
+              style: `font-size:6.8px; font-weight:700; font-family:var(--font-mono); fill:${topoTheme.edgeCyan}; letter-spacing:0.05em;`
+            }, bG).textContent = rawNodeShort;
+          }
           if (_hasNodeStats) {
-            const _statParts = [];
-            if (node.cpu_pct !== undefined && node.cpu_pct !== null && Number.isFinite(Number(node.cpu_pct))) _statParts.push(`C${Math.round(Number(node.cpu_pct))}%`);
-            if (node.ram_pct !== undefined && node.ram_pct !== null && Number.isFinite(Number(node.ram_pct))) _statParts.push(`R${Math.round(Number(node.ram_pct))}%`);
-            if (node.temp_c !== undefined && node.temp_c !== null && Number(node.temp_c) > 0) _statParts.push(`${Math.round(Number(node.temp_c))}°`);
-            if (_statParts.length) {
+            const pillsG = S.mk("g", { class: "topo-lod-detail topo-node-stat-pills" }, chassisG);
+            const pills = [];
+            if (hasCpu) { const v = Math.round(Number(node.cpu_pct)); pills.push({ lbl: `CPU ${v}%`, col: _semanticPctColor(v) }); }
+            if (hasRam) { const v = Math.round(Number(node.ram_pct)); pills.push({ lbl: `RAM ${v}%`, col: _semanticPctColor(v) }); }
+            if (hasTemp) { const v = Math.round(Number(node.temp_c)); pills.push({ lbl: `${v}°C`, col: _semanticTempColor(v) }); }
+            const pH = 13;
+            const pY = l.y + 24.5;
+            const pGap = 3.5;
+            const pWidths = pills.map(p => Math.round(p.lbl.length * 4.05 + 10));
+            const totalPW = pWidths.reduce((a, b) => a + b, 0) + Math.max(0, pills.length - 1) * pGap;
+            let px = rtrX + rtrW - 12 - totalPW;
+            const minSafeX = rtrX + 108;
+            const compactMode = px < minSafeX;
+            const renderPills = compactMode
+              ? pills.map(p => ({ lbl: p.lbl.replace('CPU ', 'C').replace('RAM ', 'R'), col: p.col }))
+              : pills;
+            const rWidths = renderPills.map(p => Math.round(p.lbl.length * 3.85 + 8));
+            const rTotal = rWidths.reduce((a, b) => a + b, 0) + Math.max(0, renderPills.length - 1) * pGap;
+            px = rtrX + rtrW - 12 - rTotal;
+            renderPills.forEach((p, idx) => {
+              const pw = rWidths[idx];
+              if (px < rtrX + 94) { px += pw + pGap; return; }
+              S.mk("rect", {
+                x: px, y: pY, width: pw, height: pH, rx: 4.5, ry: 4.5,
+                fill: _topoHexToRgba(p.col, isLight ? 0.12 : 0.14),
+                stroke: _topoHexToRgba(p.col, isLight ? 0.30 : 0.30),
+                "stroke-width": 0.65
+              }, pillsG);
               S.mk("text", {
-                x: rtrX + rtrW - 12,
-                y: l.y + 31.5,
-                "text-anchor": "end",
-                style: `font-size:6.4px; font-weight:700; font-family:var(--font-mono); fill:${topoTheme.textDim};`
-              }, chassisG).textContent = _statParts.join(' · ');
-            }
+                x: px + pw / 2, y: pY + 8.9, "text-anchor": "middle",
+                style: `font-size:6.1px; font-weight:700; font-family:var(--font-mono); fill:${p.col}; font-variant-numeric:tabular-nums;`
+              }, pillsG).textContent = p.lbl;
+              px += pw + pGap;
+            });
           }
         }
 
-        // Realtime hardware RGB LED orb on root router header; semantic online green dot on peer nodes
+        // Realtime hardware RGB LED orb on root router header (small & inset clear of curved corner!); small dot on peer nodes
         if (isRoot) {
           const _rawHwLeds = Array.isArray(window._lastHwLeds) && window._lastHwLeds.length
             ? window._lastHwLeds
             : (Array.isArray(window._lastHwSnap?.leds) ? window._lastHwSnap.leds : null);
-          const _ledSt = (_rawHwLeds && _rawHwLeds.length)
-            ? computeRgbLedState(_rawHwLeds)
-            : { col: isNodeOnline ? "#10b981" : (isLight ? "#94a3b8" : "#52525b"), glow: isNodeOnline ? "rgba(16,185,129,0.5)" : "rgba(100,116,139,0.2)", label: isNodeOnline ? "Online" : "Offline", anyBlink: false };
-          const _ledCx = rtrX + rtrW - 7.5;
-          const _ledCy = l.y + 7.5;
+          const _ledSt = !_gwInternetOk
+            ? { col: isLight ? "#e11d48" : "#fb7185", glow: "rgba(244,63,94,0.45)", label: "Internet Disconnected", anyBlink: true }
+            : ((_rawHwLeds && _rawHwLeds.length)
+              ? computeRgbLedState(_rawHwLeds)
+              : { col: isNodeOnline ? "#10b981" : (isLight ? "#94a3b8" : "#52525b"), glow: isNodeOnline ? "rgba(16,185,129,0.42)" : "rgba(100,116,139,0.2)", label: isNodeOnline ? "Online" : "Offline", anyBlink: false });
+          const _ledCx = rtrX + rtrW - 12.5;
+          const _ledCy = l.y + 12.5;
           const _shouldBlink = !!_ledSt.anyBlink && !_isTopoMotionDisabled();
           const _ledGlow = S.mk("circle", {
             id: "topoRootHwLedGlow",
             cx: _ledCx,
             cy: _ledCy,
-            r: 4.9,
+            r: 3.1,
             fill: _ledSt.glow,
-            opacity: "0.3"
+            opacity: "0.28"
           }, chassisG);
           const _ledOrb = S.mk("circle", {
             id: "topoRootHwLedOrb",
             cx: _ledCx,
             cy: _ledCy,
-            r: 2.6,
+            r: 1.75,
             fill: _ledSt.col,
-            stroke: isLight ? "rgba(15,23,42,0.18)" : "rgba(255,255,255,0.28)",
-            "stroke-width": 0.55
+            stroke: isLight ? "rgba(15,23,42,0.16)" : "rgba(255,255,255,0.24)",
+            "stroke-width": 0.45
           }, chassisG);
           const _ledTitle = S.mk("title", { id: "topoRootHwLedTitle" }, _ledOrb);
           _ledTitle.textContent = _ledSt.anyBlink ? `Router LED: ${_ledSt.label} · Pulse` : `Router LED: ${_ledSt.label}`;
@@ -5381,10 +6402,10 @@ export function buildUsbBwSvg() {
           }
         } else {
           S.mk("circle", {
-            cx: rtrX + rtrW - 7,
-            cy: l.y + 6.5,
-            r: 2.0,
-            fill: isNodeOnline ? "#10b981" : (isLight ? "#94a3b8" : "#52525b")
+            cx: rtrX + rtrW - 10.5,
+            cy: l.y + 14.2,
+            r: 1.5,
+            fill: isNodeOnline ? "#10b981" : (isLight ? "#64748b" : "#475569")
           }, chassisG);
         }
 
@@ -5423,7 +6444,7 @@ export function buildUsbBwSvg() {
           } else if (slot.type === 'usb') {
             socketMap.set('root-usb', slot);
             if (isRoot) {
-              rootUsbSocketPos = { cx: socketCenterX, by: socketBottomY, rightEdge: rtrX + rtrW, rtrBottom: l.y + rtrH, rtrMidY: l.y + rtrH / 2 };
+              rootUsbSocketPos = { baseCx: socketCenterX, cx: socketCenterX, by: socketBottomY, rightEdge: rtrX + rtrW, rtrBottom: l.y + rtrH, rtrMidY: l.y + rtrH / 2 };
             }
           } else if (!isLan) {
             socketMap.set('wifi', slot);
@@ -5439,10 +6460,58 @@ export function buildUsbBwSvg() {
             isWanPortUp = isWan ? wanTel.link_up : (wanTel.remap_up || slot.port?.status === 'up' || slot.port?.link_up === true);
           }
           const isSlotActive = isWanSlot ? (isWanPortUp || (!isWan && isConnected)) : (isUsb ? !!slot.connected : isConnected);
+          const portSpeedNum = Number(slot.port?.speed_mbps || slot.child?.speed_mbps || (isUsb && isSlotActive && isUsb3 ? 5000 : 0) || 0);
+          const isHighSpeedPort = isSlotActive && (portSpeedNum >= 1000 || (isWanSlot && isUsbActiveWan && isUsb3));
+          const isWifiPort = (!isLan && !isWan && !isUsb) || isWifiBackhaulSlot;
+          const ledCol = !isSlotActive
+            ? topoTheme.edgeSlate
+            : (isWifiPort
+              ? topoTheme.edgeCyan
+              : (isHighSpeedPort || (isWanSlot && isSlotActive)
+                ? topoTheme.edgeAmber
+                : topoTheme.edgeEmerald));
+          const portTargetNodeId = isLan && slot.child
+            ? (slot.child.id || slot.child.ip || slot.child.mac || '')
+            : (isWifiPort && !isWifiBackhaulSlot && slot.count > 0
+              ? `${node.id}-wifi-clients`
+              : (isUsb && isRoot && (l.children || []).find(ch => ch.type === 'usb_hub' || ch.type === 'usb_storage')?.child?.id || ''));
 
-          const sockG = S.mk("g", { class: `topo-socket-box ${isSlotActive ? 'is-up' : 'is-idle'}`, style: "cursor:pointer;" }, chassisG);
+          const sockG = S.mk("g", {
+            class: `topo-socket-box ${isSlotActive ? 'is-up' : 'is-idle'}`,
+            "data-port-id": `${nodeId}::${slot.port?.id || slot.type || sIdx}`,
+            style: "cursor:pointer;"
+          }, chassisG);
+          const _portLinkSpeedLabel = isUsb
+            ? (isSlotActive ? (realLinkSpd > 0 ? `${usbWireSpeed} (${isUsb3 ? 'USB 3.0' : 'USB 2.0'})` : (isUsb3 ? 'USB 3.0' : 'USB 2.0')) : 'Disconnected')
+            : (isWifiPort
+              ? (isSlotActive ? `${slot.count || 1} wireless client${(slot.count || 1) === 1 ? '' : 's'}` : 'No clients')
+              : (portSpeedNum >= 1000
+                ? `${(portSpeedNum / 1000).toFixed(portSpeedNum % 1000 === 0 ? 0 : 1)} Gbps`
+                : (portSpeedNum > 0 ? `${Math.round(portSpeedNum)} Mbps` : (isSlotActive ? 'Active' : 'Unplugged'))));
+          const _portChildObj = slot.child || (isWanSlot && isRoot ? { name: 'WAN Uplink', ip: d.network?.wan_ip || '' } : null);
+          const _portMeta = {
+            label: slot.label || (isWan ? 'WAN' : (isLan ? `LAN ${slot.idx + 1}` : (isUsb ? 'USB' : 'Wi-Fi'))),
+            status: isSlotActive ? 'Connected' : 'Inactive',
+            badge: isSlotActive ? (isHighSpeedPort ? 'HIGH' : (isWifiPort ? 'RF' : 'UP')) : 'DOWN',
+            active: isSlotActive,
+            ledCol,
+            speed: _portLinkSpeedLabel,
+            targetName: _portChildObj ? (_portChildObj.name ? resolveDeviceDisplayName(_portChildObj) : '') : (isUsb && isSlotActive ? (d.usb_devices?.[0]?.model || d.mobile?.model || 'USB Device') : ''),
+            ip: _portChildObj?.ip ? String(_portChildObj.ip).split(/[\s,]+/)[0].replace(/\/\d+$/, '') : '',
+            mac: _portChildObj?.mac || ''
+          };
+          sockG.addEventListener('mouseenter', (ev) => {
+            if (portTargetNodeId) _applyTopoFocus({ nodeId, portOnlyTarget: portTargetNodeId });
+            else if ((isWanSlot || (isUsb && usbWanCableSpec)) && isRoot && isSlotActive) _applyTopoFocus({ edgeFrom: 'wan-uplink', edgeTo: 'root' });
+            _showPortTooltip(ev, _portMeta);
+          });
+          sockG.addEventListener('mouseleave', () => {
+            _hidePortTooltip();
+            _clearTopoFocus();
+          });
           sockG.onclick = (e) => {
             e.stopPropagation();
+            _hidePortTooltip();
             if (isUsb) {
               const curD = window._lastDataCache || {};
               const hasHub = !!(curD.usb_hub && curD.usb_hub.connected);
@@ -5452,198 +6521,98 @@ export function buildUsbBwSvg() {
             if (!isLan && !isWan) {
               window._topoWifiExpanded[node.id] = (window._topoWifiExpanded[node.id] === undefined) ? false : !window._topoWifiExpanded[node.id];
               buildUsbBwSvg();
-              setTimeout(fitTopologyToScreen, 60);
+              if (!window._topoUserInteracted) setTimeout(fitTopologyToScreen, 60);
               return;
             }
             showTopoNodeDetail(slot.port || slot, true, e);
           };
 
-          const isActiveLanPort = isLan && !isWifiBackhaulSlot && !isWanSlot && isSlotActive;
-          const sockStrokeCol = isWanSlot
-            ? (isLight ? '#2563eb' : (isSlotActive ? '#38bdf8' : '#0284c7'))
-            : (isActiveLanPort
-              ? (isLight ? '#ca8a04' : '#facc15')
-              : (isSlotActive ? topoTheme.cardBorder : topoTheme.cardBorderIdle));
-          const sockFillCol = isWanSlot
-            ? (isLight ? 'rgba(37,99,235,0.10)' : 'rgba(56,189,248,0.14)')
-            : (isActiveLanPort
-              ? (isLight ? 'rgba(202,138,4,0.10)' : 'rgba(250,204,21,0.13)')
-              : (isSlotActive
-                ? (isLight ? 'rgba(15,23,42,0.04)' : 'rgba(15,23,42,0.48)')
-                : (isLight ? '#f1f5f9' : 'rgba(255,255,255,0.025)')));
-
+          // Minimal recessed rounded slot
           S.mk("rect", {
+            class: "topo-port-slot-bg",
             x: socketX,
             y: socketY,
             width: socketW,
             height: socketH,
-            rx: 4.5,
-            ry: 4.5,
-            fill: sockFillCol,
-            stroke: sockStrokeCol,
-            "stroke-width": (isSlotActive || isWanSlot) ? 1.05 : 0.85
+            rx: 6,
+            ry: 6,
+            fill: isSlotActive ? _topoHexToRgba(ledCol, isLight ? 0.065 : 0.09) : topoTheme.slotBg,
+            stroke: isSlotActive ? _topoHexToRgba(ledCol, isLight ? 0.30 : 0.34) : topoTheme.slotBorder,
+            "stroke-width": isSlotActive ? 0.95 : 0.75
           }, sockG);
 
-          let sLbl = slot.label || (isWan ? 'WAN 1' : (isLan ? `LAN ${slot.idx + 1}` : 'Wi-Fi'));
-          const portFontPx = numSlots >= 7 ? '4.8px' : '5.6px';
-
-          if (isWifiBackhaulSlot) {
-            // Wireless Repeater / Mesh Backhaul Bridge Port (amber/cyan link LED + wireless backhaul icon)
-            const wCol = isSlotActive ? themeColors.wifi : topoTheme.textDim;
-            S.mk("rect", {
-              x: socketX + socketW - 6.7,
-              y: socketY + 3,
-              width: 3.2,
-              height: 2.2,
-              rx: 0.7,
-              class: isSlotActive ? "topo-led-txrx-alt" : "",
-              fill: isSlotActive ? '#38bdf8' : (isLight ? '#cbd5e1' : '#334155')
+          // Small LED indicator dot inset cleanly inside port slot
+          if (isSlotActive) {
+            S.mk("circle", {
+              cx: socketX + socketW - 5.8,
+              cy: socketY + 5.8,
+              r: 2.5,
+              fill: ledCol,
+              opacity: isLight ? "0.24" : "0.30"
             }, sockG);
-            S.mk("circle", { cx: socketCenterX, cy: socketY + 14.5, r: 1.4, fill: wCol }, sockG);
-            S.mk("path", { d: `M ${socketCenterX - 3.6} ${socketY + 12.1} a 5.2 5.2 0 0 1 7.2 0`, fill: "none", stroke: wCol, "stroke-width": 1.05, "stroke-linecap": "round" }, sockG);
-            S.mk("path", { d: `M ${socketCenterX - 6} ${socketY + 9.5} a 8.2 8.2 0 0 1 12 0`, fill: "none", stroke: wCol, "stroke-width": 1.0, "stroke-linecap": "round" }, sockG);
-            S.mk("text", {
-              x: socketCenterX,
-              y: socketY + 29.8,
-              "text-anchor": "middle",
-              style: `font-size:${portFontPx}; font-weight:800; font-family:var(--font-mono); fill:${isSlotActive ? wCol : topoTheme.textDim};`
-            }, sockG).textContent = sLbl;
-          } else if (isLan || isWan) {
-            // Authentic Hardware RJ45 (8P8C) Female Jack + Top Link & Blinking TX/RX LEDs + 8 Gold Pins
-            const ledLinkCol = isWanSlot
-              ? (isSlotActive ? (isLight ? '#2563eb' : '#38bdf8') : (isLight ? '#93c5fd' : '#0284c7'))
-              : (isActiveLanPort ? (isLight ? '#ca8a04' : '#facc15') : (isLight ? '#cbd5e1' : '#334155'));
-            const ledActCol = isSlotActive
-              ? (isWanSlot ? '#38bdf8' : (isActiveLanPort ? '#facc15' : '#f59e0b'))
-              : (isLight ? '#cbd5e1' : '#334155');
-            // Left Link/Speed LED
-            S.mk("rect", { x: socketX + 3.5, y: socketY + 3, width: 3.2, height: 2.2, rx: 0.7, fill: ledLinkCol }, sockG);
-            // Right TX/RX Activity LED (blinking when port is connected/live)
-            S.mk("rect", {
-              x: socketX + socketW - 6.7,
-              y: socketY + 3,
-              width: 3.2,
-              height: 2.2,
-              rx: 0.7,
-              class: isSlotActive ? (sIdx % 2 === 0 ? "topo-led-txrx" : "topo-led-txrx-alt") : "",
-              fill: ledActCol
-            }, sockG);
-
-            // RJ45 Stepped Inner Cavity
-            const cavW = Math.min(18, Math.max(12, socketW - 8));
-            const cavX = socketCenterX - cavW / 2;
-            const cavY = socketY + 7.2;
-            const cavH = 12.2;
-            const notchW = Math.max(5, Math.round(cavW * 0.36));
-            const notchX = socketCenterX - notchW / 2;
-            const dCav = `M ${cavX} ${cavY + 2.5} L ${notchX} ${cavY + 2.5} L ${notchX} ${cavY} L ${notchX + notchW} ${cavY} L ${notchX + notchW} ${cavY + 2.5} L ${cavX + cavW} ${cavY + 2.5} L ${cavX + cavW} ${cavY + cavH} L ${cavX} ${cavY + cavH} Z`;
-            S.mk("path", {
-              d: dCav,
-              fill: isLight ? (isSlotActive ? '#1e293b' : '#334155') : '#060a12',
-              stroke: isSlotActive ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.08)',
-              "stroke-width": 0.6
-            }, sockG);
-
-            // 8 Visible Gold RJ45 Spring Contacts inside top wall of cavity
-            const pinStart = cavX + 2.1;
-            const pinSpan = cavW - 4.2;
-            for (let p = 0; p < 8; p++) {
-              const px = pinStart + (p * pinSpan) / 7;
-              S.mk("line", {
-                x1: px,
-                y1: cavY + 3.2,
-                x2: px,
-                y2: cavY + 7.2,
-                stroke: isSlotActive ? '#fbbf24' : '#b45309',
-                "stroke-width": 0.85,
-                "stroke-linecap": "round"
-              }, sockG);
-            }
-
-            // Seated RJ45 plug strain-relief collar when cable connected
-            if (isSlotActive) {
-              S.mk("rect", {
-                x: socketCenterX - 3.6,
-                y: cavY + cavH - 1.5,
-                width: 7.2,
-                height: 3.4,
-                rx: 0.8,
-                fill: isWanSlot ? (isLight ? '#2563eb' : '#0284c7') : (isActiveLanPort ? (isLight ? '#ca8a04' : '#eab308') : '#334155'),
-                stroke: isWanSlot ? (isLight ? '#60a5fa' : '#38bdf8') : (isActiveLanPort ? (isLight ? '#eab308' : '#fde047') : '#64748b'),
-                "stroke-width": 0.5
-              }, sockG);
-            }
-
-            // Clean port label (bluish for WAN, yellowish for active LAN, muted for idle/empty LAN)
-            const sockLblCol = isWanSlot
-              ? (isLight ? '#1d4ed8' : '#7dd3fc')
-              : (isActiveLanPort ? (isLight ? '#a16207' : '#fde047') : (isSlotActive ? topoTheme.textMain : topoTheme.textDim));
-            S.mk("text", {
-              x: socketCenterX,
-              y: socketY + 29.8,
-              "text-anchor": "middle",
-              style: `font-size:${portFontPx}; font-weight:800; font-family:var(--font-mono); fill:${sockLblCol};`
-            }, sockG).textContent = sLbl;
-          } else if (isUsb) {
-            // Authentic USB 3.0 Type-A Port Jack (Steel Shell + Blue Tongue + 4 Gold Contacts + Activity LED)
-            S.mk("rect", {
-              x: socketX + socketW - 6.7,
-              y: socketY + 3,
-              width: 3.2,
-              height: 2.2,
-              rx: 0.7,
-              class: isSlotActive ? "topo-led-txrx" : "",
-              fill: isSlotActive ? '#38bdf8' : (isLight ? '#cbd5e1' : '#334155')
-            }, sockG);
-            const uW = Math.min(18, Math.max(13, socketW - 8));
-            const uX = socketCenterX - uW / 2;
-            const uY = socketY + 9;
-            const uH = 8.5;
-            S.mk("rect", {
-              x: uX,
-              y: uY,
-              width: uW,
-              height: uH,
-              rx: 1.2,
-              fill: '#070b14',
-              stroke: isSlotActive ? '#94a3b8' : '#64748b',
-              "stroke-width": 1.0
-            }, sockG);
-            // USB 3.0 blue tongue bar + 4 copper contacts
-            S.mk("rect", { x: uX + 1.5, y: uY + 4.4, width: uW - 3, height: 2.6, rx: 0.5, fill: '#2563eb' }, sockG);
-            for (let c = 0; c < 4; c++) {
-              const cx = uX + 3 + (c * (uW - 6)) / 3;
-              S.mk("line", { x1: cx, y1: uY + 4.6, x2: cx, y2: uY + 6.7, stroke: '#fbbf24', "stroke-width": 0.9 }, sockG);
-            }
-            S.mk("text", {
-              x: socketCenterX,
-              y: socketY + 29.8,
-              "text-anchor": "middle",
-              style: `font-size:${portFontPx}; font-weight:800; font-family:var(--font-mono); fill:${isSlotActive ? '#38bdf8' : topoTheme.textDim};`
-            }, sockG).textContent = 'USB';
-          } else {
-            // Wi-Fi Radio Slot (compact waves + count)
-            const wCol = isConnected ? themeColors.wifi : topoTheme.textDim;
-            S.mk("circle", { cx: socketCenterX, cy: socketY + 13.5, r: 1.3, fill: wCol }, sockG);
-            S.mk("path", { d: `M ${socketCenterX - 3.5} ${socketY + 11.2} a 5 5 0 0 1 7 0`, fill: "none", stroke: wCol, "stroke-width": 1.05, "stroke-linecap": "round" }, sockG);
-            S.mk("path", { d: `M ${socketCenterX - 5.8} ${socketY + 8.8} a 8 8 0 0 1 11.6 0`, fill: "none", stroke: wCol, "stroke-width": 1.0, "stroke-linecap": "round" }, sockG);
-            S.mk("text", {
-              x: socketCenterX,
-              y: socketY + 29.8,
-              "text-anchor": "middle",
-              style: `font-size:${portFontPx}; font-weight:800; font-family:var(--font-mono); fill:${isConnected ? themeColors.wifi : topoTheme.textDim};`
-            }, sockG).textContent = 'Wi-Fi';
           }
+          S.mk("circle", {
+            cx: socketX + socketW - 5.8,
+            cy: socketY + 5.8,
+            r: 1.35,
+            class: (isSlotActive && (isLan || isWan || isUsb)) ? (sIdx % 2 === 0 ? "topo-led-txrx" : "topo-led-txrx-alt") : "",
+            fill: ledCol
+          }, sockG);
+
+          const sLbl = slot.label || (isWan ? 'WAN' : (isLan ? `LAN ${slot.idx + 1}` : 'Wi-Fi'));
+          const portFontPx = numSlots >= 7 ? '4.8px' : '5.5px';
+          const iconCol = isSlotActive ? ledCol : topoTheme.textMuted;
+          const iconCy = socketY + 14.5;
+
+          if (isWifiPort) {
+            S.mk("circle", { cx: socketCenterX, cy: iconCy + 2.8, r: 1.25, fill: iconCol }, sockG);
+            S.mk("path", { d: `M ${socketCenterX - 3.6} ${iconCy + 0.3} a 5.1 5.1 0 0 1 7.2 0`, fill: "none", stroke: iconCol, "stroke-width": 1.2, "stroke-linecap": "round" }, sockG);
+            S.mk("path", { d: `M ${socketCenterX - 6.1} ${iconCy - 2.3} a 8.4 8.4 0 0 1 12.2 0`, fill: "none", stroke: iconCol, "stroke-width": 1.15, "stroke-linecap": "round" }, sockG);
+          } else if (isUsb) {
+            S.mk("line", { x1: socketCenterX, y1: iconCy + 4.2, x2: socketCenterX, y2: iconCy - 4.0, stroke: iconCol, "stroke-width": 1.2, "stroke-linecap": "round" }, sockG);
+            S.mk("circle", { cx: socketCenterX, cy: iconCy + 4.4, r: 1.35, fill: iconCol }, sockG);
+            S.mk("path", { d: `M ${socketCenterX - 1.6} ${iconCy - 2.6} L ${socketCenterX} ${iconCy - 4.8} L ${socketCenterX + 1.6} ${iconCy - 2.6}`, fill: "none", stroke: iconCol, "stroke-width": 1.05, "stroke-linecap": "round", "stroke-linejoin": "round" }, sockG);
+            S.mk("path", { d: `M ${socketCenterX} ${iconCy + 1.2} L ${socketCenterX - 3.4} ${iconCy - 0.8} L ${socketCenterX - 3.4} ${iconCy - 2.5}`, fill: "none", stroke: iconCol, "stroke-width": 1.0, "stroke-linecap": "round", "stroke-linejoin": "round" }, sockG);
+            S.mk("path", { d: `M ${socketCenterX} ${iconCy + 0.1} L ${socketCenterX + 3.4} ${iconCy - 1.4} L ${socketCenterX + 3.4} ${iconCy - 2.8}`, fill: "none", stroke: iconCol, "stroke-width": 1.0, "stroke-linecap": "round", "stroke-linejoin": "round" }, sockG);
+            S.mk("circle", { cx: socketCenterX - 3.4, cy: iconCy - 3.0, r: 0.9, fill: iconCol }, sockG);
+            S.mk("rect", { x: socketCenterX + 2.5, y: iconCy - 4.1, width: 1.8, height: 1.8, rx: 0.3, fill: iconCol }, sockG);
+          } else {
+            const ew = Math.min(13, Math.max(10, socketW - 14));
+            const ex = socketCenterX - ew / 2;
+            const ey = iconCy - 4.4;
+            const eh = 8.8;
+            const nw = Math.max(4, ew * 0.42);
+            const nx = socketCenterX - nw / 2;
+            S.mk("path", {
+              d: `M ${ex} ${ey + 1.8} L ${nx} ${ey + 1.8} L ${nx} ${ey} L ${nx + nw} ${ey} L ${nx + nw} ${ey + 1.8} L ${ex + ew} ${ey + 1.8} L ${ex + ew} ${ey + eh} L ${ex} ${ey + eh} Z`,
+              fill: "none",
+              stroke: iconCol,
+              "stroke-width": 1.15,
+              "stroke-linejoin": "round"
+            }, sockG);
+            [-2.2, 0, 2.2].forEach(dx => {
+              S.mk("line", { x1: socketCenterX + dx, y1: ey + eh - 3.1, x2: socketCenterX + dx, y2: ey + eh - 1.3, stroke: iconCol, "stroke-width": 1.0, "stroke-linecap": "round" }, sockG);
+            });
+          }
+
+          S.mk("text", {
+            x: socketCenterX,
+            y: socketY + 29.5,
+            "text-anchor": "middle",
+            style: `font-size:${portFontPx}; font-weight:700; font-family:var(--font-mono); fill:${isSlotActive ? topoTheme.textMain : topoTheme.textMuted};`
+          }, sockG).textContent = isUsb ? 'USB' : (isWifiPort && !isWifiBackhaulSlot ? 'Wi-Fi' : sLbl);
         });
 
         if (isCollapsed) return;
 
-        // Render Children Edges and Child Subtrees
+        const hasRootUsbOutgoing = isRoot && (l.children || []).some(ch => ch.type === 'usb_hub' || ch.type === 'usb_storage');
+        const dualUsbPort = !!(isRoot && usbWanCableSpec && hasRootUsbOutgoing);
+        if (dualUsbPort && rootUsbSocketPos) {
+          rootUsbSocketPos.cx = rootUsbSocketPos.baseCx + 6;
+        }
+        // Render Children Edges and Child Subtrees using collision-free sweep-line track allocator
         const children = l.children || [];
-        const totalEdges = children.length;
-
-        // Non-overlapping bus lane routing: separate USB-1 stub (rtrBottom + 9) from downstream lanes (rtrBottom + 26 + idx * 9)
-        const baseStartY = (isRoot && usbWanCableSpec) ? (l.y + rtrH + 26) : (l.y + rtrH + 20);
+        const baseStartY = (isRoot && usbWanCableSpec) ? (l.y + rtrH + TOPO_USB_WAN_TOP_STUB) : (l.y + rtrH + TOPO_TOP_STUB);
         const childBaseMeta = children.map((c, idx) => {
           let sx = rtrX + rtrW / 2;
           let sy = socketY + socketH;
@@ -5657,49 +6626,62 @@ export function buildUsbBwSvg() {
           } else if (c.type === 'wifi_cluster') {
             const s = socketMap.get('wifi');
             if (s) { sx = s.socketCenterX; sy = s.socketBottomY; }
-            cx = c.centerX - (c.w || (isPhone ? 132 : 148)) / 2 - 4;
+            cx = _getWifiClusterGeometry(c, sx).spineX;
             cy = c.topY;
           } else if (c.type === 'usb_hub' || c.type === 'usb_storage') {
             const s = socketMap.get('root-usb');
-            if (s) { sx = s.socketCenterX; sy = s.socketBottomY; }
+            if (s) {
+              sx = s.socketCenterX - (dualUsbPort ? 6 : 0);
+              sy = s.socketBottomY;
+            }
             cx = c.child._layout.centerX;
             cy = c.child._layout.topY;
           }
-          return { idx, dx: cx - sx, sx, sy, cx, cy };
+          return { idx, sx, sy, cx, cy };
         });
-        // Order left-most sweeping edges cleanly to highest distinct lanes so parallel wires never cross
-        const laneYByIdx = new Map();
-        const leftOrder = childBaseMeta.filter(m => m.dx < -4).sort((a, b) => a.dx - b.dx);
-        const centerOrder = childBaseMeta.filter(m => Math.abs(m.dx) <= 4);
-        const rightOrder = childBaseMeta.filter(m => m.dx > 4).sort((a, b) => b.dx - a.dx);
-        let laneCursor = 0;
-        [...leftOrder, ...rightOrder, ...centerOrder].forEach(m => {
-          const maxSafeY = m.cy - 10;
-          const isFarLeft = isRoot && !isPortraitMobile && m.dx < -90;
-          const rawLaneY = isFarLeft ? Math.max(baseStartY + laneCursor * 9, m.cy - 22) : (baseStartY + laneCursor * 9);
-          const yVal = Math.min(maxSafeY, rawLaneY);
-          laneYByIdx.set(m.idx, yVal);
-          if (Math.abs(m.dx) > 4) laneCursor += 1;
-        });
+        const trackAlloc = _allocateEdgeTracks(childBaseMeta, baseStartY, TOPO_MIN_TRACK_GAP);
+        const laneYByIdx = trackAlloc.laneYByIdx;
 
-        children.forEach((c, edgeIdx) => {
+        // Render wireless backhaul nodes AFTER wifi_cluster so backhaul cables can originate directly from the matching 2.4G / 5G band pill!
+        const _bandAnchors = new Map();
+        const _orderedChildren = children.map((c, edgeIdx) => ({ c, edgeIdx })).sort((a, b) => {
+          const aBh = (a.c.type === 'lan' && a.c.port?.link_type === 'wifi_backhaul') ? 1 : 0;
+          const bBh = (b.c.type === 'lan' && b.c.port?.link_type === 'wifi_backhaul') ? 1 : 0;
+          return aBh - bBh;
+        });
+        _orderedChildren.forEach(({ c, edgeIdx }) => {
           let socketCenterX = rtrX + rtrW / 2;
           let socketBottomY = socketY + socketH;
           let conduitColor = nodeLayerColor;
           let childX = 0;
           let childY = 0;
           let childNodeId = '';
+          let backhaulBandKey = '';
+          let backhaulCh = 0;
 
           if (c.type === 'lan') {
-            const sock = socketMap.get(c.port.id);
-            if (sock) {
-              socketCenterX = sock.socketCenterX;
-              socketBottomY = sock.socketBottomY;
-            }
-            if (c.port && c.port.link_type === 'wifi_backhaul') {
-              conduitColor = themeColors.wifi;
+            const isBh = !!(c.port && c.port.link_type === 'wifi_backhaul');
+            if (isBh) {
+              backhaulBandKey = _classifyWifiBand({ ...(c.child || {}), ...(c.port || {}) }, '5');
+              backhaulCh = _resolveWifiBandChannel(node, backhaulBandKey, [c.port, c.child]);
+              const bAnchor = _bandAnchors.get(backhaulBandKey);
+              const wifiSock = socketMap.get('wifi') || socketMap.get(c.port.id);
+              if (bAnchor) {
+                socketCenterX = bAnchor.x;
+                socketBottomY = bAnchor.y;
+              } else if (wifiSock) {
+                socketCenterX = wifiSock.socketCenterX;
+                socketBottomY = wifiSock.socketBottomY;
+              }
+              conduitColor = backhaulBandKey === '5' ? topoTheme.edgeCyan : (isLight ? '#0f766e' : '#2dd4bf');
             } else {
-              conduitColor = isLight ? '#ca8a04' : '#facc15';
+              const sock = socketMap.get(c.port.id);
+              if (sock) {
+                socketCenterX = sock.socketCenterX;
+                socketBottomY = sock.socketBottomY;
+              }
+              const cSpd = Number(c.port?.speed_mbps || c.child?.speed_mbps || 0);
+              conduitColor = cSpd >= 1000 ? topoTheme.edgeAmber : topoTheme.edgeEmerald;
             }
             childX = c.child._layout.centerX;
             childY = c.child._layout.topY;
@@ -5710,87 +6692,111 @@ export function buildUsbBwSvg() {
               socketCenterX = sock.socketCenterX;
               socketBottomY = sock.socketBottomY;
             }
-            conduitColor = themeColors.wifi;
-            childX = c.centerX - (c.w || (isPhone ? 132 : 148)) / 2 - 4;
+            conduitColor = topoTheme.edgeCyan;
+            childX = _getWifiClusterGeometry(c, socketCenterX).spineX;
             childY = c.topY;
             childNodeId = `${node.id}-wifi-clients`;
           } else if (c.type === 'usb_hub' || c.type === 'usb_storage') {
             const sock = socketMap.get('root-usb');
             if (sock) {
-              socketCenterX = sock.socketCenterX;
+              socketCenterX = sock.socketCenterX - (dualUsbPort ? 6 : 0);
               socketBottomY = sock.socketBottomY;
             }
-            conduitColor = (c.type === 'usb_hub') ? (usbStyle.lineStroke || '#0284c7') : '#c084fc';
+            conduitColor = (c.type === 'usb_hub') ? (isUsb3 ? topoTheme.edgeAmber : topoTheme.edgeCyan) : topoTheme.edgeViolet;
             childX = c.child._layout.centerX;
             childY = c.child._layout.topY;
             childNodeId = c.child.id || 'usb-child';
           }
 
-          const midY = laneYByIdx.get(edgeIdx) ?? (socketBottomY + (childY - socketBottomY) * 0.55);
+          const rawMidY = laneYByIdx.get(edgeIdx) ?? (socketBottomY + (childY - socketBottomY) * 0.55);
+          const midY = (c.type === 'lan' && c.port?.link_type === 'wifi_backhaul' && _bandAnchors.has(backhaulBandKey))
+            ? Math.max(socketBottomY + 8, Math.min(childY - 22, rawMidY))
+            : rawMidY;
           const dConduit = makeTopoEdgePath(socketCenterX, socketBottomY, childX, childY, midY, prefs.lineStyle);
 
           const isChildOnline = (c.type === 'wifi_cluster') ? (c.clients.length > 0) : (c.child.status !== 'offline');
           const isWirelessEdge = (c.type === 'wifi_cluster') || (c.port && c.port.link_type === 'wifi_backhaul');
+          const edgeLiveMbps = c.type === 'wifi_cluster'
+            ? c.clients.reduce((sum, wc) => sum + getDeviceSpeedMbps(wc.ip), 0)
+            : (getDeviceSpeedMbps(c.child?.ip) || (c.port?.link_type === 'wifi_backhaul' ? Math.max(0.2, (Number(window._currentRxMbps) || 0) * 0.35) : 0));
 
           if (c.type !== 'wifi_cluster') {
+            _registerFocusEdge(nodeId, childNodeId);
+            const dropGap = childY - midY;
+            const pillCx = dropGap >= 20 ? childX : (socketCenterX + childX) / 2;
+            const pillCy = dropGap >= 20 ? (childY - 12.5) : midY;
             if (isWirelessEdge) {
-              // Clean Wi-Fi backhaul Bezier line with flowing light-pulse packets (no dashed line inside active edge)
-              const rfColor = isLight ? '#0284c7' : '#38bdf8';
-              if (isChildOnline && _qCaps.allowGlow && (prefs.animMode === 'glow' || prefs.animMode === 'flowing')) {
+              const rfColor = conduitColor || topoTheme.edgeCyan;
+              if (isChildOnline && !isLight && _qCaps.allowGlow && (prefs.animMode === 'glow' || prefs.animMode === 'flowing')) {
                 S.mk("path", {
                   class: isLayerDimmed ? 'topo-dimmed' : '',
+                  "data-edge-from": nodeId,
+                  "data-edge-to": childNodeId,
                   d: dConduit,
                   stroke: rfColor,
-                  "stroke-width": 4.4,
+                  "stroke-width": 4.2,
                   fill: "none",
-                  style: `opacity:${isLight ? '0.09' : '0.13'};`
-                }, edgesLayer);
+                  style: "opacity:0.11;"
+                }, edgeGlowsLayer);
               }
               S.mk("path", {
                 class: `base topo-wifi-line ${isLayerDimmed ? 'topo-dimmed' : ''}`,
                 "data-edge-from": nodeId,
                 "data-edge-to": childNodeId,
+                ...(c.child?.ip ? { "data-live-ip": c.child.ip, "data-link-cap": String(Number(c.port?.speed_mbps || c.child?.speed_mbps || 0)) } : {}),
                 d: dConduit,
-                stroke: rfColor,
-                "stroke-width": 1.65,
+                stroke: isChildOnline ? rfColor : topoTheme.edgeSlate,
+                "stroke-width": isChildOnline ? calcSpeedFlowWidth(edgeLiveMbps, isLight, Number(c.port?.speed_mbps || c.child?.speed_mbps || 0)).toFixed(2) : (isLight ? 1.5 : 1.3),
                 fill: "none",
-                style: isChildOnline ? (isLight ? "opacity:0.86;" : "opacity:0.94;") : "opacity:0.28; stroke-dasharray:4 3;"
-              }, edgesLayer);
+                style: isChildOnline ? (isLight ? "opacity:0.94;" : "opacity:0.92;") : "opacity:0.38; stroke-dasharray:4 3;"
+              }, edgeBaseLayer);
+              _addEdgeHit(dConduit, nodeId, childNodeId);
               if (isChildOnline && prefs.animMode === 'flowing') {
-                _addEdgeFlowBeads(edgesLayer, dConduit, rfColor, { r: 2.2, opacity: isLight ? 0.9 : 0.98, coreColor: isLight ? '#ffffff' : '#f0f9ff', packets: _qCaps.maxPackets });
-                _addEdgeFlowBeads(edgesLayer, dConduit, isLight ? '#059669' : '#34d399', { reverse: true, r: 1.9, delay: '-0.55s', opacity: isLight ? 0.88 : 0.94, coreColor: '#ffffff', packets: Math.min(2, _qCaps.maxPackets) });
+                _addEdgeFlowBeads(edgeFlowLayer, dConduit, rfColor, { r: 2.0, opacity: isLight ? 0.88 : 0.96, coreColor: isLight ? '#ffffff' : '#f0f9ff', speedMbps: edgeLiveMbps, edgeFrom: nodeId, edgeTo: childNodeId });
+                _addEdgeFlowBeads(edgeFlowLayer, dConduit, topoTheme.edgeEmerald, { reverse: true, r: 1.7, delay: '-0.55s', opacity: isLight ? 0.82 : 0.9, coreColor: '#ffffff', speedMbps: edgeLiveMbps, edgeFrom: nodeId, edgeTo: childNodeId });
               }
+              // Show band/channel capsule only when Wi-Fi Band Split toggle is ON
+              if (prefs.showWifiBands && !_bandAnchors.has(backhaulBandKey)) {
+                const bhBandLbl = backhaulBandKey === '5'
+                  ? (backhaulCh ? `5G · Ch ${backhaulCh}` : '5 GHz')
+                  : (backhaulCh ? `2.4G · Ch ${backhaulCh}` : '2.4 GHz');
+                _renderLinkCapsule((socketCenterX + childX) / 2, midY, bhBandLbl, rfColor, isLayerDimmed, nodeId, childNodeId, 'topo-band-pill');
+              }
+              renderEdgeSpeedPill(pillCx, pillCy, c, rfColor, isLayerDimmed, nodeId, childNodeId);
             } else {
-              // Physical Ethernet / USB cable conduit
-              if (isChildOnline && _qCaps.allowGlow && (prefs.animMode === 'glow' || prefs.animMode === 'flowing')) {
+              if (isChildOnline && !isLight && _qCaps.allowGlow && (prefs.animMode === 'glow' || prefs.animMode === 'flowing')) {
                 S.mk("path", {
                   class: isLayerDimmed ? 'topo-dimmed' : '',
+                  "data-edge-from": nodeId,
+                  "data-edge-to": childNodeId,
                   d: dConduit,
                   stroke: conduitColor,
-                  "stroke-width": 4.6,
+                  "stroke-width": 4.2,
                   fill: "none",
-                  style: `opacity:${isLight ? '0.09' : '0.12'};`
-                }, edgesLayer);
+                  style: "opacity:0.10;"
+                }, edgeGlowsLayer);
               }
               S.mk("path", {
                 class: `base ${isLayerDimmed ? 'topo-dimmed' : ''}`,
                 "data-edge-from": nodeId,
                 "data-edge-to": childNodeId,
+                ...(c.child?.ip ? { "data-live-ip": c.child.ip, "data-link-cap": String(Number(c.port?.speed_mbps || c.child?.speed_mbps || 0)) } : {}),
                 d: dConduit,
-                stroke: conduitColor,
-                "stroke-width": 1.7,
+                stroke: isChildOnline ? conduitColor : topoTheme.edgeSlate,
+                "stroke-width": isChildOnline ? calcSpeedFlowWidth(edgeLiveMbps, isLight, Number(c.port?.speed_mbps || c.child?.speed_mbps || 0)).toFixed(2) : (isLight ? 1.5 : 1.3),
                 fill: "none",
-                style: isChildOnline ? (isLight ? "opacity:0.82;" : "opacity:0.92;") : "opacity:0.3; stroke-dasharray:4 3;"
-              }, edgesLayer);
+                style: isChildOnline ? (isLight ? "opacity:0.94;" : "opacity:0.90;") : "opacity:0.38; stroke-dasharray:4 3;"
+              }, edgeBaseLayer);
+              _addEdgeHit(dConduit, nodeId, childNodeId);
               if (prefs.showAnchors !== false && isChildOnline) {
-                S.mk("circle", { cx: socketCenterX, cy: socketBottomY, r: 2.0, fill: conduitColor, opacity: 0.85 }, edgesLayer);
-                S.mk("circle", { cx: childX, cy: childY, r: 2.0, fill: conduitColor, opacity: 0.85 }, edgesLayer);
+                S.mk("circle", { "data-edge-from": nodeId, "data-edge-to": childNodeId, cx: socketCenterX, cy: socketBottomY, r: 1.7, fill: conduitColor, opacity: 0.85 }, edgeAnchorsLayer);
+                S.mk("circle", { "data-edge-from": nodeId, "data-edge-to": childNodeId, cx: childX, cy: childY, r: 1.7, fill: conduitColor, opacity: 0.85 }, edgeAnchorsLayer);
               }
               if (isChildOnline && prefs.animMode === 'flowing') {
-                _addEdgeFlowBeads(edgesLayer, dConduit, conduitColor, { r: 2.25, opacity: isLight ? 0.9 : 0.98, coreColor: '#ffffff', packets: _qCaps.maxPackets });
-                _addEdgeFlowBeads(edgesLayer, dConduit, isLight ? '#059669' : '#34d399', { reverse: true, r: 1.9, delay: '-0.55s', opacity: isLight ? 0.88 : 0.94, coreColor: '#ffffff', packets: Math.min(2, _qCaps.maxPackets) });
+                _addEdgeFlowBeads(edgeFlowLayer, dConduit, conduitColor, { r: 2.0, opacity: isLight ? 0.88 : 0.96, coreColor: '#ffffff', speedMbps: edgeLiveMbps, edgeFrom: nodeId, edgeTo: childNodeId });
+                _addEdgeFlowBeads(edgeFlowLayer, dConduit, isLight ? '#0284c7' : '#38bdf8', { reverse: true, r: 1.7, delay: '-0.55s', opacity: isLight ? 0.82 : 0.9, coreColor: '#ffffff', speedMbps: edgeLiveMbps, edgeFrom: nodeId, edgeTo: childNodeId });
               }
-              renderEdgeSpeedPill((socketCenterX + childX) / 2, midY, c, conduitColor, isLayerDimmed);
+              renderEdgeSpeedPill(pillCx, pillCy, c, conduitColor, isLayerDimmed, nodeId, childNodeId);
             }
           }
 
@@ -5822,28 +6828,229 @@ export function buildUsbBwSvg() {
             renderLayeredNode(c.child);
           } else if (c.type === 'wifi_cluster') {
             const parentUpWifi = _nodeUpPts.get(nodeId) || [[rtrX + rtrW / 2, l.y]];
-            // Render Wi-Fi Clients cleanly aligned under router/mesh node with direct smooth cubic Bezier curves!
-            const clientCardW = c.w || (isPhone ? 132 : 148);
-            const wcX = c.centerX - clientCardW / 2 + 8;
-            const wifiCol = themeColors.wifi;
-            const startListY = c.topY;
             const wifiSockX = socketCenterX;
             const wifiSockY = socketBottomY;
+            const wifiGeom = _getWifiClusterGeometry(c, wifiSockX);
+            const clientCardW = wifiGeom.cardW;
+            const wcX = wifiGeom.wcX;
+            const spineX = wifiGeom.spineX;
+            const endX = wifiGeom.cardEntryX;
+            const stubDir = wifiGeom.enterFromRight ? -1 : 1;
+            const wifiCol = themeColors.wifi;
+            const startListY = c.topY;
+            const wcH = 34;
 
-            globalMinX = Math.min(globalMinX, wcX - 24);
-            globalMaxX = Math.max(globalMaxX, wcX + clientCardW + 18);
+            globalMinX = Math.min(globalMinX, Math.min(wifiGeom.clusterLeft, wcX, spineX) - 8);
+            globalMaxX = Math.max(globalMaxX, Math.max(wifiGeom.clusterRight, wcX + clientCardW, spineX) + 8);
             globalMaxY = Math.max(globalMaxY, c.topY + c.totalH + 14);
 
             const wifiActiveLayer = (window._topoActiveLayer || 'all').toLowerCase();
             const isWifiDimmed = (wifiActiveLayer === 'l1' || wifiActiveLayer === 'l2');
+            const hasOnlineWifi = c.clients.some(wc => wc.status !== 'offline');
+            const wifiRows = Array.isArray(c.wifiRows) && c.wifiRows.length > 0
+              ? c.wifiRows
+              : _buildWifiClusterRows(node, c.clients).rows;
+            const firstRow = wifiRows[0] || { relY: 0, rowH: wcH };
+            const lastRow = wifiRows[wifiRows.length - 1] || { relY: 0, rowH: wcH };
+            const firstWcMidY = startListY + firstRow.relY + firstRow.rowH / 2;
+            const lastWcMidY = startListY + lastRow.relY + lastRow.rowH / 2;
+            const spineEndY = lastWcMidY - 6;
+
+            // Single clean trunk from Wi-Fi port via allocated track midY to vertical spine strictly inside cluster subtreeW
+            let trunkD = '';
+            if (prefs.lineStyle === 'bezier') {
+              const entryD = makeTopoEdgePath(wifiSockX, wifiSockY, spineX, firstWcMidY - 6, midY, 'bezier');
+              trunkD = wifiRows.length > 1
+                ? `${entryD} L ${spineX.toFixed(1)} ${spineEndY.toFixed(1)}`
+                : entryD;
+            } else {
+              const trunkPts = Math.abs(spineX - wifiSockX) < 1
+                ? [[wifiSockX, wifiSockY], [spineX, spineEndY]]
+                : [[wifiSockX, wifiSockY], [wifiSockX, midY], [spineX, midY], [spineX, spineEndY]];
+              trunkD = _ptsToRoundedD(trunkPts, 8);
+            }
+            const trunkStroke = hasOnlineWifi ? topoTheme.edgeCyan : topoTheme.edgeSlate;
+            _registerFocusEdge(nodeId, childNodeId);
+            if (hasOnlineWifi && !isLight && _qCaps.allowGlow && (prefs.animMode === 'glow' || prefs.animMode === 'flowing')) {
+              S.mk("path", {
+                class: isWifiDimmed ? 'topo-dimmed' : '',
+                "data-edge-from": nodeId,
+                "data-edge-to": childNodeId,
+                d: trunkD,
+                stroke: trunkStroke,
+                "stroke-width": 4.0,
+                fill: "none",
+                style: "opacity:0.10;"
+              }, edgeGlowsLayer);
+            }
+            S.mk("path", {
+              class: `base topo-wifi-line ${isWifiDimmed ? 'topo-dimmed' : ''}`,
+              "data-edge-from": nodeId,
+              "data-edge-to": childNodeId,
+              d: trunkD,
+              stroke: trunkStroke,
+              "stroke-width": hasOnlineWifi ? (isLight ? 1.8 : 1.5) : 1.25,
+              fill: "none",
+              style: hasOnlineWifi ? (isLight ? "opacity:0.94;" : "opacity:0.90;") : "opacity:0.38; stroke-dasharray:4 3;"
+            }, edgeBaseLayer);
+            _addEdgeHit(trunkD, nodeId, childNodeId);
+            if (prefs.showAnchors !== false && hasOnlineWifi) {
+              S.mk("circle", { "data-edge-from": nodeId, "data-edge-to": childNodeId, cx: wifiSockX, cy: wifiSockY, r: 1.9, fill: trunkStroke, opacity: 0.85 }, edgeAnchorsLayer);
+            }
+            if (hasOnlineWifi && prefs.animMode === 'flowing') {
+              _addEdgeFlowBeads(edgeFlowLayer, trunkD, trunkStroke, { r: 1.95, opacity: isLight ? 0.86 : 0.94, coreColor: isLight ? '#ffffff' : '#f0f9ff', speedMbps: edgeLiveMbps, edgeFrom: nodeId, edgeTo: childNodeId });
+              _addEdgeFlowBeads(edgeFlowLayer, trunkD, topoTheme.edgeEmerald, { reverse: true, r: 1.65, delay: '-0.55s', opacity: isLight ? 0.8 : 0.9, coreColor: '#ffffff', speedMbps: edgeLiveMbps, edgeFrom: nodeId, edgeTo: childNodeId });
+            }
 
             let _prevWcDevColor = '';
-            c.clients.forEach((wc, wIdx) => {
-              const wcY = startListY + wIdx * 42;
+            wifiRows.forEach((rowItem, wIdx) => {
+              const rowH = rowItem.rowH || wcH;
+              const wcY = startListY + (rowItem.relY != null ? rowItem.relY : wIdx * 42);
               const wcW = clientCardW;
-              const wcH = 34;
+              const wcMidY = wcY + rowH / 2;
+              const isLastWc = (wIdx === wifiRows.length - 1);
+              const stubD = isLastWc
+                ? `M ${spineX.toFixed(1)} ${(wcMidY - 6).toFixed(1)} Q ${spineX.toFixed(1)} ${wcMidY.toFixed(1)} ${(spineX + stubDir * 6).toFixed(1)} ${wcMidY.toFixed(1)} L ${endX.toFixed(1)} ${wcMidY.toFixed(1)}`
+                : `M ${spineX.toFixed(1)} ${wcMidY.toFixed(1)} L ${endX.toFixed(1)} ${wcMidY.toFixed(1)}`;
+
+              if (rowItem.kind === 'band_hdr') {
+                const is5g = rowItem.band === '5';
+                const bandCol = is5g ? topoTheme.edgeCyan : (isLight ? '#0f766e' : '#2dd4bf');
+                const bandW = Math.min(wcW, Math.max(76, Math.ceil(rowItem.label.length * 4.9 + 20)));
+                const bandX = wifiGeom.enterFromRight ? (endX - bandW) : wcX;
+                const bandNodeId = `${node.id}-band-${is5g ? '5g' : '2g'}`;
+                _registerFocusEdge(childNodeId, bandNodeId);
+                // Store anchor point so any wireless repeater on this exact band branches directly from this pill!
+                _bandAnchors.set(rowItem.band, { x: spineX, y: wcMidY, col: bandCol });
+                const bandStubD = `M ${spineX.toFixed(1)} ${wcMidY.toFixed(1)} L ${(wifiGeom.enterFromRight ? (bandX + bandW) : bandX).toFixed(1)} ${wcMidY.toFixed(1)}`;
+                S.mk("path", {
+                  class: `base topo-wifi-line ${isWifiDimmed ? 'topo-dimmed' : ''}`,
+                  "data-edge-from": childNodeId,
+                  "data-edge-to": bandNodeId,
+                  d: bandStubD,
+                  stroke: bandCol,
+                  "stroke-width": isLight ? 1.75 : 1.45,
+                  fill: "none"
+                }, edgeBaseLayer);
+                S.mk("circle", { cx: spineX, cy: wcMidY, r: 2.0, fill: bandCol }, edgeAnchorsLayer);
+                const bhG = S.mk("g", {
+                  class: `topo-wifi-band-hdr ${isWifiDimmed ? 'topo-dimmed' : ''}`,
+                  "data-node-id": bandNodeId
+                }, nodesLayer);
+                S.mk("rect", {
+                  x: bandX, y: wcY, width: bandW, height: rowH, rx: rowH / 2, ry: rowH / 2,
+                  fill: _topoHexToRgba(bandCol, isLight ? 0.13 : 0.14),
+                  stroke: _topoHexToRgba(bandCol, isLight ? 0.44 : 0.40),
+                  "stroke-width": 0.9
+                }, bhG);
+                S.mk("circle", { cx: bandX + 9, cy: wcMidY, r: 1.8, fill: bandCol }, bhG);
+                S.mk("text", {
+                  x: bandX + 15.5, y: wcMidY + 2.6,
+                  style: `font-size:6.8px; font-weight:800; font-family:var(--font-mono); fill:${bandCol}; letter-spacing:0.03em; font-variant-numeric:tabular-nums;`
+                }, bhG).textContent = rowItem.label;
+                return;
+              }
+
+              if (rowItem.kind === 'unknown_group') {
+                const grpClients = rowItem.clients || [];
+                const grpCount = grpClients.length;
+                const grpNodeId = `${node.id}-unknown-group`;
+                const grpOnlineCount = grpClients.filter(x => x.status !== 'offline' && x.connected !== false).length;
+                _registerFocusEdge(childNodeId, grpNodeId);
+                globalMaxX = Math.max(globalMaxX, wcX + wcW + 10);
+                globalMaxY = Math.max(globalMaxY, wcY + wcH + 12);
+
+                const grpStroke = topoTheme.edgeSlate;
+                S.mk("path", {
+                  class: `base topo-wifi-line ${isWifiDimmed ? 'topo-dimmed' : ''}`,
+                  "data-edge-from": childNodeId,
+                  "data-edge-to": grpNodeId,
+                  d: stubD,
+                  stroke: grpStroke,
+                  "stroke-width": isLight ? 1.55 : 1.25,
+                  fill: "none",
+                  style: `opacity:${isLight ? '0.62' : '0.48'}; stroke-dasharray:3 3;`
+                }, edgeBaseLayer);
+                _addEdgeHit(stubD, childNodeId, grpNodeId);
+
+                const grpG = S.mk("g", {
+                  class: `topo-lan-device-node topo-unknown-group-node ${isWifiDimmed ? "topo-dimmed" : ""}`,
+                  "data-node-id": grpNodeId,
+                  role: "button",
+                  "aria-expanded": rowItem.expanded ? "true" : "false",
+                  "aria-label": `Unknown Devices (${grpCount})`,
+                  tabindex: "0",
+                  style: "cursor:pointer;"
+                }, nodesLayer);
+                grpG.onclick = (e) => {
+                  e.stopPropagation();
+                  if (!window._topoUnknownExpanded) window._topoUnknownExpanded = {};
+                  window._topoUnknownExpanded[node.id] = !rowItem.expanded;
+                  buildUsbBwSvg();
+                  if (!window._topoUserInteracted) setTimeout(fitTopologyToScreen, 60);
+                };
+                _bindFocusNode(grpG, grpNodeId);
+
+                // Subtle deck backplate peeking underneath when collapsed
+                if (!rowItem.expanded) {
+                  S.mk("rect", {
+                    x: wcX + 4, y: wcY + 3.5, width: wcW - 8, height: wcH, rx: 10, ry: 10,
+                    fill: topoTheme.cardBgSolid,
+                    stroke: topoTheme.cardBorderIdle,
+                    "stroke-width": 0.85,
+                    style: `opacity:${isLight ? '0.88' : '0.58'}; pointer-events:none;`
+                  }, grpG);
+                }
+                _drawGlassCardShell(grpG, wcX, wcY, wcW, wcH, 10, {
+                  fill: topoTheme.cardBg,
+                  stroke: topoTheme.cardBorder,
+                  strokeWidth: 0.95,
+                  specular: false
+                });
+
+                const gIconX = wcX + 6;
+                const gIconY = wcY + 5;
+                S.mk("rect", {
+                  x: gIconX, y: gIconY, width: 24, height: 24, rx: 7, ry: 7,
+                  fill: topoTheme.iconTileBg,
+                  stroke: topoTheme.iconTileBorder,
+                  "stroke-width": 0.7
+                }, grpG);
+                drawLanClientDeviceIcon(gIconX + 12, gIconY + 12, { type: 'unknown', color: topoTheme.textMuted }, grpG);
+
+                S.mk("text", {
+                  x: wcX + 36,
+                  y: isCompact ? (wcY + wcH / 2 + 3.2) : (wcY + 15.0),
+                  style: `font-size:8.6px; font-weight:700; font-family:var(--font-family); fill:${topoTheme.textDim};`
+                }, grpG).textContent = `Unknown Devices (${grpCount})`;
+                if (!isCompact) {
+                  S.mk("text", {
+                    class: "topo-lod-detail",
+                    x: wcX + 36,
+                    y: wcY + 26.2,
+                    style: `font-size:6.5px; font-weight:500; font-family:var(--font-mono); fill:${topoTheme.textMuted};`
+                  }, grpG).textContent = rowItem.expanded ? 'Click to collapse' : `${grpOnlineCount ? grpOnlineCount + ' active · ' : ''}${grpCount - grpOnlineCount > 0 ? (grpCount - grpOnlineCount) + ' offline' : 'Tap to expand'}`;
+                }
+                // Crisp chevron toggle on right
+                const chX = wcX + wcW - 12;
+                const chY = wcY + wcH / 2;
+                S.mk("path", {
+                  d: rowItem.expanded
+                    ? `M ${chX - 3.5} ${chY - 1.6} L ${chX} ${chY + 2.0} L ${chX + 3.5} ${chY - 1.6}`
+                    : `M ${chX - 1.6} ${chY - 3.5} L ${chX + 2.0} ${chY} L ${chX - 1.6} ${chY + 3.5}`,
+                  fill: "none",
+                  stroke: topoTheme.textMuted,
+                  "stroke-width": 1.35,
+                  "stroke-linecap": "round",
+                  "stroke-linejoin": "round"
+                }, grpG);
+                return;
+              }
+
+              const wc = rowItem.wc;
               const isWcOnline = (wc.status !== "offline");
               const wcNodeId = wc.id || wc.ip || wc.mac || `wc-${wIdx}`;
+              _registerFocusEdge(rowItem.inGroup ? `${node.id}-unknown-group` : childNodeId, wcNodeId);
 
               globalMaxX = Math.max(globalMaxX, wcX + wcW + 10);
               globalMaxY = Math.max(globalMaxY, wcY + wcH + 10);
@@ -5858,56 +7065,46 @@ export function buildUsbBwSvg() {
               const wcDb = _lookupTopoDevDb(wc);
               const wcBytesTxt = wcDb ? _topoFmtShortBytes(wcDb.bytes_total) : '';
               const wcSiteTxt = wcDb ? _topoShortDomainName(wcDb.active_app, wcDb.active_domain) : '';
-              const wcStatusCol = isWcBlocked ? "#ef4444" : (isWcOnline ? wcDevColor : (isLight ? "#94a3b8" : "#52525b"));
-              const wcBorderCol = isWcBlocked ? "#ef4444" : (isWcOnline ? topoTheme.cardBorder : topoTheme.cardBorderIdle);
+              const wcStatusCol = isWcBlocked ? "#fb7185" : (isWcOnline ? "#10b981" : (isLight ? "#64748b" : "#475569"));
+              const wcBorderCol = isWcBlocked ? "#fb7185" : (isWcOnline ? topoTheme.cardBorder : topoTheme.cardBorderIdle);
 
-              // Direct smooth continuous cubic Bezier curve from Wi-Fi socket straight into each device card edge
-              const wcMidY = wcY + wcH / 2;
-              const enterRight = (wcX + wcW <= wifiSockX + 18);
-              const endX = enterRight ? (wcX + wcW) : wcX;
-              const endY = wcMidY;
-              const dxW = endX - wifiSockX;
-              const dyW = Math.max(18, endY - wifiSockY);
-              const c1x = wifiSockX;
-              const c1y = wifiSockY + Math.max(22, Math.min(dyW * 0.58, 180));
-              const ctrlPull = Math.max(24, Math.min(62, Math.abs(dxW) * 0.44 + 18));
-              const c2x = enterRight ? (endX + ctrlPull) : (endX - ctrlPull);
-              const c2y = endY;
-              const branchCurveD = `M ${wifiSockX.toFixed(1)} ${wifiSockY.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${endX.toFixed(1)} ${endY.toFixed(1)}`;
-              globalMinX = Math.min(globalMinX, Math.min(wcX, c2x) - 8);
-              globalMaxX = Math.max(globalMaxX, Math.max(wcX + wcW, c2x) + 8);
-
-              const linkStroke = isWcOnline ? wifiCol : (isLight ? '#94a3b8' : '#52525b');
-              if (isWcOnline && (prefs.animMode === 'glow' || prefs.animMode === 'flowing')) {
+              const linkStroke = isWcOnline ? (rowItem.band === '2.4' ? (isLight ? '#0f766e' : '#2dd4bf') : topoTheme.edgeCyan) : topoTheme.edgeSlate;
+              if (isWcOnline && !isLight && _qCaps.allowGlow && (prefs.animMode === 'glow' || prefs.animMode === 'flowing')) {
                 S.mk("path", {
                   class: isWifiDimmed ? 'topo-dimmed' : '',
-                  d: branchCurveD,
+                  "data-edge-from": rowItem.inGroup ? `${node.id}-unknown-group` : childNodeId,
+                  "data-edge-to": wcNodeId,
+                  d: stubD,
                   stroke: linkStroke,
-                  "stroke-width": 3.8,
+                  "stroke-width": 3.5,
                   fill: "none",
-                  style: `opacity:${isLight ? '0.07' : '0.11'};`
-                }, edgesLayer);
+                  style: "opacity:0.09;"
+                }, edgeGlowsLayer);
               }
               S.mk("path", {
                 class: `base topo-wifi-line ${isWifiDimmed ? 'topo-dimmed' : ''}`,
-                "data-edge-from": nodeId,
+                "data-edge-from": rowItem.inGroup ? `${node.id}-unknown-group` : childNodeId,
                 "data-edge-to": wcNodeId,
-                d: branchCurveD,
+                d: stubD,
                 stroke: linkStroke,
-                "stroke-width": isWcOnline ? 1.5 : 1.15,
+                "stroke-width": isWcOnline ? (isLight ? 1.75 : 1.45) : 1.15,
                 fill: "none",
-                style: isWcOnline ? (isLight ? "opacity:0.84;" : "opacity:0.92;") : "opacity:0.32; stroke-dasharray:4 3;"
-              }, edgesLayer);
-              if (isWcOnline && !isWcBlocked && prefs.animMode === 'flowing') {
-                const staggerDly = `-${(wIdx * 0.28).toFixed(2)}s`;
-                _addEdgeFlowBeads(edgesLayer, branchCurveD, wifiCol, { r: 2.0, delay: staggerDly, opacity: isLight ? 0.9 : 0.96, coreColor: isLight ? '#ffffff' : '#f0f9ff', packets: 1 });
-                _addEdgeFlowBeads(edgesLayer, branchCurveD, isLight ? '#059669' : '#34d399', { reverse: true, r: 1.65, delay: `-${(wIdx * 0.28 + 0.55).toFixed(2)}s`, opacity: isLight ? 0.84 : 0.9, coreColor: '#ffffff', packets: 1 });
-              }
+                style: isWcOnline ? (isLight ? "opacity:0.92;" : "opacity:0.88;") : "opacity:0.38; stroke-dasharray:4 3;"
+              }, edgeBaseLayer);
+              _addEdgeHit(stubD, rowItem.inGroup ? `${node.id}-unknown-group` : childNodeId, wcNodeId);
               if (prefs.showAnchors !== false && isWcOnline) {
-                S.mk("circle", { cx: endX, cy: endY, r: 1.9, fill: wifiCol, opacity: 0.85 }, edgesLayer);
+                S.mk("circle", { "data-edge-from": rowItem.inGroup ? `${node.id}-unknown-group` : childNodeId, "data-edge-to": wcNodeId, cx: endX, cy: wcMidY, r: 1.5, fill: linkStroke, opacity: 0.85 }, edgeAnchorsLayer);
+              }
+              // Inline small link-rate capsule right on the wire before every Wi-Fi client card
+              if (prefs.showSpeeds) {
+                const wcLinkRate = _topoCompactLinkSpeed(wc.linkSpeed) || (Number(wc.speed_mbps) > 0 ? `${Math.round(Number(wc.speed_mbps))} Mbps` : '');
+                if (wcLinkRate) {
+                  const capX = (spineX + endX) / 2 + (stubDir * 1.5);
+                  _renderLinkCapsule(capX, wcMidY, wcLinkRate, isWcOnline ? linkStroke : topoTheme.edgeSlate, isWifiDimmed, rowItem.inGroup ? `${node.id}-unknown-group` : childNodeId, wcNodeId);
+                }
               }
 
-              // Client Device Card in NODES LAYER (refined calm border + slim accent bar)
+              // Client Device Card in NODES LAYER (elevated uniform glass card + crisp monochrome icon)
               const wcG = S.mk("g", {
                 class: `topo-lan-device-node ${isWcOnline ? "" : "topo-offline-node"} ${isWifiDimmed ? "topo-dimmed" : ""}`,
                 "data-node-id": wcNodeId,
@@ -5922,21 +7119,14 @@ export function buildUsbBwSvg() {
                 e.stopPropagation();
                 showTopoNodeDetail({ ...wc, _parentName: node.name || (isRoot ? 'Home-Gateway' : 'AP') }, false, e);
               };
+              _bindFocusNode(wcG, wcNodeId);
 
-              S.mk("rect", {
-                x: wcX,
-                y: wcY,
-                width: wcW,
-                height: wcH,
-                rx: 9,
-                ry: 9,
+              _drawGlassCardShell(wcG, wcX, wcY, wcW, wcH, 10, {
                 fill: topoTheme.cardBg,
                 stroke: wcBorderCol,
-                "stroke-width": 1.0
-              }, wcG);
-              if (isWcOnline && !isWcBlocked) {
-                S.mk("rect", { x: wcX + 1.4, y: wcY + 8, width: 2.1, height: wcH - 16, rx: 1.05, fill: wcDevColor, style: "opacity:0.85;" }, wcG);
-              }
+                strokeWidth: isLight ? 1.0 : 0.9,
+                specular: false
+              });
 
               const wcIconBoxX = wcX + 6;
               const wcIconBoxY = wcY + 5;
@@ -5947,36 +7137,29 @@ export function buildUsbBwSvg() {
                 y: wcIconBoxY,
                 width: wcIconBoxW,
                 height: wcIconBoxH,
-                rx: 6,
-                ry: 6,
-                fill: isLight ? `${wcDevColor}14` : `${wcDevColor}1A`,
-                stroke: isWcOnline ? `${wcDevColor}38` : topoTheme.cardBorderIdle,
+                rx: 7,
+                ry: 7,
+                fill: topoTheme.iconTileBg,
+                stroke: topoTheme.iconTileBorder,
                 "stroke-width": 0.7
               }, wcG);
-              const wcClass = (typeof classifyLanDevice === "function") ? classifyLanDevice(wc) : { type: "phone", color: wcDevColor };
-              drawLanClientDeviceIcon(wcIconBoxX + wcIconBoxW / 2, wcIconBoxY + wcIconBoxH / 2, { ...wcClass, color: isWcOnline ? wcDevColor : topoTheme.textDim }, wcG);
+              const wcClass = (typeof classifyLanDevice === "function") ? classifyLanDevice(wc) : { type: "unknown", color: topoTheme.textMuted };
+              drawLanClientDeviceIcon(wcIconBoxX + wcIconBoxW / 2, wcIconBoxY + wcIconBoxH / 2, { ...wcClass, color: (!isWcOnline || wcClass.type === 'unknown') ? topoTheme.textMuted : topoTheme.iconMono }, wcG);
 
               if (isWcOnline && !isWcBlocked) {
-                const bezPt = (t) => {
-                  const mt = 1 - t;
-                  return [
-                    mt * mt * mt * wifiSockX + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * endX,
-                    mt * mt * mt * wifiSockY + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * endY
-                  ];
-                };
                 _clientFlowRoutes.push({
                   ip: String(wc.ip || '').split(/[\s,]+/)[0].replace(/\/\d+$/, '').trim(),
                   mac: String(wc.mac || '').toLowerCase().trim(),
                   color: wcDevColor,
                   isWifiClient: true,
-                  pillSide: enterRight ? 'left' : 'right',
+                  pillSide: wifiGeom.enterFromRight ? 'left' : 'right',
                   cardBox: { x: wcX, y: wcY, w: wcW, h: wcH },
                   pts: [
-                    bezPt(1),
-                    bezPt(0.75),
-                    bezPt(0.5),
-                    bezPt(0.25),
-                    bezPt(0),
+                    [endX, wcMidY],
+                    [spineX, wcMidY],
+                    [spineX, midY],
+                    [wifiSockX, midY],
+                    [wifiSockX, wifiSockY],
                     [wifiSockX, l.y + headerH / 2],
                     ...parentUpWifi
                   ]
@@ -6008,26 +7191,29 @@ export function buildUsbBwSvg() {
                   x: wcX + 34,
                   y: wcY + 26,
                   "clip-path": `url(#${wcClipId})`,
-                  style: `font-size:7.2px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textMuted};`
+                  style: `font-size:7.0px; font-weight:500; font-family:var(--font-mono); fill:${topoTheme.textMuted}; font-variant-numeric:tabular-nums;`
                 }, wcG);
                 tWcIp.textContent = shortWcIp;
                 const rightMicro = [bandTag, linkRateTag || wcBytesTxt || wcSiteTxt].filter(Boolean).join(' · ');
                 if (rightMicro) {
                   S.mk("text", {
+                    class: "topo-lod-detail",
                     x: wcX + wcW - 6,
                     y: wcY + 26,
                     "text-anchor": "end",
-                    style: `font-size:5.6px; font-weight:700; font-family:var(--font-mono); fill:${wcDevColor};`
+                    style: `font-size:5.6px; font-weight:600; font-family:var(--font-mono); fill:${topoTheme.textDim}; font-variant-numeric:tabular-nums;`
                   }, wcG).textContent = rightMicro;
                 }
               }
 
-              // Status dot cleanly at top-right (never colliding with left icon)
+              // Small online status dot inset cleanly away from card corner
+              if (isWcOnline && !isWcBlocked) {
+                S.mk("circle", { cx: wcX + wcW - 9.5, cy: wcY + 9.5, r: 2.5, fill: "rgba(16,185,129,0.22)" }, wcG);
+              }
               S.mk("circle", {
-                cx: wcX + wcW - 7,
-                cy: wcY + 7,
-                r: 2.0,
-                class: (isWcOnline && !isWcBlocked) ? "topo-pulse-dot" : "",
+                cx: wcX + wcW - 9.5,
+                cy: wcY + 9.5,
+                r: 1.3,
                 fill: wcStatusCol
               }, wcG);
             });
@@ -6045,68 +7231,68 @@ export function buildUsbBwSvg() {
       if (usbWanCableSpec && rootUsbSocketPos) {
         const { color, isAnim, isGlow, speedLabel } = usbWanCableSpec;
         const wanBotY = rootY - wanGap;
-        const jY = (isPortraitMobile && (prefs.showFirewall || prefs.showAdblock))
-          ? (wanBotY + 14 + ((prefs.showFirewall ? 1 : 0) + (prefs.showAdblock ? 1 : 0)) * 34)
-          : (rootY - 11);
+        const jY = _wanLayoutMetrics.lastGateBottomOff > 0
+          ? (wanBotY + _wanLayoutMetrics.lastGateBottomOff + 14)
+          : (rootY - 14);
         const endX = rootUsbSocketPos.cx;
         const endY = rootUsbSocketPos.by;
-        const routeX = isPortraitMobile ? Math.max(rootUsbSocketPos.rightEdge + 22, rtrCenterX + 184) : (rootUsbSocketPos.rightEdge + 26);
+        const routeX = Math.max(rootUsbSocketPos.rightEdge + 28, isPortraitMobile ? (rtrCenterX + 188) : 0);
         const routeY = rootUsbSocketPos.rtrBottom + 10;
-        const dropTopY = Math.max(wanBotY, jY - 14);
-        const spanRightMidX = rtrCenterX + (routeX - rtrCenterX) * 0.45;
-        const dropR = Math.min(28, Math.max(12, (routeY - jY) * 0.38));
-        const botMidX = (routeX + endX) * 0.5;
-        const dUsbWan =
-          `M ${rtrCenterX.toFixed(1)} ${wanBotY.toFixed(1)} ` +
-          `C ${rtrCenterX.toFixed(1)} ${wanBotY.toFixed(1)}, ${rtrCenterX.toFixed(1)} ${dropTopY.toFixed(1)}, ${rtrCenterX.toFixed(1)} ${dropTopY.toFixed(1)} ` +
-          `C ${rtrCenterX.toFixed(1)} ${jY.toFixed(1)}, ${(rtrCenterX + 8).toFixed(1)} ${jY.toFixed(1)}, ${spanRightMidX.toFixed(1)} ${jY.toFixed(1)} ` +
-          `C ${routeX.toFixed(1)} ${jY.toFixed(1)}, ${routeX.toFixed(1)} ${jY.toFixed(1)}, ${routeX.toFixed(1)} ${(jY + dropR).toFixed(1)} ` +
-          `C ${routeX.toFixed(1)} ${(jY + dropR).toFixed(1)}, ${routeX.toFixed(1)} ${(routeY - dropR).toFixed(1)}, ${routeX.toFixed(1)} ${(routeY - dropR).toFixed(1)} ` +
-          `C ${routeX.toFixed(1)} ${routeY.toFixed(1)}, ${routeX.toFixed(1)} ${routeY.toFixed(1)}, ${botMidX.toFixed(1)} ${routeY.toFixed(1)} ` +
-          `C ${endX.toFixed(1)} ${routeY.toFixed(1)}, ${endX.toFixed(1)} ${routeY.toFixed(1)}, ${endX.toFixed(1)} ${endY.toFixed(1)}`;
-        globalMaxX = Math.max(globalMaxX, routeX + 42);
+        const dUsbWan = _ptsToRoundedD([
+          [rtrCenterX, wanBotY],
+          [rtrCenterX, jY],
+          [routeX, jY],
+          [routeX, routeY],
+          [endX, routeY],
+          [endX, endY]
+        ], 10);
 
-        if (_qCaps.allowGlow && (isGlow || isAnim)) {
+        if (!isLight && _qCaps.allowGlow && (isGlow || isAnim)) {
           S.mk("path", {
+            "data-edge-from": "wan-uplink",
+            "data-edge-to": "root",
             d: dUsbWan,
             stroke: color,
-            "stroke-width": 5.4,
+            "stroke-width": 4.8,
             fill: "none",
-            style: `opacity:${isLight ? '0.11' : '0.15'};`
-          }, edgesLayer);
+            style: "opacity:0.13;"
+          }, edgeGlowsLayer);
         }
 
         S.mk("path", {
           class: "base",
           "data-edge-from": "wan-uplink",
-          "data-edge-to": "root-usb",
+          "data-edge-to": "root",
           d: dUsbWan,
           stroke: color,
-          "stroke-width": 2.1,
+          "stroke-width": calcSpeedFlowWidth(usbWanCableSpec.speedMbps, isLight, Number(realLinkSpd || 0)).toFixed(2),
           fill: "none",
-          style: "opacity:0.95;"
-        }, edgesLayer);
+          style: isLight ? "opacity:0.95;" : "opacity:0.94;"
+        }, edgeBaseLayer);
+        _addEdgeHit(dUsbWan, 'wan-uplink', 'root');
 
         if (prefs.showAnchors !== false) {
-          S.mk("circle", { cx: rtrCenterX, cy: wanBotY, r: 2.3, fill: color }, edgesLayer);
-          S.mk("circle", { cx: endX, cy: endY, r: 2.3, fill: color }, edgesLayer);
+          S.mk("circle", { "data-edge-from": "wan-uplink", "data-edge-to": "root", cx: rtrCenterX, cy: wanBotY, r: 2.1, fill: color }, edgeAnchorsLayer);
+          S.mk("circle", { "data-edge-from": "wan-uplink", "data-edge-to": "root", cx: endX, cy: endY, r: 2.1, fill: color }, edgeAnchorsLayer);
         }
 
         if (isAnim) {
-          _addEdgeFlowBeads(edgesLayer, dUsbWan, color, { r: 2.5, opacity: isLight ? 0.92 : 0.98, coreColor: '#ffffff', packets: _qCaps.maxPackets });
+          _addEdgeFlowBeads(edgeFlowLayer, dUsbWan, color, { r: 2.2, opacity: isLight ? 0.9 : 0.96, coreColor: '#ffffff', speedMbps: usbWanCableSpec.speedMbps, edgeFrom: 'wan-uplink', edgeTo: 'root' });
         }
 
-        // Crisp "USB 3.0" badge along the vertical drop beside Home-Gateway
-        const pillW = 44;
-        const pillX = routeX - pillW / 2;
+        // Crisp "USB 3.0" glass pill strictly beside the descending vertical drop
+        const pillW = 46;
+        const pillX = routeX + 8;
         const pillY = rootUsbSocketPos.rtrMidY - 8;
-        const pG = S.mk("g", { class: "topo-edge-speed-pill" }, labelsLayer);
+        _registerLabelBox(pillX, pillY, pillW, 16, 3);
+        globalMaxX = Math.max(globalMaxX, pillX + pillW + 10);
+        const pG = S.mk("g", { class: "topo-edge-speed-pill", "data-pill-kind": "usb", "data-edge-from": "wan-uplink", "data-edge-to": "root" }, labelsLayer);
         S.mk("rect", {
-          x: pillX, y: pillY, width: pillW, height: 16, rx: 5, ry: 5,
-          fill: topoTheme.cardBg, stroke: color, "stroke-width": 1.0
+          x: pillX, y: pillY, width: pillW, height: 16, rx: 8, ry: 8,
+          fill: topoTheme.cardBgSolid, stroke: _topoHexToRgba(color, isLight ? 0.36 : 0.44), "stroke-width": 0.9
         }, pG);
         const tUsb = S.mk("text", {
-          x: routeX, y: pillY + 10.6, "text-anchor": "middle",
+          x: pillX + pillW / 2, y: pillY + 10.6, "text-anchor": "middle",
           style: `font-size:6.8px; font-weight:800; font-family:var(--font-mono); fill:${color};`
         }, pG);
         tUsb.textContent = speedLabel;
@@ -6115,16 +7301,15 @@ export function buildUsbBwSvg() {
       // 2b. OPTIONAL 2D WORLD MAP (HIDDEN BY DEFAULT; prefs.showMap) + OPTIONAL FIREWALL/ADBLOCK GATES
       if (prefs.showWan && hasAnyWan) {
         const wanTopY = rootY - wanGap - wanCardH;
-        const geoSnapEarly = (window._topoGeoSnap && (window._topoGeoSnap.router_geo || (window._topoGeoSnap.countries || []).length))
-          ? window._topoGeoSnap
-          : (window._settingsObsSnap || {});
-        const _cfPingEarly = (Array.isArray(geoSnapEarly.pings) ? geoSnapEarly.pings : []).find(p => p.online && Number(p.rtt_ms) > 0);
-        if (prefs.showLatency && _cfPingEarly) {
+        const geoSnapEarly = _geoSnapEarly;
+        if (_wanLayoutMetrics.hasLatencyPill && _cfPingEarly) {
           const _ltTxt = `${Math.round(Number(_cfPingEarly.rtt_ms))} ms`;
           const _ltW = Math.max(36, _ltTxt.length * 4.8 + 10);
-          const _ltG = S.mk("g", { class: "topo-edge-speed-pill" }, labelsLayer);
-          S.mk("rect", { x: rtrCenterX - _ltW / 2, y: wanTopY + wanCardH + 4, width: _ltW, height: 13, rx: 6.5, fill: topoTheme.cardBg, stroke: isLight ? '#0284c7' : '#38bdf8', "stroke-width": 0.9 }, _ltG);
-          S.mk("text", { x: rtrCenterX, y: wanTopY + wanCardH + 12.6, "text-anchor": "middle", style: `font-size:6.1px;font-weight:700;font-family:var(--font-mono);fill:${isLight ? '#0284c7' : '#38bdf8'};` }, _ltG).textContent = _ltTxt;
+          const _ltY = wanTopY + wanCardH + _wanLayoutMetrics.latencyYOff;
+          _registerLabelBox(rtrCenterX - _ltW / 2, _ltY, _ltW, 13, 3);
+          const _ltG = S.mk("g", { class: "topo-edge-speed-pill", "data-pill-kind": "latency", "data-edge-from": "wan-uplink", "data-edge-to": "root" }, labelsLayer);
+          S.mk("rect", { x: rtrCenterX - _ltW / 2, y: _ltY, width: _ltW, height: 13, rx: 6.5, fill: topoTheme.cardBgSolid, stroke: _topoHexToRgba(topoTheme.edgeCyan, isLight ? 0.36 : 0.44), "stroke-width": 0.85 }, _ltG);
+          S.mk("text", { x: rtrCenterX, y: _ltY + 8.6, "text-anchor": "middle", style: `font-size:6.1px;font-weight:700;font-family:var(--font-mono);fill:${topoTheme.edgeCyan};font-variant-numeric:tabular-nums;` }, _ltG).textContent = _ltTxt;
         }
         if (prefs.showMap) {
         const inetW = inetCardW;
@@ -6132,14 +7317,18 @@ export function buildUsbBwSvg() {
         const inetX = rtrCenterX - inetW / 2;
         const inetY = wanTopY - inetGap - inetH;
         const inetLineD = `M ${rtrCenterX} ${inetY + inetH} L ${rtrCenterX} ${wanTopY}`;
-        const inetCol = isLight ? "#0284c7" : "#38bdf8";
-        S.mk("path", { d: inetLineD, stroke: inetCol, "stroke-width": 5, fill: "none", style: `opacity:${isLight ? '0.10' : '0.15'};` }, edgesLayer);
-        S.mk("path", { d: inetLineD, stroke: inetCol, "stroke-width": 2.0, fill: "none" }, edgesLayer);
+        const inetCol = topoTheme.edgeCyan;
+        if (!isLight) {
+          S.mk("path", { "data-edge-from": "internet-map", "data-edge-to": "wan-uplink", d: inetLineD, stroke: inetCol, "stroke-width": 4.5, fill: "none", style: "opacity:0.12;" }, edgeGlowsLayer);
+        }
+        S.mk("path", { class: "base", "data-edge-from": "internet-map", "data-edge-to": "wan-uplink", d: inetLineD, stroke: inetCol, "stroke-width": 1.8, fill: "none" }, edgeBaseLayer);
+        _registerFocusEdge('internet-map', 'wan-uplink');
+        _addEdgeHit(inetLineD, 'internet-map', 'wan-uplink');
         if (prefs.animMode === 'flowing') {
-          _addEdgeFlowBeads(edgesLayer, inetLineD, inetCol, { r: 2.4, opacity: isLight ? 0.92 : 0.98, coreColor: '#ffffff', packets: 2 });
+          _addEdgeFlowBeads(edgeFlowLayer, inetLineD, inetCol, { r: 2.1, opacity: isLight ? 0.88 : 0.96, coreColor: '#ffffff', edgeFrom: 'internet-map', edgeTo: 'wan-uplink' });
         }
         if (prefs.showAnchors !== false) {
-          S.mk("circle", { cx: rtrCenterX, cy: wanTopY, r: 2.3, fill: inetCol }, edgesLayer);
+          S.mk("circle", { "data-edge-from": "internet-map", "data-edge-to": "wan-uplink", cx: rtrCenterX, cy: wanTopY, r: 2.1, fill: inetCol }, edgeAnchorsLayer);
         }
 
         // Reuse exact Global Internet Traffic Map country polygons + Survey of India composite outline
@@ -6438,11 +7627,11 @@ export function buildUsbBwSvg() {
           .slice(0, 7);
         if (_topSites.length) {
           if (isPortraitMobile) {
-            // Compact horizontal row (up to 7 pills) neatly inside inetGap below Global Traffic map
+            // Compact horizontal row (up to 7 pills) placed cleanly above Global Traffic map so inetLineD never crosses it
             const _tsGapH = _topSites.length > 5 ? 3.5 : 5;
             const _tsRowH = _topSites.length > 5 ? 28 : 26;
             const _tsPillW = Math.floor((inetW - (_topSites.length - 1) * _tsGapH) / _topSites.length);
-            const _tsRowY = inetY + inetH + 9;
+            const _tsRowY = inetY - _tsRowH - 10;
             _topSites.forEach((site, si) => {
               const sx = inetX + si * (_tsPillW + _tsGapH);
               const badge = _topoResolveSiteBadge(site.app_key, site.domain);
@@ -6488,9 +7677,9 @@ export function buildUsbBwSvg() {
               const badge = _topoResolveSiteBadge(site.app_key, site.domain);
               const anchorY = inetY + hdrH + ((si + 0.5) / _topSites.length) * (inetH - hdrH - 8);
               const wireD = `M ${inetX + inetW} ${anchorY.toFixed(1)} C ${(inetX + inetW + 10).toFixed(1)} ${anchorY.toFixed(1)}, ${(_tsX - 10).toFixed(1)} ${scy.toFixed(1)}, ${_tsX} ${scy.toFixed(1)}`;
-              S.mk("path", { d: wireD, stroke: isLight ? 'rgba(15,23,42,0.18)' : 'rgba(148,163,184,0.28)', "stroke-width": 1.0, fill: "none" }, edgesLayer);
+              S.mk("path", { d: wireD, stroke: isLight ? 'rgba(15,23,42,0.18)' : 'rgba(148,163,184,0.28)', "stroke-width": 1.0, fill: "none" }, edgeBaseLayer);
               if (prefs.animMode === 'flowing') {
-                _addEdgeFlowBeads(edgesLayer, wireD, isLight ? '#334155' : '#94a3b8', { r: 1.5, opacity: 0.78, coreColor: '#ffffff' });
+                _addEdgeFlowBeads(edgeFlowLayer, wireD, isLight ? '#334155' : '#94a3b8', { r: 1.5, opacity: 0.78, coreColor: '#ffffff' });
               }
               const sg = S.mk("g", { class: "topo-topsite-pill", style: "cursor:pointer;", role: "button", tabindex: "0", "aria-label": `${site.app_name || site.domain}` }, labelsLayer);
               S.mk("rect", {
@@ -6544,10 +7733,10 @@ export function buildUsbBwSvg() {
           const _connsCnt = Number(_hlth.conns || 0);
           const _v6Cnt = Number(_fwObj.lan_v6_clients_count || 0);
           const _secW = isPortraitMobile ? 256 : (isPhone ? 216 : 244);
-          const _secH = 27;
+          const _secH = _secHConst;
           const _secX = rtrCenterX - _secW / 2;
-          const _fwY = wanTopY + wanCardH + 14;
-          const _abY = prefs.showFirewall ? (_fwY + _secH + (isPortraitMobile ? 12 : 14)) : _fwY;
+          const _fwY = wanTopY + wanCardH + _wanLayoutMetrics.fwYOff;
+          const _abY = wanTopY + wanCardH + _wanLayoutMetrics.abYOff;
 
           if (prefs.showFirewall) {
             const _fwBadges = [
@@ -6563,7 +7752,7 @@ export function buildUsbBwSvg() {
             S.mk("path", { d: `M ${_secX + 13.5} ${_fwY + 9} C ${_secX + 16.5} ${_fwY + 12}, ${_secX + 17.5} ${_fwY + 15.2}, ${_secX + 13.5} ${_fwY + 18.2} C ${_secX + 9.5} ${_fwY + 15.2}, ${_secX + 10.5} ${_fwY + 12}, ${_secX + 13.5} ${_fwY + 9} Z`, fill: _fwCol }, fwG);
             S.mk("text", { x: _secX + 26, y: _fwY + 11.4, style: `font-size:6.8px;font-weight:800;font-family:var(--font-mono);fill:${topoTheme.textMain};` }, fwG).textContent = "FIREWALL";
             S.mk("text", { x: _secX + _secW - 8, y: _fwY + 11.2, "text-anchor": "end", style: `font-size:5.7px;font-weight:800;font-family:var(--font-mono);fill:${_fwCol};` }, fwG).textContent = _fwOn ? `${_fwBadges}` : 'STANDBY';
-            S.mk("text", { x: _secX + 26, y: _fwY + 21.2, style: `font-size:5.5px;font-weight:600;font-family:var(--font-mono);fill:${topoTheme.textDim};` }, fwG).textContent = _fwSub;
+            S.mk("text", { class: "topo-lod-detail", x: _secX + 26, y: _fwY + 21.2, style: `font-size:5.5px;font-weight:600;font-family:var(--font-mono);fill:${topoTheme.textDim};` }, fwG).textContent = _fwSub;
             fwG.onclick = (e) => {
               e.stopPropagation();
               if (typeof switchTab === 'function') switchTab('settings');
@@ -6584,7 +7773,7 @@ export function buildUsbBwSvg() {
             S.mk("path", { d: `M ${_shX} ${_shY - 4.3} L ${_shX + 3.4} ${_shY - 2.9} L ${_shX + 3.4} ${_shY + 0.4} Q ${_shX + 3.4} ${_shY + 3.1} ${_shX} ${_shY + 4.4} Q ${_shX - 3.4} ${_shY + 3.1} ${_shX - 3.4} ${_shY + 0.4} L ${_shX - 3.4} ${_shY - 2.9} Z`, fill: _abGateOn ? topoTheme.accentFillStrong : 'none', stroke: _abGateCol, "stroke-width": 0.9 }, abGateG);
             S.mk("text", { x: _secX + 26, y: _abY + 11.4, style: `font-size:6.8px;font-weight:800;font-family:var(--font-mono);fill:${topoTheme.textMain};` }, abGateG).textContent = "ADBLOCK SHIELD";
             S.mk("text", { x: _secX + _secW - 8, y: _abY + 11.2, "text-anchor": "end", style: `font-size:5.7px;font-weight:800;font-family:var(--font-mono);fill:${_abGateCol};` }, abGateG).textContent = _abBadgeTxt;
-            S.mk("text", { x: _secX + 26, y: _abY + 21.2, style: `font-size:5.5px;font-weight:600;font-family:var(--font-mono);fill:${topoTheme.textDim};` }, abGateG).textContent = _abSub;
+            S.mk("text", { class: "topo-lod-detail", x: _secX + 26, y: _abY + 21.2, style: `font-size:5.5px;font-weight:600;font-family:var(--font-mono);fill:${topoTheme.textDim};` }, abGateG).textContent = _abSub;
             abGateG.onclick = (e) => {
               e.stopPropagation();
               if (typeof switchTab === 'function') switchTab('settings');
@@ -6647,7 +7836,7 @@ export function buildUsbBwSvg() {
           svcItems.forEach((sv, si) => {
             const cx = stripX + si * (chipW + stripGap);
             const col = sv.active ? sv.color : (isLight ? '#cbd5e1' : '#334155');
-            S.mk("path", { d: `M ${cx + chipW / 2} ${stripY + chipH} L ${cx + chipW / 2} ${tree._layout.y}`, stroke: col, "stroke-width": sv.active ? 1.1 : 0.8, style: sv.active ? '' : 'stroke-dasharray:2 2.5;opacity:0.55;' }, edgesLayer);
+            S.mk("path", { d: `M ${cx + chipW / 2} ${stripY + chipH} L ${cx + chipW / 2} ${tree._layout.y}`, stroke: col, "stroke-width": sv.active ? 1.1 : 0.8, style: sv.active ? '' : 'stroke-dasharray:2 2.5;opacity:0.55;' }, edgeBaseLayer);
             const g = S.mk("g", { class: "topo-svc-pill", style: "cursor:pointer;", role: "button", tabindex: "0", "aria-label": `${sv.label}: ${sv.sub}` }, labelsLayer);
             S.mk("rect", { x: cx, y: stripY, width: chipW, height: chipH, rx: 6.5, ry: 6.5, fill: topoTheme.cardBg, stroke: sv.active ? col : topoTheme.cardBorderIdle, "stroke-width": sv.active ? 1.1 : 0.8, style: sv.active ? '' : 'opacity:0.8;' }, g);
             S.mk("circle", { cx: cx + 7.5, cy: stripY + 8.5, r: 2.1, fill: sv.active ? col : (isLight ? '#94a3b8' : '#475569') }, g);
@@ -6670,11 +7859,11 @@ export function buildUsbBwSvg() {
             const wireD = `M ${rtrLeft} ${rtrMidY} C ${rtrLeft - 24} ${rtrMidY}, ${svcX + pillW + 24} ${scy}, ${svcX + pillW} ${scy}`;
             const col = sv.active ? sv.color : (isLight ? '#cbd5e1' : '#334155');
             if (sv.active) {
-              S.mk("path", { d: wireD, stroke: col, "stroke-width": 4.2, fill: "none", style: `opacity:${isLight ? '0.10' : '0.14'};` }, edgesLayer);
+              S.mk("path", { d: wireD, stroke: col, "stroke-width": 4.2, fill: "none", style: `opacity:${isLight ? '0.10' : '0.14'};` }, edgeGlowsLayer);
             }
-            S.mk("path", { d: wireD, stroke: col, "stroke-width": sv.active ? 1.45 : 1.0, fill: "none", style: sv.active ? '' : 'stroke-dasharray:2 3; opacity:0.6;' }, edgesLayer);
+            S.mk("path", { d: wireD, stroke: col, "stroke-width": sv.active ? 1.45 : 1.0, fill: "none", style: sv.active ? '' : 'stroke-dasharray:2 3; opacity:0.6;' }, edgeBaseLayer);
             if (sv.active && prefs.animMode === 'flowing') {
-              _addEdgeFlowBeads(edgesLayer, wireD, col, { r: 2.0, opacity: isLight ? 0.9 : 0.96, coreColor: '#ffffff' });
+              _addEdgeFlowBeads(edgeFlowLayer, wireD, col, { r: 2.0, opacity: isLight ? 0.9 : 0.96, coreColor: '#ffffff' });
             }
             const g = S.mk("g", { class: "topo-svc-pill", style: "cursor:pointer;", role: "button", tabindex: "0", "aria-label": `${sv.label}: ${sv.sub}` }, labelsLayer);
             S.mk("rect", {
@@ -6712,18 +7901,18 @@ export function buildUsbBwSvg() {
           const endY = im.y + im.h * 0.72;
           const rCf = 14;
           const cfUpD = `M ${svcX} ${cfY} L ${railX + rCf} ${cfY} Q ${railX} ${cfY} ${railX} ${cfY - rCf} L ${railX} ${endY + rCf} Q ${railX} ${endY} ${railX + rCf} ${endY} L ${im.x} ${endY}`;
-          S.mk("path", { d: cfUpD, stroke: cfCol, "stroke-width": 4.4, fill: "none", style: `opacity:${isLight ? '0.09' : '0.13'};` }, edgesLayer);
-          S.mk("path", { class: "topo-cf-uplink", d: cfUpD, stroke: cfCol, "stroke-width": 1.45, fill: "none", style: "stroke-dasharray:4 3; opacity:0.92;" }, edgesLayer);
+          S.mk("path", { d: cfUpD, stroke: cfCol, "stroke-width": 4.4, fill: "none", style: `opacity:${isLight ? '0.09' : '0.13'};` }, edgeGlowsLayer);
+          S.mk("path", { class: "topo-cf-uplink", d: cfUpD, stroke: cfCol, "stroke-width": 1.45, fill: "none", style: "stroke-dasharray:4 3; opacity:0.92;" }, edgeBaseLayer);
           if (prefs.animMode === 'flowing') {
-            _addEdgeFlowBeads(edgesLayer, cfUpD, cfCol, { r: 2.0, opacity: isLight ? 0.9 : 0.96, coreColor: '#fff7ed' });
+            _addEdgeFlowBeads(edgeFlowLayer, cfUpD, cfCol, { r: 2.0, opacity: isLight ? 0.9 : 0.96, coreColor: '#fff7ed' });
           }
           if (prefs.showAnchors !== false) {
-            S.mk("circle", { cx: im.x, cy: endY, r: 2.4, fill: cfCol }, edgesLayer);
+            S.mk("circle", { cx: im.x, cy: endY, r: 2.4, fill: cfCol }, edgeAnchorsLayer);
           }
           const bW = Math.max(96, Math.max(shortHost.length, subLbl.length) * 4.05 + 16);
           const bH = 24;
-          const bX = Math.max(railX - bW / 2 + 12, im.x - bW - 14);
-          const bY = endY + 18;
+          const bX = railX - bW - 10;
+          const bY = Math.round((endY + cfY - bH) / 2);
           const cfBadgeG = S.mk("g", { class: "topo-svc-pill topo-cf-public-badge", style: "cursor:pointer;", role: "button", tabindex: "0", "aria-label": `Cloudflare ${shortHost}` }, labelsLayer);
           S.mk("rect", { x: bX, y: bY, width: bW, height: bH, rx: 6.5, ry: 6.5, fill: topoTheme.cardBg, stroke: cfCol, "stroke-width": 1.05 }, cfBadgeG);
           S.mk("text", { x: bX + bW / 2, y: bY + 10.2, "text-anchor": "middle", style: `font-size:6.1px; font-weight:800; font-family:var(--font-mono); fill:${cfCol};` }, cfBadgeG).textContent = shortHost;
@@ -6741,7 +7930,7 @@ export function buildUsbBwSvg() {
       const padX = isPortraitMobile ? 8 : 24;
       const padTop = isPortraitMobile ? 84 : 82;
       const padBot = isPortraitMobile ? 74 : 68;
-      const topContentY = (prefs.showWan && hasAnyWan) ? (rootY - wanGap - wanCardH - inetTopOffset) : rootY;
+      const topContentY = (prefs.showWan && hasAnyWan) ? (rootY - wanGap - wanCardH - inetTopOffset - _portraitTopSitesH) : rootY;
       const finalMinX = globalMinX - padX;
       const finalMaxX = globalMaxX + padX;
       const finalMinY = topContentY - padTop;
@@ -6751,21 +7940,29 @@ export function buildUsbBwSvg() {
       const finalH = Math.max(isPhone ? 280 : 340, finalMaxY - finalMinY);
       const centeredMinX = (finalMinX + finalMaxX) / 2 - finalW / 2;
       const centeredMinY = (finalMinY + finalMaxY) / 2 - finalH / 2;
-      svg.setAttribute("viewBox", `${centeredMinX} ${centeredMinY} ${finalW} ${finalH}`);
+      const prevVb = svg.getAttribute("viewBox");
+      if (!window._topoUserInteracted || !prevVb) {
+        svg.setAttribute("viewBox", `${centeredMinX} ${centeredMinY} ${finalW} ${finalH}`);
+      }
 
       renderTopologyMinimap(tree, { subtreeW: finalW, subtreeH: finalH }, screenW);
 
       renderBwValues();
-      // Tight auto-fit viewBox from real rendered SVG geometry so mobile/tablet/desktop never crop edges or waste top space
-      try {
-        const rb = svg.getBBox();
-        if (rb && rb.width > 80 && rb.height > 80) {
-          const px = isPortraitMobile ? 16 : 24;
-          const pt = isPortraitMobile ? 76 : 64;
-          const pb = isPortraitMobile ? 74 : 66;
-          svg.setAttribute("viewBox", `${(rb.x - px).toFixed(1)} ${(rb.y - pt).toFixed(1)} ${(rb.width + px * 2).toFixed(1)} ${(rb.height + pt + pb).toFixed(1)}`);
-        }
-      } catch (e) {}
+      // Tight auto-fit viewBox from real rendered SVG geometry; preserve user's viewBox/zoom after manual zoom or pan!
+      if (!window._topoUserInteracted || !prevVb) {
+        try {
+          const rb = svg.getBBox();
+          if (rb && rb.width > 80 && rb.height > 80) {
+            const px = isPortraitMobile ? 16 : 24;
+            const pt = isPortraitMobile ? 76 : 64;
+            const pb = isPortraitMobile ? 74 : 66;
+            svg.setAttribute("viewBox", `${(rb.x - px).toFixed(1)} ${(rb.y - pt).toFixed(1)} ${(rb.width + px * 2).toFixed(1)} ${(rb.height + pt + pb).toFixed(1)}`);
+          }
+        } catch (e) {}
+      } else {
+        applyTopoTransform(false);
+      }
+      _syncTopoLodAttr(svg);
       window._topoDataReady = true;
       if (typeof setTopoLoadingState === 'function') setTopoLoadingState(false);
       if (!window._topoUserInteracted) {
@@ -6822,8 +8019,10 @@ export function renderBwValues() {
 
 export function renderTopologyFlow(d, rxMbps, txMbps) {
       window._lastDataCache = d;
-      window._currentRxMbps = parseFloat(rxMbps) || 0;
-      window._currentTxMbps = parseFloat(txMbps) || 0;
+      const _nextRx = parseFloat(rxMbps);
+      const _nextTx = parseFloat(txMbps);
+      if (Number.isFinite(_nextRx) && (_nextRx > 0 || window._currentRxMbps === undefined)) window._currentRxMbps = _nextRx;
+      if (Number.isFinite(_nextTx) && (_nextTx > 0 || window._currentTxMbps === undefined)) window._currentTxMbps = _nextTx;
 
       const mob = d.mobile || {};
       const links = (d.multilink && Array.isArray(d.multilink.links)) ? d.multilink.links : [];
@@ -7242,6 +8441,8 @@ export function renderData(d) {
         const upperVer = verStr.toUpperCase().startsWith('V') ? verStr.toUpperCase() : `V${verStr}`;
         const hVer = document.getElementById('headerVer');
         if (hVer) hVer.textContent = lowerVer;
+        const aboutSub = document.getElementById('aboutMenuVerSub');
+        if (aboutSub) aboutSub.textContent = `MaxNet Version ${lowerVer}`;
         document.title = `MAXNET | ${upperVer}`;
       }
 
@@ -7302,8 +8503,17 @@ export function renderData(d) {
       if (bannerWan) bannerWan.innerText = `${(d.mobile && d.mobile.usb_standard) || 'USB'} Tether (${opName})`;
 
       const now = Date.now();
-      let rxMbps = "0.0";
-      let txMbps = "0.0";
+      const _mlLinks = Array.isArray(d.multilink?.links) ? d.multilink.links : [];
+      const _mlActive = _mlLinks.filter(l => l && l.status === 'CONNECTED');
+      const _mlSeedRx = _mlActive.reduce((s, l) => s + (Math.max(0, Number(l.rx_mbps) || 0)), 0);
+      const _mlSeedTx = _mlActive.reduce((s, l) => s + (Math.max(0, Number(l.tx_mbps) || 0)), 0);
+      const _hasLiveWsRate = window._wsConnected && ((Number(window._currentRxMbps) || 0) > 0 || (Number(window._currentTxMbps) || 0) > 0);
+      let rxMbps = (window._currentRxMbps !== undefined && Number.isFinite(Number(window._currentRxMbps))) ? Number(window._currentRxMbps).toFixed(1) : "0.0";
+      let txMbps = (window._currentTxMbps !== undefined && Number.isFinite(Number(window._currentTxMbps))) ? Number(window._currentTxMbps).toFixed(1) : "0.0";
+      if (!_hasLiveWsRate && (_mlSeedRx > 0 || _mlSeedTx > 0) && (Number(rxMbps) === 0 && Number(txMbps) === 0)) {
+        rxMbps = _mlSeedRx.toFixed(1);
+        txMbps = _mlSeedTx.toFixed(1);
+      }
       if (window._lastRxBytes !== undefined && window._lastTxBytes !== undefined && window._lastTs !== undefined) {
         const dtSec = (now - window._lastTs) / 1000;
         const baselineJump = (window._lastRxBytes === 0 && liveRx > 50000000) || (window._lastTxBytes === 0 && liveTx > 50000000);
@@ -7312,15 +8522,21 @@ export function renderData(d) {
           const dTx = liveTx >= window._lastTxBytes ? (liveTx - window._lastTxBytes) : 0;
           const calcRx = (dRx * 8) / (dtSec * 1000000);
           const calcTx = (dTx * 8) / (dtSec * 1000000);
-          if (calcRx <= 5000) rxMbps = calcRx.toFixed(1);
-          if (calcTx <= 5000) txMbps = calcTx.toFixed(1);
+          if (calcRx <= 5000 && (!_hasLiveWsRate || calcRx > 0)) rxMbps = calcRx.toFixed(1);
+          if (calcTx <= 5000 && (!_hasLiveWsRate || calcTx > 0)) txMbps = calcTx.toFixed(1);
+        } else if (dtSec > 15 && dtSec <= 180 && !baselineJump) {
+          // Preserve last live WS throughput rather than zeroing speeds during 120s status polls.
+          if (window._currentRxMbps !== undefined && ((Number(window._currentRxMbps) || 0) > 0 || (_mlSeedRx === 0 && _mlSeedTx === 0))) {
+            rxMbps = Number(window._currentRxMbps || 0).toFixed(1);
+            txMbps = Number(window._currentTxMbps || 0).toFixed(1);
+          }
         }
       }
       window._lastRxBytes = liveRx;
       window._lastTxBytes = liveTx;
       window._lastTs = now;
 
-      // Compute per-client live rates for dynamic animation speeds
+      // Compute per-client live rates for dynamic animation speeds (no fake estimates on first sample)
       if (!window._clientRatePrev) window._clientRatePrev = new Map();
       if (!window._clientLiveRateMap) window._clientLiveRateMap = new Map();
       if (!window._clientLiveRxTxMap) window._clientLiveRxTxMap = new Map();
@@ -7336,19 +8552,18 @@ export function renderData(d) {
             if (dtSec > 0.3) {
               const rxRate = curRx >= prev.rx ? ((curRx - prev.rx) * 8) / (dtSec * 1000000) : 0;
               const txRate = curTx >= prev.tx ? ((curTx - prev.tx) * 8) / (dtSec * 1000000) : 0;
-              const rate = ((curBytes - prev.bytes) * 8) / (dtSec * 1000000);
+              const rate = curBytes >= prev.bytes ? ((curBytes - prev.bytes) * 8) / (dtSec * 1000000) : 0;
               window._clientLiveRateMap.set(c.ip, rate);
               window._clientLiveRxTxMap.set(c.ip, { rx: rxRate, tx: txRate });
               window._clientRatePrev.set(c.ip, { bytes: curBytes, rx: curRx, tx: curTx, ts: now });
             }
           } else {
             window._clientRatePrev.set(c.ip, { bytes: curBytes, rx: curRx, tx: curTx, ts: now });
-            const rxMb = parseFloat(c.rx_mb) || 0;
-            const txMb = parseFloat(c.tx_mb) || 0;
-            window._clientLiveRxTxMap.set(c.ip, {
-              rx: rxMb > 500 ? 12.0 : (rxMb > 50 ? 4.0 : (rxMb > 5 ? 1.5 : 0.6)),
-              tx: txMb > 500 ? 8.0 : (txMb > 50 ? 2.5 : (txMb > 5 ? 1.0 : 0.4))
-            });
+            const seedRx = Math.max(0, Number(c.rx_mbps) || 0);
+            const seedTx = Math.max(0, Number(c.tx_mbps) || 0);
+            const seedTot = seedRx + seedTx;
+            window._clientLiveRateMap.set(c.ip, seedTot);
+            window._clientLiveRxTxMap.set(c.ip, { rx: seedRx, tx: seedTx });
           }
         });
       }
@@ -7686,7 +8901,7 @@ export function renderMiniPorts(ports) {
           pill.classList.add('active');
           if (spd) {
             const s = p.speed || 1000;
-            spd.innerText = s >= 1000 ? `${s / 1000}G` : `${s}M`;
+            spd.innerText = s >= 1000 ? `${(s / 1000) % 1 === 0 ? s / 1000 : (s / 1000).toFixed(1)} Gbps` : `${s} Mbps`;
           }
         } else {
           pill.classList.remove('active');
@@ -7783,11 +8998,12 @@ export function initTopology() {
         gridStyle: 'dots',
         animMode: 'flowing',    // Smooth GPU-friendly live packet pulse by default
         animSpeed: 'normal',
-        lineStyle: 'bezier',
+        lineStyle: 'orthogonal',
         showWan: true,          // Show/hide ingress WAN modems
         showMap: false,         // World map hidden by default for clean minimal view
         showApps: false,        // Floating canvas app icons removed (shown cleanly in device modal)
         showWifiClients: true,  // Show wireless client cards under routers & mesh nodes
+        showWifiBands: false,   // Group Wi-Fi clients by 2.4 GHz / 5 GHz + channel (off by default)
         showNodeStats: true,    // Show CPU/RAM/temp badge on mesh nodes
         showGlow: true,         // Soft conduit glow halo behind active links
         autoFit: true,          // Keep topology centered and fitted responsively
@@ -7800,6 +9016,7 @@ export function initTopology() {
         showAnchors: false,     // Default minimal: hide port anchor dots
         showOffline: false,     // Hide offline/stale cached clients
         infoDensity: 'compact', // Default minimal box detail info
+        speedUnit: 'mbps',      // 'mbps' (bits) | 'MBps' (bytes = Mbps / 8)
         refreshRate: 'off'
       };
   S.TOPO_STYLE_PRESETS = {

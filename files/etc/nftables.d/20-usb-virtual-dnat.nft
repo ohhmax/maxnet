@@ -25,13 +25,13 @@ chain mangle_output_usb_virtual {
 }
 
 chain dstnat_usb_virtual {
-	type nat hook prerouting priority dstnat - 5; policy accept;
+	type nat hook prerouting priority dstnat - 8; policy accept;
 	iifname "br-lan" ip daddr 10.200.0.0/24 meta l4proto tcp ip daddr @usb_adb_proxy_ips dnat ip to 127.0.0.1:15600
 	iifname "br-lan" ip daddr 10.200.0.0/24 dnat ip to ip daddr map @usb_tether_dnat_map
 }
 
 chain output_usb_virtual {
-	type nat hook output priority dstnat - 5; policy accept;
+	type nat hook output priority dstnat - 8; policy accept;
 	ip daddr 10.200.0.0/24 meta l4proto tcp ip daddr @usb_adb_proxy_ips dnat ip to 127.0.0.1:15600
 	ip daddr 10.200.0.0/24 dnat ip to ip daddr map @usb_tether_dnat_map
 }
@@ -49,4 +49,5 @@ chain srcnat_usb_virtual {
 	oifname "rndis*" ct status dnat masquerade
 	oifname "wwan*" ct status dnat masquerade
 	oifname "phy*-sta*" ct status dnat masquerade
+	oifname "464-*" ct status dnat masquerade
 }

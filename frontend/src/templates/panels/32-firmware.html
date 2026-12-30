@@ -31,8 +31,8 @@
                 </div>
               </div>
 
-              <!-- 1B. BETA TESTER CHANNEL TOGGLE (OPT-IN EARLY GITHUB BUILDS, DEFAULT OFF) -->
-              <div class="setting-row-item">
+              <!-- 1B. BETA TESTER CHANNEL TOGGLE (HIDDEN BEHIND 7-TAP + PIN 2027 ON TOPBAR "UPDATE" TITLE) -->
+              <div class="setting-row-item" id="rowBetaTesterToggle" style="display:none;">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">Beta Tester</span>
                   <span class="setting-label-sub" id="betaTesterSubText">Receive early GitHub builds for testing before public rollout</span>
@@ -94,13 +94,13 @@
                 </div>
               </div>
 
-              <!-- 3b. CHOOSE SIGNATURE ROW (REQUIRED DETACHED usign .sig FILE) -->
+              <!-- 3b. CHOOSE SIGNATURE ROW (OPTIONAL DETACHED usign .sig FILE) -->
               <input type="file" id="manualFwSigInput" accept=".sig" style="display:none;" onchange="onManualFirmwareSigSelected(event)">
 
               <div class="setting-row-item setting-clickable-row" id="rowChooseFirmwareSig" onclick="document.getElementById('manualFwSigInput').click()">
                 <div class="setting-label-col">
                   <span class="setting-label-bold">Choose Signature (.sig)</span>
-                  <span class="setting-label-sub" id="dispFwSigSub">Required usign detached signature file</span>
+                  <span class="setting-label-sub" id="dispFwSigSub">Optional usign detached signature (skip to force flash)</span>
                 </div>
                 <div class="setting-control-col" style="display:flex; align-items:center; gap:8px;">
                   <span id="dispFwSigCheckIcon" style="display:none; width:28px; height:28px; border-radius:50%; background:rgba(16,185,129,0.15); color:#10b981; align-items:center; justify-content:center;">

@@ -29,6 +29,8 @@ import {
   loadAdvBenchStatus,
   onAdvBenchTargetChange,
   setAdvBenchMode,
+  setAdvBenchScope,
+  setAdvBenchSource,
   toggleAdvBenchSeries,
   toggleAdvIperf3Server,
   installAdvIperf3,
@@ -189,6 +191,8 @@ import {
   toggleBetaTesterChannel,
   closeBetaWarningModal,
   confirmBetaTesterEnable,
+  closeBetaPinModal,
+  submitBetaPin,
   checkLatestFirmwareUpdate,
   onManualFirmwareSelected,
   onManualFirmwareSigSelected,
@@ -235,6 +239,7 @@ import {
   showToast,
   apiFetch,
   fetchDeviceInfo,
+  copyAboutSystemInfo,
   refreshVpnHubStates,
   handleVpnHubCardClick,
   installVpnSuitePkg,
@@ -633,6 +638,11 @@ async function powerCycleUsbHub() {
     const data = await res.json().catch(() => ({}));
     if (data && data.status === 'ok') {
       if (typeof loadUsbVbusStatus === 'function') loadUsbVbusStatus();
+      [1500, 4500].forEach(ms => setTimeout(() => {
+        if (window._currentSettingPage === 'acc-usb-wan' && typeof window.loadUsbWanConfig === 'function') {
+          window.loadUsbWanConfig({ silent: true });
+        }
+      }, ms));
       if (typeof showToast === 'function') showToast(data.message || 'USB Hub power cycled successfully!', 'success');
     } else {
       if (typeof showToast === 'function') showToast((data && data.message) || 'USB power cycle failed', 'error');
@@ -687,6 +697,8 @@ if (typeof window !== 'undefined') {
   window.loadAdvBenchStatus = loadAdvBenchStatus;
   window.onAdvBenchTargetChange = onAdvBenchTargetChange;
   window.setAdvBenchMode = setAdvBenchMode;
+  window.setAdvBenchScope = setAdvBenchScope;
+  window.setAdvBenchSource = setAdvBenchSource;
   window.toggleAdvBenchSeries = toggleAdvBenchSeries;
   window.toggleAdvIperf3Server = toggleAdvIperf3Server;
   window.installAdvIperf3 = installAdvIperf3;
@@ -881,6 +893,9 @@ if (typeof window !== 'undefined') {
   window.showToast = showToast;
   window.apiFetch = apiFetch;
   window.fetchDeviceInfo = fetchDeviceInfo;
+  window.copyAboutSystemInfo = copyAboutSystemInfo;
+  window.closeBetaPinModal = closeBetaPinModal;
+  window.submitBetaPin = submitBetaPin;
   window.refreshVpnHubStates = refreshVpnHubStates;
   window.handleVpnHubCardClick = handleVpnHubCardClick;
   window.installVpnSuitePkg = installVpnSuitePkg;
@@ -1387,6 +1402,8 @@ if (typeof window !== 'undefined') {
     loadAdvBenchStatus,
     onAdvBenchTargetChange,
     setAdvBenchMode,
+  setAdvBenchScope,
+  setAdvBenchSource,
     toggleAdvBenchSeries,
     toggleAdvIperf3Server,
     installAdvIperf3,
@@ -1579,6 +1596,9 @@ if (typeof window !== 'undefined') {
     showToast,
     apiFetch,
     fetchDeviceInfo,
+    copyAboutSystemInfo,
+    closeBetaPinModal,
+    submitBetaPin,
     refreshVpnHubStates,
     handleVpnHubCardClick,
     installVpnSuitePkg,
@@ -1648,6 +1668,8 @@ export {
   loadAdvBenchStatus,
   onAdvBenchTargetChange,
   setAdvBenchMode,
+  setAdvBenchScope,
+  setAdvBenchSource,
   toggleAdvBenchSeries,
   toggleAdvIperf3Server,
   installAdvIperf3,
@@ -1808,6 +1830,8 @@ export {
   toggleBetaTesterChannel,
   closeBetaWarningModal,
   confirmBetaTesterEnable,
+  closeBetaPinModal,
+  submitBetaPin,
   checkLatestFirmwareUpdate,
   onManualFirmwareSelected,
   onManualFirmwareSigSelected,
@@ -1854,6 +1878,7 @@ export {
   showToast,
   apiFetch,
   fetchDeviceInfo,
+  copyAboutSystemInfo,
   refreshVpnHubStates,
   handleVpnHubCardClick,
   installVpnSuitePkg,

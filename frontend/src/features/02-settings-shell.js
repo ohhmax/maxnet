@@ -5,14 +5,14 @@
 import { S } from '../app/store.js';
 import { stopObsGlobe } from '../core/obs-globe.js';
 import { apiFetch, stopAllPanelPolls } from './01-core-auth.js';
-import { closeUsbWanDeviceDetail, loadUsbWanConfig, openUsbWanDeviceDetail, startUsbLivePing, stopUsbLivePing } from './03-usb-wan.js';
+import { closeUsbWanDeviceDetail, loadUsbWanConfig, openUsbWanDeviceDetail, startUsbLivePing, startUsbWanLiveWatch, stopUsbLivePing, stopUsbWanLiveWatch } from './03-usb-wan.js';
 import { switchTab } from './04-navigation-search.js';
 import { applyDashboardMode, closeTopoMoreMenu, getDashboardMode, syncTopoDisplayToggles } from './05-topology.js';
 import { closeDhcpClientDetail, closeDhcpIndicatorTooltip, closeDhcpMoreMenu, closeDmDetailMoreMenu, collapseDhcpTopSearch, fetchBlockedList, openDhcpClientDetail, renderClientsCards, renderDmDefaultProfileBanner, startDhcpClientsLivePoll, stopDhcpClientsLivePoll } from './06-clients-dhcp.js';
 import { collapseTopoTopSearch, fetchTopologyLayers } from './07-topology-layers.js';
 import { collapseAdbTopSearch } from './08-adb-devices.js';
 import { ipv4ToInt, isValidHostNetmask, isValidMac, isValidUsableIpv4, parseAndValidateDnsList, updateRebootTopbarBadge, updateStagedChangesTopbar, validateIPv4NetworkRelation } from './09-settings-modals.js';
-import { closeAdbDeviceDetail, closeAdbMoreMenu, closeSessionsMoreMenu, fetchActiveSessions, fetchAdbDeviceList, fetchFirewallSettings, fetchSecuritySettings, loadUsbVbusStatus, openAdbDeviceDetail } from './10-security-sessions.js';
+import { closeAdbDeviceDetail, closeAdbMoreMenu, closeActLogMoreMenu, closeSessionsMoreMenu, closeUsbWanMoreMenu, collapseActLogTopSearch, fetchActiveSessions, fetchAdbDeviceList, fetchFirewallSettings, fetchSecuritySettings, loadUsbVbusStatus, openAdbDeviceDetail, startActLogLivePoll, stopActLogLivePoll } from './10-security-sessions.js';
 import { canShareSupportReportFile, prefetchSupportReportForShare, stopDiagExecution, switchDiagMainTab, updateSupportReportShareVisibility } from './11-diagnostics-bench.js';
 import { fetchNetworkConfig, loadGamingSettings, loadPppoeConfig, selectPppoeUiMode, switchNetSubTab } from './12-network-pppoe-gaming.js';
 import { loadDufsConfig } from './13-storage-dufs-smb.js';
@@ -20,7 +20,7 @@ import { closeNotifMoreMenu, closeWidgetLibMoreMenu, collapseNotifTopSearch, col
 import { closeLogsMoreMenu, closeServiceDetail, closeWifiMoreMenu, collapsePkgTopSearch, collapseSvcTopSearch, fetchDiscoveredIntegrations, fetchLogs, fetchPackages, openPkgSubView, openServiceDetail, startServicesLivePoll, stopServicesLivePoll, syncPkgViewFromHash } from './15-logs-services-packages.js';
 import { closeTermMoreMenu, initNativeTerminal } from './16-terminal-cli.js';
 import { fetchCloudflareConfig, fetchSmbConfig, fetchTailscale, fetchV2rayConfig, renderV2raySubPageList, startCfLivePoll, stopCfLivePoll } from './17-vpn-suite.js';
-import { checkLatestFirmwareUpdate, showToast } from './18-firmware-backup.js';
+import { bindUpdateTitleSecretTap, checkLatestFirmwareUpdate, showToast, syncBetaToggleVisibility } from './18-firmware-backup.js';
 import { fetchWifiConfig, loadSystemSettings, saveSystemSettingsPage } from './19-wifi-repeater.js';
 import { fetchHwGesturesConfig, fetchKernelTuning, loadEncryptedDns, loadEncryptedDnsSummary } from './20-edns-hardware-kernel.js';
 import { escapeHtml, initAboutSupportLink, initWebUiSettingsPage, saveWifiSettings, setupTimer } from './21-wifi-radar-webui.js';
@@ -124,16 +124,25 @@ export function updateSettingsPageActions(id) {
         wifiMoreMenuWrap: id === 'acc-wifi',
         adbSearchToggleAction: id === 'acc-adb-device' && ['sms', 'calls', 'contacts', 'apps', 'files'].includes(window._currentAdbSubView || ''),
         adbMoreMenuWrap: id === 'acc-adb-device',
+        usbWanMoreMenuWrap: id === 'acc-usb-wan',
         logsRefreshAction: id === 'acc-logs',
         logsMoreMenuWrap: id === 'acc-logs',
         termMoreMenuWrap: id === 'acc-terminal-cli',
-        sessionsMoreMenuWrap: id === 'acc-sessions'
+        sessionsMoreMenuWrap: id === 'acc-sessions',
+        actLogSearchToggleAction: id === 'acc-activity-log',
+        actLogMoreMenuWrap: id === 'acc-activity-log'
       };
       if (id !== 'acc-wifi' && typeof closeWifiMoreMenu === 'function') {
         closeWifiMoreMenu();
       }
       if (id !== 'acc-adb-device' && typeof closeAdbMoreMenu === 'function') {
         closeAdbMoreMenu();
+      }
+      if (id !== 'acc-usb-wan' && typeof closeUsbWanMoreMenu === 'function') {
+        closeUsbWanMoreMenu();
+      }
+      if (id !== 'acc-usb-wan' && typeof stopUsbWanLiveWatch === 'function') {
+        stopUsbWanLiveWatch();
       }
       if ((id !== 'acc-adb-device' || !['sms', 'calls', 'contacts', 'apps', 'files'].includes(window._currentAdbSubView || '')) && typeof collapseAdbTopSearch === 'function') {
         collapseAdbTopSearch();
@@ -146,6 +155,15 @@ export function updateSettingsPageActions(id) {
       }
       if (id !== 'acc-sessions' && typeof closeSessionsMoreMenu === 'function') {
         closeSessionsMoreMenu();
+      }
+      if (id !== 'acc-activity-log' && typeof closeActLogMoreMenu === 'function') {
+        closeActLogMoreMenu();
+      }
+      if (id !== 'acc-activity-log' && typeof collapseActLogTopSearch === 'function') {
+        collapseActLogTopSearch(true);
+      }
+      if (id !== 'acc-activity-log' && typeof stopActLogLivePoll === 'function') {
+        stopActLogLivePoll();
       }
       if (id !== 'acc-notifications' && typeof closeNotifMoreMenu === 'function') {
         closeNotifMoreMenu();
@@ -615,7 +633,10 @@ export function openSettingPage(id, pushHistory = true) {
       const navTitle = document.getElementById('settingsDetailNavTitle');
       const navIcon = document.getElementById('settingsDetailNavIcon');
 
-      if (navTitle) navTitle.textContent = meta.title;
+      if (navTitle) {
+        navTitle.textContent = meta.title;
+        navTitle.style.userSelect = (id === 'acc-firmware') ? 'none' : '';
+      }
       setTimeout(() => { wrapStickySubpageHeaders(document.getElementById(id)); }, 0);
 
       if (navIcon) {
@@ -740,7 +761,7 @@ export function openSettingPage(id, pushHistory = true) {
       } else if (id === 'acc-event-triggers') {
         document.body.classList.remove('terminal-active');
         if (typeof loadEventTriggersPage === 'function') loadEventTriggersPage();
-      } else if (id === 'acc-sys-info' || id === 'acc-device-info') {
+      } else if (id === 'acc-sys-info' || id === 'acc-device-info' || id === 'acc-about') {
         document.body.classList.remove('terminal-active');
         if (typeof initAboutSupportLink === 'function') initAboutSupportLink();
         if (typeof fetchDeviceInfo === 'function') fetchDeviceInfo();
@@ -769,6 +790,8 @@ export function openSettingPage(id, pushHistory = true) {
         if (typeof loadSystemSettings === 'function') loadSystemSettings();
       } else if (id === 'acc-firmware') {
         document.body.classList.remove('terminal-active');
+        if (typeof bindUpdateTitleSecretTap === 'function') bindUpdateTitleSecretTap();
+        if (typeof syncBetaToggleVisibility === 'function') syncBetaToggleVisibility();
         if (typeof checkLatestFirmwareUpdate === 'function') checkLatestFirmwareUpdate();
       } else if (id === 'acc-maintenance') {
         document.body.classList.remove('terminal-active');
@@ -893,6 +916,9 @@ export function openSettingPage(id, pushHistory = true) {
       } else if (id === 'acc-sessions') {
         document.body.classList.remove('terminal-active');
         if (typeof fetchActiveSessions === 'function') fetchActiveSessions();
+      } else if (id === 'acc-activity-log') {
+        document.body.classList.remove('terminal-active');
+        if (typeof startActLogLivePoll === 'function') startActLogLivePoll();
       } else if (id === 'acc-webui') {
         document.body.classList.remove('terminal-active');
         if (typeof initWebUiSettingsPage === 'function') initWebUiSettingsPage();
@@ -901,11 +927,13 @@ export function openSettingPage(id, pushHistory = true) {
         if (typeof loadGamingSettings === 'function') loadGamingSettings();
       } else if (id === 'acc-diagnostics') {
         document.body.classList.remove('terminal-active');
-        if (typeof switchDiagMainTab === 'function') switchDiagMainTab(window._diagMainTab || 'quality');
+        if (typeof switchDiagMainTab === 'function') switchDiagMainTab(window._diagMainTab || 'speed');
         if (typeof loadGamingSettings === 'function') loadGamingSettings();
       } else if (id === 'acc-usb-wan') {
         document.body.classList.remove('terminal-active');
         if (typeof loadUsbWanConfig === 'function') loadUsbWanConfig();
+        if (typeof loadUsbVbusStatus === 'function') loadUsbVbusStatus();
+        if (typeof startUsbWanLiveWatch === 'function') startUsbWanLiveWatch();
         const curHash = window.location.hash || '';
         if (!pushHistory && curHash.startsWith('#setting=acc-usb-wan') && curHash.includes('&usbdev=')) {
           const devId = decodeURIComponent(curHash.split('&usbdev=')[1].split('&')[0]);
@@ -1493,6 +1521,11 @@ export function initSettingsShell() {
           badge: 'SUPPORT',
           badgeColor: '#a78bfa'
         },
+        'acc-about': {
+          title: 'About',
+          badge: 'SYSTEM INFO',
+          badgeColor: '#0ea5e9'
+        },
         'acc-tailscale': {
           title: 'Tailscale',
           badge: 'ENCRYPTED MESH',
@@ -1613,6 +1646,11 @@ export function initSettingsShell() {
           title: 'Active Sessions & Sign Out',
           badge: 'SECURITY & SESSIONS',
           badgeColor: '#ef4444'
+        },
+        'acc-activity-log': {
+          title: 'Activity Log',
+          badge: 'LIVE ACCESS',
+          badgeColor: '#38bdf8'
         },
         'acc-packages': {
           title: 'Package Manager',

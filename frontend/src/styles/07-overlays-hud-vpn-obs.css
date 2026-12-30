@@ -307,18 +307,121 @@ html[data-theme="light"] .switch-toggle input:checked + .toggle-slider {
   box-shadow: var(--shadow-dock) !important;
 }
 
-/* Topology SVG Node Hover & Selection */
+/* Topology SVG Node Hover, Selection & Focus Mode */
+#usbBwSvg text {
+  font-variant-numeric: tabular-nums;
+}
 #usbBwSvg .topo-root-chassis,
 #usbBwSvg .topo-ap-node,
 #usbBwSvg .topo-client-node,
 #usbBwSvg .topo-lan-device-node,
-#usbBwSvg .topo-wan-chip {
-  transition: opacity 0.2s ease, filter 0.2s ease;
+#usbBwSvg .topo-wan-chip,
+#usbBwSvg .topo-storage-node,
+#usbBwSvg .topo-hub-node {
+  transform-box: fill-box;
+  transform-origin: center center;
+  transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1), transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#usbBwSvg .topo-root-chassis:hover,
+#usbBwSvg .topo-ap-node:hover,
+#usbBwSvg .topo-client-node:hover,
+#usbBwSvg .topo-lan-device-node:hover,
+#usbBwSvg .topo-wan-chip:hover,
+#usbBwSvg .topo-storage-node:hover,
+#usbBwSvg .topo-hub-node:hover {
+  transform: translateY(-1.5px);
+}
+#usbBwSvg .topo-root-chassis:hover > rect.topo-card-body,
+#usbBwSvg .topo-ap-node:hover > rect.topo-card-body,
+#usbBwSvg .topo-client-node:hover > rect.topo-card-body,
+#usbBwSvg .topo-lan-device-node:hover > rect.topo-card-body,
+#usbBwSvg .topo-wan-chip:hover > rect.topo-card-body,
+#usbBwSvg .topo-storage-node:hover > rect.topo-card-body,
+#usbBwSvg .topo-hub-node:hover > rect.topo-card-body {
+  stroke-opacity: 0.96;
+}
+#usbBwSvg .topo-socket-box {
+  transition: opacity 0.18s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-box: fill-box;
+  transform-origin: center center;
+}
+#usbBwSvg .topo-socket-box:hover rect.topo-port-slot-bg {
+  stroke: #38bdf8;
+  stroke-opacity: 0.92;
+  fill: rgba(56, 189, 248, 0.14);
+}
+[data-theme="light"] #usbBwSvg .topo-socket-box:hover rect.topo-port-slot-bg {
+  stroke: #0284c7;
+  fill: rgba(2, 132, 199, 0.10);
+}
+#usbBwSvg.is-focus-mode .topo-focus-dim {
+  opacity: 0.25 !important;
+  transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#usbBwSvg.is-focus-mode .topo-focus-active {
+  opacity: 1 !important;
+}
+#usbBwSvg.is-focus-mode path.base.topo-focus-active {
+  stroke-width: 2.35px !important;
+  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.45));
+}
+[data-theme="light"] #usbBwSvg.is-focus-mode path.base.topo-focus-active {
+  filter: none;
+  stroke-width: 2.4px !important;
+}
+#usbBwSvg.is-focus-mode .topo-focus-active > rect.topo-card-body {
+  stroke-opacity: 1 !important;
+}
+#usbBwSvg .topo-edge-hit {
+  pointer-events: stroke;
+  cursor: pointer;
+}
+#usbBwSvg .topo-role-badge {
+  overflow: visible;
+  pointer-events: none;
+}
+#usbBwSvg .topo-unknown-group-node:hover rect.topo-card-body {
+  stroke-opacity: 1 !important;
+}
+#usbBwSvg .topo-lod-detail,
+#usbBwSvg .topo-edge-speed-pill {
+  transition: opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#usbBwSvg[data-zoom-lod="low"] .topo-lod-detail,
+#usbBwSvg[data-zoom-lod="low"] .topo-edge-speed-pill {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+[data-theme="light"] #usbBwSvg .topo-card-body {
+  stroke-opacity: 1;
+}
+[data-theme="light"] #usbBwSvg path.base {
+  stroke-opacity: 0.94;
 }
 
-#usbBwSvg .topo-selected-box > rect:first-of-type {
+#usbBwSvg .topo-selected-box > rect.topo-card-body {
   stroke: var(--mn-accent) !important;
-  stroke-width: 2 !important;
+  stroke-width: 1.85 !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  #usbBwSvg .topo-root-chassis,
+  #usbBwSvg .topo-ap-node,
+  #usbBwSvg .topo-client-node,
+  #usbBwSvg .topo-lan-device-node,
+  #usbBwSvg .topo-wan-chip,
+  #usbBwSvg .topo-storage-node,
+  #usbBwSvg .topo-hub-node {
+    transition: opacity 0.12s ease;
+  }
+  #usbBwSvg .topo-root-chassis:hover,
+  #usbBwSvg .topo-ap-node:hover,
+  #usbBwSvg .topo-client-node:hover,
+  #usbBwSvg .topo-lan-device-node:hover,
+  #usbBwSvg .topo-wan-chip:hover,
+  #usbBwSvg .topo-storage-node:hover,
+  #usbBwSvg .topo-hub-node:hover {
+    transform: none;
+  }
 }
 
 /* 3. PREMIUM POPUPS & BOTTOM SHEETS (UNIFIED OPEN / CLOSE SPRING ANIMATIONS) */
@@ -3705,6 +3808,7 @@ body.lite-mode .android-modal-overlay {
 /* ==================== GPU 60FPS TOPOLOGY CANVAS & GRID MODES ==================== */
 #topoBwBox {
   contain: layout style paint;
+  transition: background-color 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.22s ease;
 }
 #usbBwSvg {
   will-change: transform;
@@ -3713,31 +3817,44 @@ body.lite-mode .android-modal-overlay {
   transform-origin: 50% 50%;
 }
 #topoBwBox[data-grid="dots"] {
-  background-color: var(--bg);
-  background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
-  background-size: 22px 22px;
-  background-position: center center;
+  background-color: #0b0d12;
+  background-image:
+    radial-gradient(ellipse 72% 58% at 50% 42%, rgba(16, 185, 129, 0.04) 0%, rgba(11, 13, 18, 0) 58%, rgba(2, 6, 14, 0.56) 100%),
+    radial-gradient(circle, #1e293b 1.05px, transparent 1.05px);
+  background-size: 100% 100%, 24px 24px;
+  background-position: center center, center center;
 }
 [data-theme="light"] #topoBwBox[data-grid="dots"] {
-  background-color: var(--bg);
-  background-image: radial-gradient(rgba(15, 23, 42, 0.085) 1px, transparent 1px);
+  background-color: #f8fafc;
+  background-image:
+    radial-gradient(ellipse 74% 60% at 50% 42%, rgba(255, 255, 255, 0.55) 0%, rgba(248, 250, 252, 0) 56%, rgba(148, 163, 184, 0.14) 100%),
+    radial-gradient(circle, #cbd5e1 1.05px, transparent 1.05px);
+  background-size: 100% 100%, 24px 24px;
+  background-position: center center, center center;
 }
 #topoBwBox[data-grid="lines"] {
-  background-color: var(--bg);
+  background-color: #0b0d12;
   background-image:
-    linear-gradient(to right, rgba(148, 163, 184, 0.075) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(148, 163, 184, 0.075) 1px, transparent 1px);
-  background-size: 26px 26px;
+    radial-gradient(ellipse 72% 58% at 50% 42%, rgba(11, 13, 18, 0) 50%, rgba(2, 6, 14, 0.52) 100%),
+    linear-gradient(to right, rgba(30, 41, 59, 0.52) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(30, 41, 59, 0.52) 1px, transparent 1px);
+  background-size: 100% 100%, 28px 28px, 28px 28px;
 }
 [data-theme="light"] #topoBwBox[data-grid="lines"] {
-  background-color: var(--bg);
+  background-color: #f8fafc;
   background-image:
-    linear-gradient(to right, rgba(15, 23, 42, 0.06) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(15, 23, 42, 0.06) 1px, transparent 1px);
+    radial-gradient(ellipse 74% 60% at 50% 42%, rgba(248, 250, 252, 0) 52%, rgba(148, 163, 184, 0.13) 100%),
+    linear-gradient(to right, rgba(203, 213, 225, 0.55) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(203, 213, 225, 0.55) 1px, transparent 1px);
+  background-size: 100% 100%, 28px 28px, 28px 28px;
 }
 #topoBwBox[data-grid="none"] {
-  background-color: var(--bg);
-  background-image: none;
+  background-color: #0b0d12;
+  background-image: radial-gradient(ellipse 72% 58% at 50% 42%, rgba(11, 13, 18, 0) 50%, rgba(2, 6, 14, 0.45) 100%);
+}
+[data-theme="light"] #topoBwBox[data-grid="none"] {
+  background-color: #f8fafc;
+  background-image: radial-gradient(ellipse 74% 60% at 50% 42%, rgba(248, 250, 252, 0) 52%, rgba(148, 163, 184, 0.12) 100%);
 }
 
 /* ==================== TOPOLOGY STYLE PRESETS, META & SAVED BADGE ==================== */
@@ -4540,14 +4657,18 @@ body.obs-mode-active #persistentTopBar {
   transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), stroke 0.15s ease !important;
   transform: rotate(0deg) !important;
 }
+#supportFormToggleRow[aria-expanded="true"] #supportFormChevron,
+#supportFormToggleRow[aria-expanded="true"]:hover #supportFormChevron {
+  transform-origin: center !important;
+  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), stroke 0.15s ease !important;
+  transform: rotate(180deg) !important;
+}
 #wanProtoToggleRow[aria-expanded="true"] #wanProtoChevron,
 #wanProtoToggleRow[aria-expanded="true"]:hover #wanProtoChevron,
 #rowIpv6WanMode[aria-expanded="true"] #ipv6WanModeChevron,
 #rowIpv6WanMode[aria-expanded="true"]:hover #ipv6WanModeChevron,
 #opModeRoleToggleRow[aria-expanded="true"] #opModeRoleChevron,
 #opModeRoleToggleRow[aria-expanded="true"]:hover #opModeRoleChevron,
-#supportFormToggleRow[aria-expanded="true"] #supportFormChevron,
-#supportFormToggleRow[aria-expanded="true"]:hover #supportFormChevron,
 #usbProtoToggleRow[aria-expanded="true"] #usbProtoChevron,
 #usbProtoToggleRow[aria-expanded="true"]:hover #usbProtoChevron,
 #usbLbToggleRow[aria-expanded="true"] #usbLbChevron,

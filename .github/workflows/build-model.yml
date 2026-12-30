@@ -599,11 +599,21 @@ jobs:
           IS_PRERELEASE=""
           [ "$CHANNEL" = "staging" ] && IS_PRERELEASE="--prerelease"
 
+          cat <<'EOF' > /tmp/release_notes.md
+          > [!CAUTION]
+          > **TESTER BUILD ONLY**
+          > Untested firmware. May not work on your router. Non-testers: DO NOT FLASH.
+
+          > [!TIP]
+          > **Want a stable release?**
+          > Download tested firmware: [MAXNET](https://ohhmax.github.io/maxnet/)
+          EOF
+
           gh release create "$TAG_NAME" custom/release_binaries/* \
             --repo "$REPO" \
             --title "MAXNET $SEMVER ($CHANNEL)" \
             $IS_PRERELEASE \
-            --notes ""
+            --notes-file /tmp/release_notes.md
 
       - name: Update Model Manifests & Auto-Record Release
         env:

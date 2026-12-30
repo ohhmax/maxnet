@@ -290,12 +290,39 @@ if [ "$ACTION" = "get" ]; then
     if [ -n "$_cfg_vbus" ]; then
         DET_VBUS="$_cfg_vbus"
         DET_VSRC="custom"
+        case "$DET_VBUS" in
+            ''|*[!0-9]*) ;;
+            *)
+                for _gc in /sys/class/gpio/gpiochip*; do
+                    [ -r "$_gc/base" ] || continue
+                    _gb=$(cat "$_gc/base" 2>/dev/null || echo 0)
+                    _gn=$(cat "$_gc/ngpio" 2>/dev/null || echo 0)
+                    if [ "$DET_VBUS" -ge "$_gb" ] 2>/dev/null && [ "$DET_VBUS" -lt $((_gb + _gn)) ] 2>/dev/null; then
+                        break
+                    elif [ "$DET_VBUS" -lt "$_gn" ] 2>/dev/null; then
+                        DET_VBUS=$((_gb + DET_VBUS))
+                        break
+                    fi
+                done
+                ;;
+        esac
     elif grep -qi 'ipq95' /tmp/sysinfo/board_name /proc/device-tree/compatible 2>/dev/null; then
         for _gc in /sys/class/gpio/gpiochip*; do
             [ "$(cat "$_gc/label" 2>/dev/null)" = "1000000.pinctrl" ] || continue
             _gb=$(cat "$_gc/base" 2>/dev/null || echo "")
             [ -n "$_gb" ] && DET_VBUS="$((_gb + 64))" && DET_VSRC="ipq9574 pin64"
             break
+        done
+    elif grep -qiE 'jiorouter,ax6000-jidu6[0-9j]01|jio,jidu6[0-9j]01' /tmp/sysinfo/board_name /proc/device-tree/compatible 2>/dev/null; then
+        for _gc in /sys/class/gpio/gpiochip*; do
+            _gl=$(cat "$_gc/label" 2>/dev/null || echo "")
+            _gd=$(basename "$(readlink -f "$_gc/device" 2>/dev/null || echo "")" 2>/dev/null || echo "")
+            if [ "$_gl" = "pinctrl_moore" ] || [ "$_gd" = "1001f000.pinctrl" ]; then
+                _gb=$(cat "$_gc/base" 2>/dev/null || echo "")
+                _gn=$(cat "$_gc/ngpio" 2>/dev/null || echo 0)
+                [ -n "$_gb" ] && [ "$_gn" -gt 15 ] 2>/dev/null && DET_VBUS="$((_gb + 15))" && DET_VSRC="mt7986 pin15 (GPIO_10)"
+                break
+            fi
         done
     fi
     
@@ -385,9 +412,26 @@ if [ "$ACTION" = "test_gpio_pin" ]; then
                     _gb=$(cat "$_gc/base" 2>/dev/null || echo "")
                     [ -n "$_gb" ] && REQ_PIN="$((_gb + 64))" && break
                 done
+            elif [ -z "$REQ_PIN" ] && grep -qiE 'jiorouter,ax6000-jidu6[0-9j]01|jio,jidu6[0-9j]01' /tmp/sysinfo/board_name /proc/device-tree/compatible 2>/dev/null; then
+                for _gc in /sys/class/gpio/gpiochip*; do
+                    _gl=$(cat "$_gc/label" 2>/dev/null || echo "")
+                    _gd=$(basename "$(readlink -f "$_gc/device" 2>/dev/null || echo "")" 2>/dev/null || echo "")
+                    if [ "$_gl" = "pinctrl_moore" ] || [ "$_gd" = "1001f000.pinctrl" ]; then
+                        _gb=$(cat "$_gc/base" 2>/dev/null || echo "")
+                        _gn=$(cat "$_gc/ngpio" 2>/dev/null || echo 0)
+                        [ -n "$_gb" ] && [ "$_gn" -gt 15 ] 2>/dev/null && REQ_PIN="$((_gb + 15))" && break
+                    fi
+                done
             fi
         fi
-        case "$REQ_PIN" in ''|*[!0-9]*) echo '{"status":"error","message":"No valid GPIO pin found for this role."}'; exit 0 ;; esac
+        case "$REQ_PIN" in ''|*[!0-9]*)
+            if [ "$ROLE" = "vbus" ]; then
+                echo '{"status":"error","message":"No separate board VBUS GPIO configured; use the USB Power switch (xHCI Port Power) or enter a custom GPIO pin."}'
+            else
+                echo '{"status":"error","message":"No valid GPIO pin found for this role."}'
+            fi
+            exit 0 ;;
+        esac
         # Resolve global GPIO number across gpiochips
         for _gc in /sys/class/gpio/gpiochip*; do
             [ -r "$_gc/base" ] || continue

@@ -29,19 +29,44 @@ resolve_ifname() {
 }
 
 resolve_network() {
-	local ifn
+	local ifn="" st="" up="" lip="" lgw=""
 	fixup_interface "$1"
-	config_get ifn "$1" ifname
-	if [ -z "$ifn" ] && command -v ubus >/dev/null 2>&1; then
-		ifn=$(ubus -t 2 call "network.interface.${1}" status 2>/dev/null | jsonfilter -e '@.l3_device' -e '@.device' 2>/dev/null | head -n1)
+	if command -v ubus >/dev/null 2>&1; then
+		st=$(ubus -t 2 call "network.interface.${1}" status 2>/dev/null) || return 1
+		[ -n "$st" ] || return 1
+		if command -v jq >/dev/null 2>&1; then
+			up=$(printf '%s' "$st" | jq -r '.up // false' 2>/dev/null)
+		else
+			up=$(printf '%s' "$st" | jsonfilter -e '@.up' 2>/dev/null | head -n1)
+		fi
+		[ "$up" = "true" ] || return 1
+		if command -v jq >/dev/null 2>&1; then
+			ifn=$(printf '%s' "$st" | jq -r '.l3_device // .device // empty' 2>/dev/null | head -n1)
+		else
+			ifn=$(printf '%s' "$st" | jsonfilter -e '@.l3_device' -e '@.device' 2>/dev/null | head -n1)
+		fi
+		if [ "$1" = "wwan" ]; then
+			if command -v jq >/dev/null 2>&1; then
+				lip=$(printf '%s' "$st" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null | head -n1)
+				lgw=$(printf '%s' "$st" | jq -r '.route[]? | select(.target == "0.0.0.0") | .nexthop // empty' 2>/dev/null | head -n1)
+			else
+				lip=$(printf '%s' "$st" | jsonfilter -e '@["ipv4-address"][0].address' 2>/dev/null | head -n1)
+				lgw=$(printf '%s' "$st" | jsonfilter -e '@.route[@.target="0.0.0.0"].nexthop' 2>/dev/null | head -n1)
+			fi
+			[ -n "$lip" ] && [ "$lip" != "null" ] || return 1
+			live_ip="$lip"
+			[ -z "$lgw" ] && [ -n "$ifn" ] && lgw=$(ip -4 route show dev "$ifn" 2>/dev/null | awk '/default via/ {print $3; exit}')
+			[ -n "$lgw" ] && [ "$lgw" != "null" ] && live_gw="$lgw"
+		fi
 	fi
+	[ -z "$ifn" ] && config_get ifn "$1" ifname
 	[ -z "$ifn" ] && return 1
 	resolve_ifname "$ifn"
 }
 
 start_relay() {
 	local cfg="$1"
-	local proto disabled
+	local proto disabled auto
 
 	config_get proto "$cfg" proto
 	[ "$proto" = "relay" ] || return 0
@@ -49,10 +74,15 @@ start_relay() {
 	config_get_bool disabled "$cfg" disabled 0
 	[ "$disabled" -gt 0 ] && return 0
 
-	local resolved_ifnames=""
+	# Respect option auto '0' on boot so stale repeater_bridge never starts before 40-maxnet-wwan
+	config_get_bool auto "$cfg" auto 1
+	[ "${RELAYD_BOOT:-0}" = "1" ] && [ "$auto" -eq 0 ] && return 0
+
+	local resolved_ifnames="" live_ip="" live_gw="" has_wwan=0
 	local net networks
 	config_get networks "$cfg" network
 	for net in $networks; do
+		[ "$net" = "wwan" ] && has_wwan=1
 		resolve_network "$net" || {
 			return 1
 		}
@@ -76,12 +106,22 @@ start_relay() {
 		procd_append_param command -I "$ifn"
 		procd_append_param netdev "$ifn"
 	done
-	local ipaddr
-	config_get ipaddr "$cfg" ipaddr
+	local ipaddr=""
+	if [ "$has_wwan" -eq 1 ]; then
+		ipaddr="$live_ip"
+		if [ -z "$ipaddr" ] && command -v ubus >/dev/null 2>&1; then
+			return 1
+		fi
+	fi
+	[ -z "$ipaddr" ] && [ "$has_wwan" -eq 0 ] && config_get ipaddr "$cfg" ipaddr
 	[ -n "$ipaddr" ] && procd_append_param command -L "$ipaddr"
 
-	local gateway
-	config_get gateway "$cfg" gateway
+	local gateway=""
+	if [ "$has_wwan" -eq 1 ]; then
+		gateway="$live_gw"
+	else
+		config_get gateway "$cfg" gateway
+	fi
 	[ -n "$gateway" ] && procd_append_param command -G "$gateway"
 
 	local expiry
@@ -108,9 +148,27 @@ start_relay() {
 	procd_close_instance
 }
 
-service_triggers()
-{
-	procd_add_reload_trigger "network"
+boot() {
+	RELAYD_BOOT=1 start "$@"
+}
+
+stop_service() {
+	if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
+		. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+	fi
+	if type flush_relayd_routing_tables >/dev/null 2>&1; then
+		flush_relayd_routing_tables
+	else
+		local tbl n
+		for tbl in 16800 16801 16802; do
+			n=0
+			while [ "$n" -lt 32 ] && ip rule show 2>/dev/null | grep -qE "lookup ${tbl}([[:space:]]|$)"; do
+				ip rule del table "$tbl" 2>/dev/null || ip rule del lookup "$tbl" 2>/dev/null || break
+				n=$((n + 1))
+			done
+			ip route flush table "$tbl" 2>/dev/null || true
+		done
+	fi
 }
 
 start_service() {

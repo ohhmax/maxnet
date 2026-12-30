@@ -23,6 +23,23 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     POST_DATA=$(read_post_body 65536 2>/dev/null || true)
     ACTION=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 
+    LOG_FILE="/tmp/acme_issue.log"
+    PID_FILE="/tmp/acme_issue.pid"
+    STATUS_FILE="/tmp/acme_issue.status.json"
+
+    if [ "$ACTION" = "issue_status" ]; then
+        _cur_pid=""
+        _running=false
+        [ -r "$PID_FILE" ] && _cur_pid=$(tr -cd '0-9' < "$PID_FILE" 2>/dev/null || true)
+        if [ -n "$_cur_pid" ] && kill -0 "$_cur_pid" 2>/dev/null; then
+            _running=true
+        fi
+        _st_json='{}'
+        [ -s "$STATUS_FILE" ] && jq -e 'type == "object"' "$STATUS_FILE" >/dev/null 2>&1 && _st_json=$(cat "$STATUS_FILE" 2>/dev/null)
+        jq -cn --argjson running "$_running" --argjson st "$_st_json" '$st + {status:"ok", running:$running}'
+        exit 0
+    fi
+
     if [ "$ACTION" = "issue_duckdns" ]; then
         if ! command -v acme.sh >/dev/null 2>&1 && [ ! -x /usr/bin/acme.sh ]; then
             echo '{"status":"error","error":"ACME client (acme.sh) is not installed on this firmware."}'
@@ -36,57 +53,114 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
             exit 0
         fi
 
+        if [ -r "$PID_FILE" ]; then
+            _old_pid=$(tr -cd '0-9' < "$PID_FILE" 2>/dev/null || true)
+            if [ -n "$_old_pid" ] && kill -0 "$_old_pid" 2>/dev/null; then
+                echo '{"status":"pending","pending":true,"running":true,"message":"ACME certificate issuance is already running in the background."}'
+                exit 0
+            fi
+        fi
+
         FULL_DOMAIN="${SUBDOMAIN}.duckdns.org"
+        ACME_BIN=$(command -v acme.sh 2>/dev/null || echo "/usr/bin/acme.sh")
+        RELOAD_CMD='chmod 600 /etc/uhttpd.key 2>/dev/null || true; chmod 644 /etc/uhttpd.crt 2>/dev/null || true; ln -sf /etc/uhttpd.crt /www/maxnet-root-ca.crt 2>/dev/null || true; /etc/init.d/uhttpd reload >/dev/null 2>&1 || /etc/init.d/uhttpd restart >/dev/null 2>&1 || true; if [ -x /etc/init.d/maxnet_wsd ]; then if command -v setsid >/dev/null 2>&1; then setsid /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true; else /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true; fi; fi'
 
-        # Export DuckDNS token for acme.sh
-        export DuckDNS_Token="$TOKEN"
-
-        # Run acme.sh in background or synchronously
         mkdir -p /etc/acme
-        LOG_FILE="/tmp/acme_issue.log"
         _old_um=$(umask)
         umask 077
-        echo "[$(date)] Starting ACME DNS-01 issuance for ${FULL_DOMAIN}..." > "$LOG_FILE"
+        printf '[%s] Starting ACME DNS-01 issuance for %s...\n' "$(date)" "$FULL_DOMAIN" > "$LOG_FILE"
         chmod 600 "$LOG_FILE" 2>/dev/null || true
+        jq -cn --arg d "$FULL_DOMAIN" --arg s "$SUBDOMAIN" --argjson t "$(date +%s 2>/dev/null || echo 0)" \
+            '{state:"running",domain:$d,subdomain:$s,started:$t}' > "$STATUS_FILE"
+        chmod 600 "$STATUS_FILE" 2>/dev/null || true
         umask "$_old_um"
 
-        /usr/bin/acme.sh --issue --dns dns_duckdns -d "$FULL_DOMAIN" --home /etc/acme >> "$LOG_FILE" 2>&1
-        ISSUE_STATUS=$?
+        # Spawn detached worker (setsid + closed FDs 3..9 + umask 077) so maxnet_wsd's 45s CGI timeout never kills issuance
+        _worker_cmd='
+            umask 077
+            for _fd in 3 4 5 6 7 8 9; do eval "exec ${_fd}>&-" 2>/dev/null || true; done
+            trap "" TERM
+            _acme_bin="$1"; _full_dom="$2"; _sub="$3"; _log="$4"; _pidf="$5"; _stf="$6"; _rcmd="$7"
+            printf "%s\n" "$$" > "$_pidf"
+            chmod 600 "$_pidf" 2>/dev/null || true
+            trap "rm -f \"$_pidf\" 2>/dev/null || true" EXIT
+            "$_acme_bin" --issue --dns dns_duckdns -d "$_full_dom" --home /etc/acme >> "$_log" 2>&1
+            _rc=$?
+            if [ "$_rc" -eq 0 ]; then
+                "$_acme_bin" --install-cert -d "$_full_dom" \
+                    --key-file /etc/uhttpd.key \
+                    --fullchain-file /etc/uhttpd.crt \
+                    --reloadcmd "$_rcmd" \
+                    --home /etc/acme >> "$_log" 2>&1
+                _irc=$?
+                if [ "$_irc" -eq 0 ]; then
+                    LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk "/inet / {print \$2}" | cut -d/ -f1 | head -n 1)
+                    [ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr | awk "{print \$1}" | cut -d/ -f1)
+                    [ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
+                    uci -q del_list dhcp.@dnsmasq[0].address="/${_full_dom}/${LAN_IP}" 2>/dev/null || true
+                    uci -q del_list dhcp.@dnsmasq[0].rebind_domain="${_full_dom}" 2>/dev/null || true
+                    uci -q add_list dhcp.@dnsmasq[0].address="/${_full_dom}/${LAN_IP}"
+                    uci -q add_list dhcp.@dnsmasq[0].rebind_domain="${_full_dom}"
+                    uci commit dhcp 2>/dev/null || true
 
-        if [ $ISSUE_STATUS -eq 0 ]; then
-            /usr/bin/acme.sh --install-cert -d "$FULL_DOMAIN" \
-                --key-file /etc/uhttpd.key \
-                --fullchain-file /etc/uhttpd.crt \
-                --home /etc/acme >> "$LOG_FILE" 2>&1
+                    # Rewrite /etc/hosts in-place to preserve bind-mount inode for ujail dnsmasq, matching exact token
+                    _htmp="/tmp/hosts.ssl.tmp.$$"
+                    awk -v dom="$_full_dom" "
+                        {
+                            dl = tolower(dom)
+                            skip = 0
+                            for (i = 2; i <= NF; i++) {
+                                if (tolower(\$i) == dl) { skip = 1; break }
+                            }
+                            if (!skip) print
+                        }
+                    " /etc/hosts > "$_htmp" 2>/dev/null
+                    if [ -s "$_htmp" ]; then
+                        printf "%s %s\n" "$LAN_IP" "$_full_dom" >> "$_htmp"
+                        cat "$_htmp" > /etc/hosts 2>/dev/null || true
+                    fi
+                    rm -f "$_htmp" 2>/dev/null || true
 
-            # Configure Split-Horizon DNS in dnsmasq so LAN resolves directly to router LAN IP
-            LAN_IP=$(ip -4 a show dev br-lan 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)
-            [ -z "$LAN_IP" ] && LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
-            [ -z "$LAN_IP" ] && LAN_IP="10.0.0.1"
-            uci del_list dhcp.@dnsmasq[0].address="/${FULL_DOMAIN}/${LAN_IP}" 2>/dev/null
-            uci del_list dhcp.@dnsmasq[0].rebind_domain="${FULL_DOMAIN}" 2>/dev/null
-            uci add_list dhcp.@dnsmasq[0].address="/${FULL_DOMAIN}/${LAN_IP}"
-            uci add_list dhcp.@dnsmasq[0].rebind_domain="${FULL_DOMAIN}"
-            uci commit dhcp
+                    _now=$(date +%s 2>/dev/null || echo 0)
+                    jq -cn --arg d "$_full_dom" --arg s "$_sub" --argjson u "$_now" \
+                        "{provider:\"duckdns\",domain:\$d,subdomain:\$s,active:true,updated:\$u}" > "/etc/ssl_custom_config.json.tmp.$$" 2>/dev/null \
+                        && chmod 644 "/etc/ssl_custom_config.json.tmp.$$" 2>/dev/null \
+                        && mv -f "/etc/ssl_custom_config.json.tmp.$$" /etc/ssl_custom_config.json 2>/dev/null \
+                        || rm -f "/etc/ssl_custom_config.json.tmp.$$" 2>/dev/null || true
 
-            # Add to /etc/hosts
-            awk -v dom="$FULL_DOMAIN" 'index($0, dom) == 0' /etc/hosts > "/etc/hosts.tmp.$$" 2>/dev/null && mv -f "/etc/hosts.tmp.$$" /etc/hosts || rm -f "/etc/hosts.tmp.$$"
-            echo "${LAN_IP} ${FULL_DOMAIN}" >> /etc/hosts
-
-            # Save configuration record
-            echo "{\"provider\":\"duckdns\",\"domain\":\"${FULL_DOMAIN}\",\"subdomain\":\"${SUBDOMAIN}\",\"active\":true,\"updated\":$(date +%s)}" > /etc/ssl_custom_config.json
-
-            chmod 600 /etc/uhttpd.key 2>/dev/null || true
-            chmod 644 /etc/uhttpd.crt 2>/dev/null || true
-            ln -sf /etc/uhttpd.crt /www/maxnet-root-ca.crt 2>/dev/null || true
-            /etc/init.d/dnsmasq restart >/dev/null 2>&1
-            ( sleep 1 && { /etc/init.d/uhttpd reload >/dev/null 2>&1 || /etc/init.d/uhttpd restart >/dev/null 2>&1 || true; }; /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
-
-            jq -cn --arg d "$FULL_DOMAIN" '{status:"ok",domain:$d,message:"Public Let'\''s Encrypt certificate successfully issued and active!"}'
+                    chmod 600 /etc/uhttpd.key 2>/dev/null || true
+                    chmod 644 /etc/uhttpd.crt 2>/dev/null || true
+                    ln -sf /etc/uhttpd.crt /www/maxnet-root-ca.crt 2>/dev/null || true
+                    /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+                    jq -cn --arg d "$_full_dom" --arg s "$_sub" --argjson u "$_now" \
+                        "{state:\"ok\",domain:\$d,subdomain:\$s,updated:\$u,message:\"Public Let\u0027s Encrypt certificate successfully issued and active!\"}" > "${_stf}.tmp.$$" 2>/dev/null \
+                        && chmod 600 "${_stf}.tmp.$$" 2>/dev/null \
+                        && mv -f "${_stf}.tmp.$$" "$_stf" 2>/dev/null \
+                        || rm -f "${_stf}.tmp.$$" 2>/dev/null || true
+                else
+                    _err=$(tail -n 10 "$_log" 2>/dev/null | sed -E "s/([Tt]oken|[Kk]ey|[Pp]ass(word)?)=[^&[:space:]\"'\'']*/\1=[REDACTED]/g" | tr "\n" " ")
+                    jq -cn --arg d "$_full_dom" --arg err "ACME cert install failed. Details: $_err" \
+                        "{state:\"error\",domain:\$d,error:\$err}" > "${_stf}.tmp.$$" 2>/dev/null \
+                        && chmod 600 "${_stf}.tmp.$$" 2>/dev/null \
+                        && mv -f "${_stf}.tmp.$$" "$_stf" 2>/dev/null \
+                        || rm -f "${_stf}.tmp.$$" 2>/dev/null || true
+                fi
+            else
+                _err=$(tail -n 10 "$_log" 2>/dev/null | sed -E "s/([Tt]oken|[Kk]ey|[Pp]ass(word)?)=[^&[:space:]\"'\'']*/\1=[REDACTED]/g" | tr "\n" " ")
+                jq -cn --arg d "$_full_dom" --arg err "ACME verification failed. Details: $_err" \
+                    "{state:\"error\",domain:\$d,error:\$err}" > "${_stf}.tmp.$$" 2>/dev/null \
+                    && chmod 600 "${_stf}.tmp.$$" 2>/dev/null \
+                    && mv -f "${_stf}.tmp.$$" "$_stf" 2>/dev/null \
+                    || rm -f "${_stf}.tmp.$$" 2>/dev/null || true
+            fi
+        '
+        if command -v setsid >/dev/null 2>&1; then
+            DuckDNS_Token="$TOKEN" setsid /bin/sh -c "$_worker_cmd" _ "$ACME_BIN" "$FULL_DOMAIN" "$SUBDOMAIN" "$LOG_FILE" "$PID_FILE" "$STATUS_FILE" "$RELOAD_CMD" </dev/null >/dev/null 2>&1 &
         else
-            ERR_SNIP=$(tail -n 10 "$LOG_FILE" 2>/dev/null | sed -E 's/([Tt]oken|[Kk]ey|[Pp]ass(word)?)=[^&[:space:]"'\'']*/\1=[REDACTED]/g' | tr '\n' ' ')
-            jq -cn --arg err "ACME verification failed. Details: $ERR_SNIP" '{status:"error",error:$err}'
+            DuckDNS_Token="$TOKEN" /bin/sh -c "$_worker_cmd" _ "$ACME_BIN" "$FULL_DOMAIN" "$SUBDOMAIN" "$LOG_FILE" "$PID_FILE" "$STATUS_FILE" "$RELOAD_CMD" </dev/null >/dev/null 2>&1 &
         fi
+
+        jq -cn --arg d "$FULL_DOMAIN" '{status:"pending",pending:true,running:true,domain:$d,message:"ACME issuance started in background. Refresh SSL status in 20-40 seconds."}'
         exit 0
     fi
 fi
@@ -116,6 +190,15 @@ fi
 CUSTOM_CONF=$(cat /etc/ssl_custom_config.json 2>/dev/null || echo '{}')
 printf '%s' "$CUSTOM_CONF" | jq -e 'type == "object"' >/dev/null 2>&1 || CUSTOM_CONF='{}'
 
+ACME_STATUS=$(cat /tmp/acme_issue.status.json 2>/dev/null || echo '{}')
+printf '%s' "$ACME_STATUS" | jq -e 'type == "object"' >/dev/null 2>&1 || ACME_STATUS='{}'
+ACME_RUNNING=false
+if [ -r /tmp/acme_issue.pid ]; then
+    _apid=$(tr -cd '0-9' < /tmp/acme_issue.pid 2>/dev/null || true)
+    [ -n "$_apid" ] && kill -0 "$_apid" 2>/dev/null && ACME_RUNNING=true
+fi
+ACME_STATUS=$(printf '%s' "$ACME_STATUS" | jq -c --argjson r "$ACME_RUNNING" '. + {running:$r}' 2>/dev/null || echo '{"running":false}')
+
 jq -n \
     --arg subject "${SUBJECT:-}" \
     --arg issuer "${ISSUER:-}" \
@@ -123,4 +206,5 @@ jq -n \
     --arg san "${SAN:-}" \
     --argjson is_lets_encrypt "$IS_LETS_ENCRYPT" \
     --argjson custom_config "$CUSTOM_CONF" \
-    '{status:"ok",subject:$subject,issuer:$issuer,expires:$expires,san:$san,is_lets_encrypt:$is_lets_encrypt,custom_config:$custom_config}'
+    --argjson acme_status "$ACME_STATUS" \
+    '{status:"ok",subject:$subject,issuer:$issuer,expires:$expires,san:$san,is_lets_encrypt:$is_lets_encrypt,custom_config:$custom_config,acme_status:$acme_status}'

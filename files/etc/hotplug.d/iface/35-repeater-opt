@@ -98,7 +98,12 @@ sync_repeater_ipv6_uplink() {
         /inet6 [23][0-9a-fA-F:]+/ { cidr=$2; addr=$2; sub(/\/.*/, "", addr); next }
         cidr != "" && /valid_lft/ {
             is_dep = ($0 ~ /preferred_lft 0sec/) ? 1 : 0
-            vl=0; for(i=1;i<=NF;i++) if($i=="valid_lft") { v=$(i+1); gsub(/[^0-9]/,"",v); vl=(v==""?999999:v+0) }
+            vl=0; is_inf=0
+            for(i=1;i<=NF;i++) if($i=="valid_lft") {
+                rv=$(i+1)
+                if (rv == "forever") { is_inf=1; vl=0 }
+                else { v=rv; gsub(/[^0-9]/,"",v); vl=(v==""?0:v+0) }
+            }
             if (index(addr, "::") > 0) {
                 split(addr, lr, "::")
                 nl = (lr[1]==""?0:split(lr[1], l, ":")); nr = (lr[2]==""?0:split(lr[2], r, ":"))
@@ -108,13 +113,13 @@ sync_repeater_ipv6_uplink() {
                 for (i=1; i<=nr; i++) h[++k] = r[i]
             } else { split(addr, h, ":") }
             p = h[1]":"h[2]":"h[3]":"h[4]"::/64"
-            rec_c[NR]=cidr; rec_p[NR]=p; rec_v[NR]=vl; rec_d[NR]=is_dep
-            if (!is_dep && vl > best_vl) best_vl = vl
+            rec_c[NR]=cidr; rec_p[NR]=p; rec_v[NR]=vl; rec_d[NR]=is_dep; rec_inf[NR]=is_inf
+            if (!is_dep && !is_inf && (!has_fin || vl > best_vl)) { best_vl = vl; has_fin = 1 }
             cidr=""
         }
         END {
             for (idx in rec_c) {
-                if (!rec_d[idx] && best_vl - rec_v[idx] < 60) {
+                if (!rec_d[idx] && (rec_inf[idx] || !has_fin || best_vl - rec_v[idx] < 60)) {
                     if (!seen_act[rec_p[idx]]++) printf "ACT\t%s\n", rec_p[idx]
                 } else {
                     printf "STALE\t%s\t%s\n", rec_c[idx], rec_p[idx]
@@ -228,8 +233,16 @@ if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
     type sync_repeater_fw_guards >/dev/null 2>&1 && sync_repeater_fw_guards >/dev/null 2>&1 || true
 fi
 if [ -n "$DEV" ] && command -v nft >/dev/null 2>&1; then
-    if ! nft list chain inet fw4 forward 2>/dev/null | grep -q "\"$DEV\""; then
-        ( /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 ) &
+    if [ ! -f /tmp/maxnet_wifi_connect_pending ] && ! nft list chain inet fw4 forward 2>/dev/null | grep -q "\"$DEV\""; then
+        _wwan_lock_busy=0
+        if [ -f /tmp/.maxnet_wwan_hotplug.lock ] && command -v flock >/dev/null 2>&1; then
+            if ! ( flock -n 8 ) 8>>/tmp/.maxnet_wwan_hotplug.lock 2>/dev/null; then
+                _wwan_lock_busy=1
+            fi
+        fi
+        if [ "$_wwan_lock_busy" -eq 0 ]; then
+            ( /etc/init.d/firewall reload </dev/null >/dev/null 2>&1 ) &
+        fi
     fi
 fi
 

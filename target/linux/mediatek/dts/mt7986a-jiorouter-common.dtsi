@@ -18,7 +18,7 @@
 
 	chosen {
 		stdout-path = "serial0:115200n8";
-		bootargs = "dm-mod.create=''";
+		bootargs = "dm-mod.create='' usbcore.autosuspend=-1";
 	};
 
 	keys {
@@ -131,6 +131,13 @@
 			drive-strength = <MTK_DRIVE_8mA>;
 			bias-pull-down = <MTK_PUPD_SET_R1R0_11>;
 		};
+	};
+
+	usb_vbus_pins: usb-vbus-pins {
+		pins = "GPIO_10";
+		drive-strength = <MTK_DRIVE_8mA>;
+		bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
+		output-low;
 	};
 
 	wf_2g_5g_pins: wf_2g_5g-pins {
@@ -253,6 +260,8 @@
 };
 
 &ssusb {
+	pinctrl-names = "default";
+	pinctrl-0 = <&usb_vbus_pins>;
 	dr_mode = "host";
 	vusb33-supply = <&reg_3p3v>;
 	vbus-supply = <&reg_5v>;

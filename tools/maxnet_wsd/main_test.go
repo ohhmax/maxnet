@@ -234,6 +234,34 @@ printf "HTTP_AUTHORIZATION=%s\n" "${HTTP_AUTHORIZATION:-}"
 	}
 }
 
+func TestIsDefaultIPv4RouteIgnoresCLATStub(t *testing.T) {
+	// Real /proc/net/route sample from Jio JIDU6911 with 464XLAT USB tethering
+	stubHost := []string{"464-wan_usb6_4", "00000000", "00000000", "0005", "0", "0", "0", "FFFFFFFF", "0", "0", "0"}
+	realUSB := []string{"usb0", "00000000", "1793E20A", "0003", "0", "0", "0", "00000000", "0", "0", "0"}
+	stubDefault := []string{"464-wan_usb6_4", "00000000", "00000000", "0001", "0", "0", "2048", "00000000", "0", "0", "0"}
+	lanRoute := []string{"br-lan", "00000000", "00000000", "0001", "0", "0", "0", "00000000", "0", "0", "0"}
+	downRoute := []string{"eth0", "00000000", "00000000", "0000", "0", "0", "0", "00000000", "0", "0", "0"}
+
+	if isDefaultIPv4Route(stubHost) {
+		t.Fatalf("expected /32 CLAT stub route to be rejected as default route")
+	}
+	if !isDefaultIPv4Route(realUSB) {
+		t.Fatalf("expected usb0 0.0.0.0/0 route to be accepted as default route")
+	}
+	if !isVirtualStubIface(stubDefault[0]) {
+		t.Fatalf("expected 464-wan_usb6_4 to be classified as virtual stub interface")
+	}
+	if isVirtualStubIface(realUSB[0]) {
+		t.Fatalf("expected usb0 not to be classified as virtual stub interface")
+	}
+	if isDefaultIPv4Route(lanRoute) {
+		t.Fatalf("expected br-lan to be ignored")
+	}
+	if isDefaultIPv4Route(downRoute) {
+		t.Fatalf("expected route without RTF_UP to be rejected")
+	}
+}
+
 func containsSubstring(s, sub string) bool {
 	return len(sub) == 0 || (len(s) >= len(sub) && indexString(s, sub) >= 0)
 }

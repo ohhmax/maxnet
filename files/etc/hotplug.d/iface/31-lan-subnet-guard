@@ -12,8 +12,9 @@ case "$ACTION" in
     *) exit 0 ;;
 esac
 
+# wwan is owned by 40-maxnet-wwan to avoid double-shift races
 case "$INTERFACE" in
-    wan|wan_lan|wan_usb|wan_usb[1-5]|wwan) ;;
+    wan|wan_lan|wan_usb|wan_usb[1-5]) ;;
     *) exit 0 ;;
 esac
 
@@ -32,9 +33,6 @@ UP_IP=$(printf '%s' "$UP_JSON" | jq -r '.["ipv4-address"][0].address // empty' 2
 UP_MASK_LEN=$(printf '%s' "$UP_JSON" | jq -r '.["ipv4-address"][0].mask // 24' 2>/dev/null || echo 24)
 [ -n "$UP_IP" ] && [ "$UP_IP" != "null" ] || exit 0
 UP_MASK=$(prefix_to_mask "$UP_MASK_LEN")
-
-# Defer to 40-maxnet-wwan when wwan is in flight to avoid double service restarts
-[ "$INTERFACE" = "wwan" ] && [ -f /tmp/maxnet_wifi_connect_pending ] && exit 0
 
 (
     shift_lan_subnet_for_upstream "$INTERFACE" "$UP_IP" "$UP_MASK" 0 >/dev/null 2>&1 || true

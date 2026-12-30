@@ -32,7 +32,15 @@ SIG_URL="${9:-${MAXNET_OTA_SIG_URL:-}}"
 SUMS_URL="${MAXNET_OTA_SUMS_URL:-}"
 SUMS_SIG_URL="${MAXNET_OTA_SUMS_SIG_URL:-}"
 REQUIRE_MANIFEST="${MAXNET_OTA_REQUIRE_MANIFEST:-0}"
+FORCE_VERIFY="0"
+# Manual-only override: unattended auto-updates never bypass signature or anti-rollback checks
+if [ "${MAXNET_OTA_SOURCE:-manual}" != "auto" ] && [ "${MAXNET_OTA_FORCE:-0}" = "1" ]; then
+    FORCE_VERIFY="1"
+fi
+SIG_BYPASSED="0"
 RELEASE_PUB="/etc/maxnet_release.pub"
+# Always trust the immutable SquashFS ROM key when present so stale/overlay copies never break OTA
+[ -s /rom/etc/maxnet_release.pub ] && RELEASE_PUB="/rom/etc/maxnet_release.pub"
 
 STATUS_FILE="/tmp/ota_status.json"
 DL_FILE="/tmp/sysupgrade-download.bin"
@@ -54,9 +62,10 @@ set_status() {
     local message="$3"
     local bytes="${4:-0}"
     local total="${5:-0}"
-    jq -cn --arg state "$state" --arg action "$ACTION" --argjson progress "$progress" \
+    local code="${6:-}"
+    jq -cn --arg state "$state" --arg action "$ACTION" --arg code "$code" --argjson progress "$progress" \
         --argjson bytes "${bytes:-0}" --argjson total "${total:-0}" --arg message "$message" \
-        '{state:$state,action:$action,progress:$progress,bytes:$bytes,total:$total,message:$message}' > "${STATUS_FILE}.tmp.$$" 2>/dev/null \
+        '{state:$state,action:$action,code:$code,progress:$progress,bytes:$bytes,total:$total,message:$message}' > "${STATUS_FILE}.tmp.$$" 2>/dev/null \
         && mv -f "${STATUS_FILE}.tmp.$$" "$STATUS_FILE" 2>/dev/null \
         || rm -f "${STATUS_FILE}.tmp.$$" 2>/dev/null
 }
@@ -198,26 +207,38 @@ if ! is_allowed_ota_url "$BIN_URL"; then
 fi
 
 if [ -z "$SIG_URL" ] || ! is_allowed_ota_url "$SIG_URL"; then
-    set_status "error" 0 "Security error: A valid HTTPS GitHub firmware signature URL (.sig) is required for all OTA updates. Unsigned firmware rejected." 0 0
-    mark_auto_failed
-    exit 1
+    if [ "$FORCE_VERIFY" = "1" ]; then
+        SIG_BYPASSED="1"
+    else
+        set_status "error" 0 "Signature warning: A valid HTTPS GitHub firmware signature URL (.sig) is missing. Use Force Continue to proceed anyway." 0 0 "sig_missing"
+        mark_auto_failed
+        exit 1
+    fi
 fi
 
 if ! command -v usign >/dev/null 2>&1; then
-    set_status "error" 0 "Security error: usign verifier is missing on this router. Cannot verify firmware signature; upgrade aborted." 0 0
-    mark_auto_failed
-    exit 1
+    if [ "$FORCE_VERIFY" = "1" ]; then
+        SIG_BYPASSED="1"
+    else
+        set_status "error" 0 "Signature warning: usign verifier is missing on this router. Use Force Continue to proceed anyway." 0 0 "sig_missing"
+        mark_auto_failed
+        exit 1
+    fi
 fi
 
 if [ ! -s "$RELEASE_PUB" ]; then
-    set_status "error" 0 "Security error: Trusted release public key (/etc/maxnet_release.pub) is missing. Upgrade aborted." 0 0
-    mark_auto_failed
-    exit 1
+    if [ "$FORCE_VERIFY" = "1" ]; then
+        SIG_BYPASSED="1"
+    else
+        set_status "error" 0 "Signature warning: Trusted release public key ($RELEASE_PUB) is missing. Use Force Continue to proceed anyway." 0 0 "sig_missing"
+        mark_auto_failed
+        exit 1
+    fi
 fi
 
-if [ "$REQUIRE_MANIFEST" = "1" ]; then
+if [ "$REQUIRE_MANIFEST" = "1" ] && [ "$FORCE_VERIFY" != "1" ]; then
     if [ -z "$SUMS_URL" ] || ! is_allowed_ota_url "$SUMS_URL" || [ -z "$SUMS_SIG_URL" ] || ! is_allowed_ota_url "$SUMS_SIG_URL"; then
-        set_status "error" 0 "Security error: Signed sha256sums manifest and signature URL are required by policy. Upgrade aborted." 0 0
+        set_status "error" 0 "Signature warning: Signed sha256sums manifest and signature URL are required by policy. Use Force Continue to proceed anyway." 0 0 "sig_missing"
         mark_auto_failed
         exit 1
     fi
@@ -290,14 +311,18 @@ case "$LATEST_BUILD" in ''|*[!0-9]*) LATEST_BUILD=0 ;; esac
 
 if [ "$CURRENT_BUILD" -gt 0 ]; then
     if [ "$LATEST_BUILD" -le 0 ]; then
-        set_status "error" 0 "Anti-Rollback Protection: Missing or invalid incoming build number. Upgrade rejected." 0 0
-        mark_auto_failed
-        exit 1
+        if [ "$FORCE_VERIFY" != "1" ]; then
+            set_status "error" 0 "Anti-Rollback Protection: Missing or invalid incoming build number. Use Force Continue to proceed anyway." 0 0 "anti_rollback"
+            mark_auto_failed
+            exit 1
+        fi
     fi
-    if [ "$LATEST_BUILD" -lt "$CURRENT_BUILD" ]; then
-        set_status "error" 0 "Anti-Rollback Protection: Incoming build #$LATEST_BUILD is older than running build #$CURRENT_BUILD. Upgrade rejected." 0 0
-        mark_auto_failed
-        exit 1
+    if [ "$LATEST_BUILD" -gt 0 ] && [ "$LATEST_BUILD" -lt "$CURRENT_BUILD" ]; then
+        if [ "$FORCE_VERIFY" != "1" ]; then
+            set_status "error" 0 "Anti-Rollback Protection: Incoming build #$LATEST_BUILD is older than running build #$CURRENT_BUILD. Use Force Continue to downgrade anyway." 0 0 "anti_rollback"
+            mark_auto_failed
+            exit 1
+        fi
     fi
     if [ "${MAXNET_OTA_SOURCE:-manual}" = "auto" ] && [ "$LATEST_BUILD" -eq "$CURRENT_BUILD" ]; then
         set_status "error" 0 "Auto-update skipped: Incoming build #$LATEST_BUILD matches running build #$CURRENT_BUILD." 0 0
@@ -305,12 +330,12 @@ if [ "$CURRENT_BUILD" -gt 0 ]; then
     fi
 fi
 
-# 2a. Minimum Version Gate (MIN_VER enforcement)
+# 2a. Minimum Version Gate (MIN_VER enforcement; forceable in manual mode)
 CURRENT_VER=$(grep '^VERSION=' /etc/maxnet_version 2>/dev/null | cut -d'=' -f2 | tr -d '"' | tr -d "' ")
 [ -z "$CURRENT_VER" ] && CURRENT_VER=$(grep -oE 'v[0-9]+\.[0-9]+(\.[0-9]+)?' /etc/banner 2>/dev/null | head -n 1 | tr -d 'vV')
-if [ -n "$MIN_VER" ] && [ -n "$CURRENT_VER" ]; then
+if [ -n "$MIN_VER" ] && [ -n "$CURRENT_VER" ] && [ "$FORCE_VERIFY" != "1" ]; then
     if version_lt "$CURRENT_VER" "$MIN_VER"; then
-        set_status "error" 0 "Minimum version gate: Running v${CURRENT_VER} is older than required v${MIN_VER}. Please upgrade incrementally." 0 0
+        set_status "error" 0 "Minimum version gate: Running v${CURRENT_VER} is older than required v${MIN_VER}. Use Force Continue to proceed anyway." 0 0 "anti_rollback"
         mark_auto_failed
         exit 1
     fi
@@ -392,48 +417,80 @@ case "$HEAD_TXT" in
         ;;
 esac
 
-# 4. Mandatory Cryptographic usign Signature Verification (ALL modes; before SHA-256 & flashing)
-set_status "verifying" 84 "Verifying release signature with embedded usign key..." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
-if ! download_github_small_file "$SIG_URL" "$SIG_FILE" 4096; then
-    set_status "error" 0 "Security error: Failed to download valid firmware signature file (.sig). Upgrade aborted." 0 0
-    mark_auto_failed
-    exit 1
-fi
-if ! head -n 1 "$SIG_FILE" 2>/dev/null | grep -q '^untrusted comment:'; then
-    set_status "error" 0 "Security error: Downloaded signature file is malformed. Upgrade aborted." 0 0
-    mark_auto_failed
-    exit 1
-fi
-if ! usign -V -q -p "$RELEASE_PUB" -m "$DL_FILE" -x "$SIG_FILE" >/dev/null 2>&1; then
-    set_status "error" 0 "Security error: Invalid firmware signature! Image failed usign verification and was rejected." 0 0
-    mark_auto_failed
-    exit 1
+# 4. Cryptographic usign Signature Verification (strict in auto mode; forceable via Force Continue in manual mode)
+if [ "$SIG_BYPASSED" = "1" ]; then
+    set_status "verifying" 84 "Skipping signature check (Force Continue enabled). Checking SHA-256 & hardware..." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
+else
+    set_status "verifying" 84 "Verifying release signature with embedded usign key..." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
+    if ! download_github_small_file "$SIG_URL" "$SIG_FILE" 4096; then
+        if [ "$FORCE_VERIFY" = "1" ]; then
+            SIG_BYPASSED="1"
+            set_status "verifying" 85 "Signature download failed (Force Continue enabled). Continuing..." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
+        else
+            set_status "error" 0 "Signature warning: Failed to download valid firmware signature file (.sig). Use Force Continue to proceed anyway." 0 0 "sig_missing"
+            mark_auto_failed
+            exit 1
+        fi
+    elif ! head -n 1 "$SIG_FILE" 2>/dev/null | grep -q '^untrusted comment:'; then
+        if [ "$FORCE_VERIFY" = "1" ]; then
+            SIG_BYPASSED="1"
+            set_status "verifying" 85 "Signature file malformed (Force Continue enabled). Continuing..." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
+        else
+            set_status "error" 0 "Signature warning: Downloaded signature file is malformed. Use Force Continue to proceed anyway." 0 0 "sig_mismatch"
+            mark_auto_failed
+            exit 1
+        fi
+    elif ! usign -V -q -p "$RELEASE_PUB" -m "$DL_FILE" -x "$SIG_FILE" >/dev/null 2>&1; then
+        _loc_fp=$(usign -F -p "$RELEASE_PUB" 2>/dev/null | tr -cd '0-9a-fA-F')
+        _sig_fp=$(usign -F -x "$SIG_FILE" 2>/dev/null | tr -cd '0-9a-fA-F')
+        if [ "$FORCE_VERIFY" = "1" ]; then
+            SIG_BYPASSED="1"
+            set_status "verifying" 85 "Signature mismatch bypassed (local=${_loc_fp:-unknown}, sig=${_sig_fp:-unknown}). Checking SHA-256 & hardware..." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
+        else
+            set_status "error" 0 "Security warning: Invalid firmware signature! Image failed usign verification (local=${_loc_fp:-unknown}, sig=${_sig_fp:-unknown}). Use Force Continue to proceed anyway." 0 0 "sig_mismatch"
+            mark_auto_failed
+            exit 1
+        fi
+    fi
 fi
 
-# 4b. Signed sha256sums Manifest Consistency Verification (when URLs supplied or required)
-if [ -n "$SUMS_URL" ] || [ -n "$SUMS_SIG_URL" ]; then
+# 4b. Signed sha256sums Manifest Consistency Verification (skipped when Force Continue bypasses signature)
+if [ "$SIG_BYPASSED" != "1" ] && { [ -n "$SUMS_URL" ] || [ -n "$SUMS_SIG_URL" ]; }; then
     set_status "verifying" 86 "Verifying signed release sha256sums manifest..." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
     if [ -z "$SUMS_URL" ] || [ -z "$SUMS_SIG_URL" ]; then
-        set_status "error" 0 "Security error: Incomplete sha256sums manifest URL pair. Upgrade aborted." 0 0
-        mark_auto_failed
-        exit 1
-    fi
-    if ! download_github_small_file "$SUMS_URL" "$SUMS_FILE" 65536 || ! download_github_small_file "$SUMS_SIG_URL" "$SUMS_SIG_FILE" 4096; then
-        set_status "error" 0 "Security error: Failed to download sha256sums manifest or signature. Upgrade aborted." 0 0
-        mark_auto_failed
-        exit 1
-    fi
-    if ! usign -V -q -p "$RELEASE_PUB" -m "$SUMS_FILE" -x "$SUMS_SIG_FILE" >/dev/null 2>&1; then
-        set_status "error" 0 "Security error: sha256sums manifest signature failed usign verification. Upgrade aborted." 0 0
-        mark_auto_failed
-        exit 1
-    fi
-    BIN_BASENAME=$(basename "$BIN_URL")
-    SUMS_DIGEST=$(awk -v f="$BIN_BASENAME" '{ fn=$2; sub(/^\*/, "", fn); if (fn == f) { print tolower($1); exit } }' "$SUMS_FILE" 2>/dev/null)
-    if [ -z "$SUMS_DIGEST" ] || [ "$SUMS_DIGEST" != "$EXP_LOWER" ]; then
-        set_status "error" 0 "Security error: Release manifest sha256sums mismatch for $BIN_BASENAME. Upgrade aborted." 0 0
-        mark_auto_failed
-        exit 1
+        if [ "$FORCE_VERIFY" = "1" ]; then
+            SIG_BYPASSED="1"
+        else
+            set_status "error" 0 "Signature warning: Incomplete sha256sums manifest URL pair. Use Force Continue to proceed anyway." 0 0 "sig_missing"
+            mark_auto_failed
+            exit 1
+        fi
+    elif ! download_github_small_file "$SUMS_URL" "$SUMS_FILE" 65536 || ! download_github_small_file "$SUMS_SIG_URL" "$SUMS_SIG_FILE" 4096; then
+        if [ "$FORCE_VERIFY" = "1" ]; then
+            SIG_BYPASSED="1"
+        else
+            set_status "error" 0 "Signature warning: Failed to download sha256sums manifest or signature. Use Force Continue to proceed anyway." 0 0 "sig_missing"
+            mark_auto_failed
+            exit 1
+        fi
+    elif ! usign -V -q -p "$RELEASE_PUB" -m "$SUMS_FILE" -x "$SUMS_SIG_FILE" >/dev/null 2>&1; then
+        _loc_fp=$(usign -F -p "$RELEASE_PUB" 2>/dev/null | tr -cd '0-9a-fA-F')
+        _sig_fp=$(usign -F -x "$SUMS_SIG_FILE" 2>/dev/null | tr -cd '0-9a-fA-F')
+        if [ "$FORCE_VERIFY" = "1" ]; then
+            SIG_BYPASSED="1"
+        else
+            set_status "error" 0 "Security warning: sha256sums manifest signature failed usign verification (local=${_loc_fp:-unknown}, sig=${_sig_fp:-unknown}). Use Force Continue to proceed anyway." 0 0 "sig_mismatch"
+            mark_auto_failed
+            exit 1
+        fi
+    else
+        BIN_BASENAME=$(basename "$BIN_URL")
+        SUMS_DIGEST=$(awk -v f="$BIN_BASENAME" '{ fn=$2; sub(/^\*/, "", fn); if (fn == f) { print tolower($1); exit } }' "$SUMS_FILE" 2>/dev/null)
+        if [ -z "$SUMS_DIGEST" ] || [ "$SUMS_DIGEST" != "$EXP_LOWER" ]; then
+            set_status "error" 0 "Security error: Release manifest sha256sums mismatch for $BIN_BASENAME. Upgrade aborted." 0 0
+            mark_auto_failed
+            exit 1
+        fi
     fi
 fi
 
@@ -488,7 +545,11 @@ mv "$DL_FILE" "$FINAL_FILE"
 rm -f "$FAILED_BUILD_FILE"
 
 if [ "${MAXNET_OTA_DRY_RUN:-0}" = "1" ]; then
-    set_status "verified_dry_run" 100 "Dry run passed: usign signature, SHA-256 hash, sysupgrade -T, and config fallback verified." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
+    if [ "$SIG_BYPASSED" = "1" ]; then
+        set_status "verified_dry_run" 100 "Dry run passed (Force Continue: signature bypassed): SHA-256 hash, sysupgrade -T, and config fallback verified." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
+    else
+        set_status "verified_dry_run" 100 "Dry run passed: usign signature, SHA-256 hash, sysupgrade -T, and config fallback verified." "$ACTUAL_SIZE" "$ACTUAL_SIZE"
+    fi
     rm -f "$FINAL_FILE" "$PENDING_FILE"
     exit 0
 fi

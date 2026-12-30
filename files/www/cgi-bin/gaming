@@ -20,7 +20,7 @@ ACTION=$(printf '%s' "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p' | 
 [ -z "$ACTION" ] && ACTION="get"
 
 case "$ACTION" in
-    save|apply|test) require_post_method ;;
+    save|apply|test|test_phase) require_post_method ;;
 esac
 
 echo "Content-Type: application/json"
@@ -293,9 +293,15 @@ fi
 if [ "$ACTION" = "test_phase" ]; then
     require_post_method
     PHASE=$(printf '%s' "$POST_DATA" | jq -r '.phase // "idle"' 2>/dev/null || echo "idle")
+    DEPTH=$(printf '%s' "$POST_DATA" | jq -r '.depth // "fast"' 2>/dev/null || echo "fast")
+    case "$DEPTH" in deep) ;; *) DEPTH="fast" ;; esac
     PING_HOST=$(printf '%s' "$POST_DATA" | jq -r '.host // "1.1.1.1"' 2>/dev/null || echo "1.1.1.1")
     case "$PING_HOST" in 1.1.1.1|8.8.8.8|9.9.9.9) ;; *) PING_HOST="1.1.1.1" ;; esac
     WAN_IF=$(get_wan_iface)
+
+    read_uptime_cs() {
+        awk '{print int($1*100)}' /proc/uptime 2>/dev/null || echo 0
+    }
 
     parse_ping_json() {
         awk '
@@ -329,44 +335,154 @@ if [ "$ACTION" = "test_phase" ]; then
         '
     }
 
+    if [ "$DEPTH" = "deep" ]; then
+        IDLE_CNT=10; IDLE_TO=14; LOAD_CNT=7; LOAD_TO=10
+        DL_BYTES_REQ=50000000; DL_MAX_T=7.5; DL_MAX_CS=750
+        UL_CHUNKS=256; UL_MAX_T=7.5; UL_MAX_CS=750
+    else
+        IDLE_CNT=4; IDLE_TO=6; LOAD_CNT=3; LOAD_TO=5
+        DL_BYTES_REQ=25000000; DL_MAX_T=3.5; DL_MAX_CS=350
+        UL_CHUNKS=64; UL_MAX_T=3.5; UL_MAX_CS=350
+    fi
+
+    # Sustained Cloudflare download loop using allowlisted byte sizes (10M/25M/50M).
+    # Only counts HTTP 200 bodies so 403/5xx error pages never produce fake Mbps.
+    run_cf_dl_stream() {
+        local out_file="$1" sid="$2" req_b="$3" max_cs="$4"
+        local t_start t_now rem_cs rem_s raw code sz sum=0 last_code=0 tries=0
+        t_start=$(read_uptime_cs)
+        while [ "$tries" -lt 8 ]; do
+            tries=$((tries + 1))
+            t_now=$(read_uptime_cs)
+            rem_cs=$(( max_cs - (t_now - t_start) ))
+            [ "$rem_cs" -lt 40 ] && break
+            rem_s=$(awk -v c="$rem_cs" 'BEGIN { printf "%.1f", c/100 }')
+            raw=$(curl -s -o /dev/null --max-time "$rem_s" -w "%{http_code} %{size_download}" \
+                "https://speed.cloudflare.com/__down?bytes=${req_b}&s=${sid}_${tries}" 2>/dev/null || true)
+            code=$(printf '%s' "$raw" | awk '{print $1+0}')
+            sz=$(printf '%s' "$raw" | awk '{print $2+0}')
+            [ "${code:-0}" -gt 0 ] || [ "${sum:-0}" -eq 0 ] && last_code="${code:-0}"
+            if [ "$code" = "200" ] && [ "${sz:-0}" -gt 1024 ]; then
+                sum=$((sum + sz))
+            elif [ "$tries" -eq 1 ] && [ "$req_b" -gt 10000000 ]; then
+                req_b=10000000
+                continue
+            else
+                break
+            fi
+        done
+        printf '%s %s\n' "$last_code" "$sum" > "$out_file"
+    }
+
+    # Streaming upload worker. Keeps default 100-continue so Cloudflare reports HTTP 100
+    # during mid-stream --max-time (exit 28) instead of 000; preserves real uploaded bytes.
+    run_cf_ul_stream() {
+        local out_file="$1" sid="$2" chunks="$3" max_t="$4"
+        local raw code sz rc=0
+        raw=$(dd if=/dev/zero bs=65536 count="$chunks" 2>/dev/null | \
+            curl -s -o /dev/null --max-time "$max_t" -X POST --data-binary @- \
+            -H "Content-Type: application/octet-stream" \
+            -w "%{http_code} %{size_upload}" \
+            "https://speed.cloudflare.com/__up?s=${sid}" 2>/dev/null) || rc=$?
+        code=$(printf '%s' "$raw" | awk '{print $1+0}')
+        sz=$(printf '%s' "$raw" | awk '{print $2+0}')
+        case "$code" in
+            100|200|201|204) ;;
+            0) [ "$rc" -eq 28 ] && [ "${sz:-0}" -gt 65536 ] || sz=0 ;;
+            *) sz=0 ;;
+        esac
+        printf '%s %s\n' "${code:-0}" "${sz:-0}" > "$out_file"
+    }
+
     if [ "$PHASE" = "idle" ]; then
-        OUT=$(timeout 8 ping -c 6 -W 1 "$PING_HOST" 2>/dev/null || true)
+        OUT=$(timeout "$IDLE_TO" ping -c "$IDLE_CNT" -W 1 "$PING_HOST" 2>/dev/null || true)
         if ! printf '%s' "$OUT" | grep -q 'time='; then
             PING_HOST="8.8.8.8"
-            OUT=$(timeout 8 ping -c 6 -W 1 "$PING_HOST" 2>/dev/null || true)
+            OUT=$(timeout "$IDLE_TO" ping -c "$IDLE_CNT" -W 1 "$PING_HOST" 2>/dev/null || true)
         fi
         PJ=$(printf '%s\n' "$OUT" | parse_ping_json)
-        printf '{"status":"ok","phase":"idle","host":"%s","iface":"%s","ping":%s}\n' "$PING_HOST" "$WAN_IF" "$PJ"
+        printf '{"status":"ok","phase":"idle","depth":"%s","host":"%s","iface":"%s","ping":%s}\n' "$DEPTH" "$PING_HOST" "$WAN_IF" "$PJ"
         exit 0
     elif [ "$PHASE" = "dl" ]; then
         TMP="/tmp/gm_ph_dl_$$"
-        rm -f "$TMP"
-        (timeout 5 ping -c 4 -W 1 "$PING_HOST" 2>/dev/null > "$TMP") &
+        rm -f "$TMP" "${TMP}.s1" "${TMP}.s2"
+        (timeout "$LOAD_TO" ping -c "$LOAD_CNT" -W 1 "$PING_HOST" 2>/dev/null > "$TMP") &
         PP=$!
-        DL_RAW=$(curl -s -o /dev/null --max-time 3.5 -w "%{speed_download} %{size_download} %{time_total}" "https://speed.cloudflare.com/__down?bytes=25000000" 2>/dev/null || echo "0 0 0")
+        T0=$(read_uptime_cs)
+        if [ "$DEPTH" = "deep" ]; then
+            run_cf_dl_stream "${TMP}.s1" "1" "$DL_BYTES_REQ" "$DL_MAX_CS" &
+            P1=$!
+            run_cf_dl_stream "${TMP}.s2" "2" "$DL_BYTES_REQ" "$DL_MAX_CS" &
+            P2=$!
+            wait "$P1" "$P2" 2>/dev/null || true
+            C1=$(awk '{print $1+0}' "${TMP}.s1" 2>/dev/null); B1=$(awk '{print $2+0}' "${TMP}.s1" 2>/dev/null)
+            C2=$(awk '{print $1+0}' "${TMP}.s2" 2>/dev/null); B2=$(awk '{print $2+0}' "${TMP}.s2" 2>/dev/null)
+            DL_BYTES=$(( ${B1:-0} + ${B2:-0} ))
+            DL_CODE="${C1:-0}"
+            [ "${DL_CODE:-0}" -eq 0 ] && DL_CODE="${C2:-0}"
+            rm -f "${TMP}.s1" "${TMP}.s2"
+        else
+            run_cf_dl_stream "${TMP}.s1" "0" "$DL_BYTES_REQ" "$DL_MAX_CS"
+            DL_CODE=$(awk '{print $1+0}' "${TMP}.s1" 2>/dev/null)
+            DL_BYTES=$(awk '{print $2+0}' "${TMP}.s1" 2>/dev/null)
+            rm -f "${TMP}.s1"
+        fi
+        DL_SRC="speed.cloudflare.com"
+        if [ "${DL_BYTES:-0}" -le 1024 ]; then
+            T0=$(read_uptime_cs)
+            FB_RAW=$(curl -s -o /dev/null --max-time "$DL_MAX_T" -w "%{http_code} %{size_download}" \
+                "https://proof.ovh.net/files/10Mb.dat" 2>/dev/null || true)
+            FB_CODE=$(printf '%s' "$FB_RAW" | awk '{print $1+0}')
+            FB_BYTES=$(printf '%s' "$FB_RAW" | awk '{print $2+0}')
+            if [ "$FB_CODE" = "200" ] && [ "${FB_BYTES:-0}" -gt 1024 ]; then
+                DL_BYTES="$FB_BYTES"; DL_CODE="$FB_CODE"; DL_SRC="proof.ovh.net"
+            fi
+        fi
+        T1=$(read_uptime_cs)
+        DL_TIME=$(awk -v a="$T0" -v b="$T1" 'BEGIN { d=(b-a)/100; if (d<0.1) d=0.1; printf "%.2f", d }')
+        DL_MBPS=$(awk -v b="${DL_BYTES:-0}" -v t="$DL_TIME" 'BEGIN { printf "%.2f", (b * 8) / (t * 1000000) }')
+        DL_OK=false
+        [ "${DL_BYTES:-0}" -gt 1024 ] && DL_OK=true
         wait "$PP" 2>/dev/null || true
-        DL_BPS=$(printf '%s' "$DL_RAW" | awk '{print $1+0}')
-        DL_BYTES=$(printf '%s' "$DL_RAW" | awk '{print $2+0}')
-        DL_TIME=$(printf '%s' "$DL_RAW" | awk '{print $3+0}')
-        DL_MBPS=$(awk -v b="$DL_BPS" 'BEGIN { printf "%.2f", (b * 8) / 1000000 }')
         PJ=$(parse_ping_json < "$TMP" 2>/dev/null || echo '{"count":0,"loss_pct":100,"avg_ms":0,"p50_ms":0,"samples":[]}')
         rm -f "$TMP"
-        printf '{"status":"ok","phase":"dl","host":"%s","download_mbps":%s,"bytes":%.0f,"elapsed_s":%s,"loaded_ping":%s}\n' "$PING_HOST" "$DL_MBPS" "$DL_BYTES" "$DL_TIME" "$PJ"
+        printf '{"status":"ok","phase":"dl","depth":"%s","host":"%s","source_url":"%s","http_code":%d,"dl_ok":%s,"download_mbps":%s,"bytes":%.0f,"elapsed_s":%s,"loaded_ping":%s}\n' \
+            "$DEPTH" "$PING_HOST" "$DL_SRC" "${DL_CODE:-0}" "$DL_OK" "$DL_MBPS" "${DL_BYTES:-0}" "$DL_TIME" "$PJ"
         exit 0
     elif [ "$PHASE" = "ul" ]; then
         TMP="/tmp/gm_ph_ul_$$"
-        rm -f "$TMP"
-        (timeout 5 ping -c 4 -W 1 "$PING_HOST" 2>/dev/null > "$TMP") &
+        rm -f "$TMP" "${TMP}.u1" "${TMP}.u2"
+        (timeout "$LOAD_TO" ping -c "$LOAD_CNT" -W 1 "$PING_HOST" 2>/dev/null > "$TMP") &
         PP=$!
-        UL_RAW=$(dd if=/dev/zero bs=65536 count=128 2>/dev/null | curl -s -o /dev/null --max-time 3.5 -X POST --data-binary @- -H "Content-Type: application/octet-stream" -w "%{speed_upload} %{size_upload} %{time_total}" "https://speed.cloudflare.com/__up" 2>/dev/null || echo "0 0 0")
+        T0=$(read_uptime_cs)
+        if [ "$DEPTH" = "deep" ]; then
+            run_cf_ul_stream "${TMP}.u1" "1" "$UL_CHUNKS" "$UL_MAX_T" &
+            P1=$!
+            run_cf_ul_stream "${TMP}.u2" "2" "$UL_CHUNKS" "$UL_MAX_T" &
+            P2=$!
+            wait "$P1" "$P2" 2>/dev/null || true
+            C1=$(awk '{print $1+0}' "${TMP}.u1" 2>/dev/null); B1=$(awk '{print $2+0}' "${TMP}.u1" 2>/dev/null)
+            C2=$(awk '{print $1+0}' "${TMP}.u2" 2>/dev/null); B2=$(awk '{print $2+0}' "${TMP}.u2" 2>/dev/null)
+            UL_BYTES=$(( ${B1:-0} + ${B2:-0} ))
+            UL_CODE="${C1:-0}"
+            [ "${UL_CODE:-0}" -eq 0 ] && UL_CODE="${C2:-0}"
+            rm -f "${TMP}.u1" "${TMP}.u2"
+        else
+            run_cf_ul_stream "${TMP}.u1" "0" "$UL_CHUNKS" "$UL_MAX_T"
+            UL_CODE=$(awk '{print $1+0}' "${TMP}.u1" 2>/dev/null)
+            UL_BYTES=$(awk '{print $2+0}' "${TMP}.u1" 2>/dev/null)
+            rm -f "${TMP}.u1"
+        fi
+        T1=$(read_uptime_cs)
+        UL_TIME=$(awk -v a="$T0" -v b="$T1" 'BEGIN { d=(b-a)/100; if (d<0.1) d=0.1; printf "%.2f", d }')
+        UL_MBPS=$(awk -v b="${UL_BYTES:-0}" -v t="$UL_TIME" 'BEGIN { printf "%.2f", (b * 8) / (t * 1000000) }')
+        UL_OK=false
+        [ "${UL_BYTES:-0}" -gt 1024 ] && UL_OK=true
         wait "$PP" 2>/dev/null || true
-        UL_BPS=$(printf '%s' "$UL_RAW" | awk '{print $1+0}')
-        UL_BYTES=$(printf '%s' "$UL_RAW" | awk '{print $2+0}')
-        UL_TIME=$(printf '%s' "$UL_RAW" | awk '{print $3+0}')
-        UL_MBPS=$(awk -v b="$UL_BPS" 'BEGIN { printf "%.2f", (b * 8) / 1000000 }')
         PJ=$(parse_ping_json < "$TMP" 2>/dev/null || echo '{"count":0,"loss_pct":100,"avg_ms":0,"p50_ms":0,"samples":[]}')
         rm -f "$TMP"
-        printf '{"status":"ok","phase":"ul","host":"%s","upload_mbps":%s,"bytes":%.0f,"elapsed_s":%s,"loaded_ping":%s}\n' "$PING_HOST" "$UL_MBPS" "$UL_BYTES" "$UL_TIME" "$PJ"
+        printf '{"status":"ok","phase":"ul","depth":"%s","host":"%s","http_code":%d,"ul_ok":%s,"upload_mbps":%s,"bytes":%.0f,"elapsed_s":%s,"loaded_ping":%s}\n' \
+            "$DEPTH" "$PING_HOST" "${UL_CODE:-0}" "$UL_OK" "$UL_MBPS" "${UL_BYTES:-0}" "$UL_TIME" "$PJ"
         exit 0
     elif [ "$PHASE" = "save" ]; then
         printf '%s\n' "$POST_DATA" | jq -c '.result // empty' > "$TEST_CACHE" 2>/dev/null || true
@@ -410,15 +526,17 @@ if [ "$ACTION" = "test" ]; then
     set -- $IDLE_STATS
     IDLE_MS="${1:-0}"; JITTER_MS="${2:-0}"; LOSS_PCT="${3:-100}"; RX_CNT="${4:-0}"
 
-    # Phase 2: Bounded download throughput (20 MB cap, 2.5s max) + parallel loaded ping (~2.1s)
+    # Phase 2: Bounded download throughput (25 MB allowlisted size, 2.5s max) + parallel loaded ping (~2.1s)
     DL_TMP="/tmp/gm_lp_dl_$$"
     rm -f "$DL_TMP"
     (timeout 4 ping -c 3 -W 1 "$PING_HOST" 2>/dev/null > "$DL_TMP") &
     DL_PING_PID=$!
-    DL_RAW=$(curl -s -o /dev/null --max-time 2.5 -w "%{speed_download} %{size_download}" "https://speed.cloudflare.com/__down?bytes=20000000" 2>/dev/null || echo "0 0")
+    DL_RAW=$(curl -s -o /dev/null --max-time 2.5 -w "%{http_code} %{speed_download} %{size_download}" "https://speed.cloudflare.com/__down?bytes=25000000" 2>/dev/null || true)
     wait "$DL_PING_PID" 2>/dev/null || true
 
-    DL_BPS=$(printf '%s' "$DL_RAW" | awk '{print $1+0}')
+    DL_CODE=$(printf '%s' "$DL_RAW" | awk '{print $1+0}')
+    DL_BPS=$(printf '%s' "$DL_RAW" | awk '{print $2+0}')
+    [ "$DL_CODE" != "200" ] && DL_BPS=0
     DL_MBPS=$(awk -v b="$DL_BPS" 'BEGIN { printf "%.1f", (b * 8) / 1000000 }')
     DL_LOADED_MS=$(awk '
         /time=/ { s=$0; sub(/.*time=/,"",s); sub(/ .*/,"",s); c++; sum += s+0; }
@@ -431,10 +549,12 @@ if [ "$ACTION" = "test" ]; then
     rm -f "$UL_TMP"
     (timeout 4 ping -c 3 -W 1 "$PING_HOST" 2>/dev/null > "$UL_TMP") &
     UL_PING_PID=$!
-    UL_RAW=$(dd if=/dev/zero bs=65536 count=48 2>/dev/null | curl -s -o /dev/null --max-time 2.4 -X POST --data-binary @- -H "Content-Type: application/octet-stream" -w "%{speed_upload} %{size_upload}" "https://speed.cloudflare.com/__up" 2>/dev/null || echo "0 0")
+    UL_RAW=$(dd if=/dev/zero bs=65536 count=48 2>/dev/null | curl -s -o /dev/null --max-time 2.4 -X POST --data-binary @- -H "Content-Type: application/octet-stream" -w "%{http_code} %{speed_upload} %{size_upload}" "https://speed.cloudflare.com/__up" 2>/dev/null || true)
     wait "$UL_PING_PID" 2>/dev/null || true
 
-    UL_BPS=$(printf '%s' "$UL_RAW" | awk '{print $1+0}')
+    UL_CODE=$(printf '%s' "$UL_RAW" | awk '{print $1+0}')
+    UL_BPS=$(printf '%s' "$UL_RAW" | awk '{print $2+0}')
+    case "$UL_CODE" in 100|200|201|204) ;; *) UL_BPS=0 ;; esac
     UL_MBPS=$(awk -v b="$UL_BPS" 'BEGIN { printf "%.1f", (b * 8) / 1000000 }')
     UL_LOADED_MS=$(awk '
         /time=/ { s=$0; sub(/.*time=/,"",s); sub(/ .*/,"",s); c++; sum += s+0; }

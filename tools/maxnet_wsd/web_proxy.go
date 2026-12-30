@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -62,40 +63,50 @@ func newRateLimitedTLSServerLogger() *log.Logger {
 
 func (w *tlsRateLimitLogWriter) Write(p []byte) (int, error) {
 	line := string(p)
-	if strings.Contains(line, "TLS handshake error") && strings.Contains(line, "remote error: tls: unknown certificate") {
+	if strings.Contains(line, "TLS handshake error") {
 		ip := "unknown"
 		if idx := strings.Index(line, "TLS handshake error from "); idx >= 0 {
 			rest := line[idx+len("TLS handshake error from "):]
-			if end := strings.IndexByte(rest, ':'); end >= 0 {
-				// Find the port separator after IPv4 or [IPv6]
-				if sp := strings.IndexByte(rest, ' '); sp >= 0 {
-					rest = rest[:sp]
-				}
-				rest = strings.TrimSuffix(rest, ":")
-				if h := clientHostOnly(rest); h != "" {
-					ip = h
-				}
+			if sp := strings.IndexByte(rest, ' '); sp >= 0 {
+				rest = rest[:sp]
+			}
+			rest = strings.TrimSuffix(rest, ":")
+			if h := clientHostOnly(rest); h != "" {
+				ip = h
 			}
 		}
-		now := time.Now()
-		w.mu.Lock()
-		if last, ok := w.lastSeen[ip]; ok && now.Sub(last) < w.window {
-			w.mu.Unlock()
-			return len(p), nil
+		trimmed := strings.TrimSpace(line)
+		class := ""
+		switch {
+		case strings.Contains(line, "remote error: tls: unknown certificate"):
+			class = "unknown_cert"
+		case strings.Contains(line, "remote error: tls: bad certificate"):
+			class = "bad_cert"
+		case strings.HasSuffix(trimmed, ": EOF") && isPrivateClientAddr(ip):
+			class = "lan_eof"
 		}
-		if len(w.lastSeen) > 256 {
-			for k, ts := range w.lastSeen {
-				if now.Sub(ts) >= w.window {
-					delete(w.lastSeen, k)
-				}
-			}
-			if len(w.lastSeen) >= 512 {
+		if class != "" {
+			key := class + "|" + ip
+			now := time.Now()
+			w.mu.Lock()
+			if last, ok := w.lastSeen[key]; ok && now.Sub(last) < w.window {
 				w.mu.Unlock()
 				return len(p), nil
 			}
+			if len(w.lastSeen) > 256 {
+				for k, ts := range w.lastSeen {
+					if now.Sub(ts) >= w.window {
+						delete(w.lastSeen, k)
+					}
+				}
+				if len(w.lastSeen) >= 512 {
+					w.mu.Unlock()
+					return len(p), nil
+				}
+			}
+			w.lastSeen[key] = now
+			w.mu.Unlock()
 		}
-		w.lastSeen[ip] = now
-		w.mu.Unlock()
 	}
 	return w.out.Write(p)
 }
@@ -303,7 +314,7 @@ func serveStaticWebAsset(w http.ResponseWriter, r *http.Request) bool {
 
 	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
 		gzPath := fullPath + ".gz"
-		if gzInfo, gzErr := os.Stat(gzPath); gzErr == nil && !gzInfo.IsDir() {
+		if gzInfo, gzErr := os.Stat(gzPath); gzErr == nil && !gzInfo.IsDir() && !gzInfo.ModTime().Before(info.ModTime()) {
 			if f, openErr := os.Open(gzPath); openErr == nil {
 				defer f.Close()
 				w.Header().Set("Content-Encoding", "gzip")
@@ -402,6 +413,11 @@ func serveCGIRequest(w http.ResponseWriter, r *http.Request, cgiDir string) bool
 	cgiTimeout := 45 * time.Second
 	if name == "update" {
 		cgiTimeout = 300 * time.Second
+	} else if name == "pppoe" || name == "encrypted_dns" {
+		act := r.URL.Query().Get("action")
+		if (name == "pppoe" && act == "install_server") || (name == "encrypted_dns" && act == "install_engine") {
+			cgiTimeout = 150 * time.Second
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), cgiTimeout)
 	defer cancel()
@@ -506,6 +522,31 @@ func withGoAPICSRFGuard(next http.Handler) http.Handler {
 	})
 }
 
+func serveMaxnetErrorPage(w http.ResponseWriter, r *http.Request, statusCode int) {
+	if statusCode <= 0 {
+		statusCode = http.StatusNotFound
+	}
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json") {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(statusCode)
+		if statusCode == http.StatusForbidden {
+			_, _ = w.Write([]byte(`{"status":"error","message":"Forbidden"}`))
+		} else {
+			_, _ = w.Write([]byte(`{"status":"error","message":"Not found"}`))
+		}
+		return
+	}
+	errFile := filepath.Join(webStaticRootDir, "error.html")
+	if raw, err := os.ReadFile(errFile); err == nil && len(raw) > 0 {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(statusCode)
+		_, _ = w.Write(raw)
+		return
+	}
+	http.Error(w, http.StatusText(statusCode), statusCode)
+}
+
 func buildUnifiedWebMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	proxy := newUhttpdReverseProxy()
@@ -518,15 +559,20 @@ func buildUnifiedWebMux() *http.ServeMux {
 	registerDeviceInspectRoutes(mux)
 	registerDiagRoutes(mux)
 	registerPerfBenchRoutes(mux)
+	registerSessionActivityRoutes(mux)
 	mux.HandleFunc("/blocked", daypartMgr.handleDirectBlockedPage)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		applyWebSecurityHeaders(w, r)
 		if serveStaticWebAsset(w, r) {
 			return
 		}
+		if r.URL.Path == "/cgi-bin" || r.URL.Path == "/cgi-bin/" || r.URL.Path == "/cgi-bin/index.html" {
+			serveMaxnetErrorPage(w, r, http.StatusForbidden)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/cgi-bin/") {
 			if !serveCGIRequest(w, r, cgiScriptRootDir) {
-				http.NotFound(w, r)
+				serveMaxnetErrorPage(w, r, http.StatusNotFound)
 			}
 			return
 		}
@@ -537,6 +583,10 @@ func buildUnifiedWebMux() *http.ServeMux {
 			_, _ = w.Write([]byte(`{"status":"error","message":"Not found"}`))
 			return
 		}
+		if !strings.HasPrefix(r.URL.Path, "/.well-known/") && !strings.HasPrefix(r.URL.Path, "/internal/") && !strings.HasPrefix(r.URL.Path, "/portal") {
+			serveMaxnetErrorPage(w, r, http.StatusNotFound)
+			return
+		}
 		proxy.ServeHTTP(w, r)
 	})
 	return mux
@@ -545,21 +595,71 @@ func buildUnifiedWebMux() *http.ServeMux {
 func buildUnifiedWebHandler() http.Handler {
 	mux := buildUnifiedWebMux()
 	guarded := withGoAPICSRFGuard(mux)
+	tracked := withAPIActivityTracker(guarded)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		applyWebSecurityHeaders(w, r)
-		guarded.ServeHTTP(w, r)
+		tracked.ServeHTTP(w, r)
 	})
 }
 
 type dualStackListener struct {
-	lns     []net.Listener
-	connCh  chan net.Conn
-	errCh   chan error
-	closeCh chan struct{}
-	once    sync.Once
+	lns       []net.Listener
+	connCh    chan net.Conn
+	errCh     chan error
+	closeCh   chan struct{}
+	remaining atomic.Int32
+	once      sync.Once
+}
+
+func newDualStackListener(lns []net.Listener) *dualStackListener {
+	m := &dualStackListener{
+		lns:     lns,
+		connCh:  make(chan net.Conn, 32),
+		errCh:   make(chan error, 1),
+		closeCh: make(chan struct{}),
+	}
+	m.remaining.Store(int32(len(lns)))
+	for _, ln := range lns {
+		go func(l net.Listener) {
+			for {
+				c, err := l.Accept()
+				if err != nil {
+					select {
+					case <-m.closeCh:
+					default:
+						if ne, ok := err.(net.Error); ok && ne.Timeout() {
+							time.Sleep(10 * time.Millisecond)
+							continue
+						}
+						if m.remaining.Add(-1) == 0 {
+							select {
+							case m.errCh <- err:
+							default:
+							}
+						} else {
+							fmt.Fprintf(os.Stderr, "[MAXNET-WEB] Listener %v stopped (other family still active): %v\n", l.Addr(), err)
+						}
+					}
+					return
+				}
+				select {
+				case m.connCh <- c:
+				case <-m.closeCh:
+					_ = c.Close()
+					return
+				}
+			}
+		}(ln)
+	}
+	return m
 }
 
 func (m *dualStackListener) Accept() (net.Conn, error) {
+	select {
+	case <-m.closeCh:
+		return nil, net.ErrClosed
+	default:
+	}
 	select {
 	case c := <-m.connCh:
 		return c, nil
@@ -577,6 +677,14 @@ func (m *dualStackListener) Close() error {
 		for _, ln := range m.lns {
 			if err := ln.Close(); err != nil && firstErr == nil {
 				firstErr = err
+			}
+		}
+		for {
+			select {
+			case c := <-m.connCh:
+				_ = c.Close()
+			default:
+				return
 			}
 		}
 	})
@@ -621,73 +729,66 @@ func listenDualStack(addr string) (net.Listener, error) {
 	if len(lns) == 1 {
 		return lns[0], nil
 	}
-	m := &dualStackListener{
-		lns:     lns,
-		connCh:  make(chan net.Conn, 32),
-		errCh:   make(chan error, len(lns)),
-		closeCh: make(chan struct{}),
+	return newDualStackListener(lns), nil
+}
+
+func listenDualStackWithRetry(addr string, attempts int, delay time.Duration) (net.Listener, error) {
+	if attempts < 1 {
+		attempts = 1
 	}
-	for _, ln := range lns {
-		go func(l net.Listener) {
-			for {
-				c, err := l.Accept()
-				if err != nil {
-					select {
-					case <-m.closeCh:
-					default:
-						m.errCh <- err
-					}
-					return
-				}
-				select {
-				case m.connCh <- c:
-				case <-m.closeCh:
-					_ = c.Close()
-					return
-				}
-			}
-		}(ln)
+	var ln net.Listener
+	var err error
+	for attempt := 0; attempt < attempts; attempt++ {
+		ln, err = listenDualStack(addr)
+		if err == nil {
+			return ln, nil
+		}
+		if attempt+1 < attempts && delay > 0 {
+			time.Sleep(delay)
+		}
 	}
-	return m, nil
+	return nil, err
 }
 
 func startUnifiedWebFrontends(tlsCfg *tls.Config) {
 	handler := buildUnifiedWebHandler()
 
 	// 1. HTTPS Listener (:443) - Same origin for WebUI, WSS telemetry, and WSS PTY terminal (dual-stack IPv4+IPv6)
-	ln443, err := listenDualStack(":443")
+	ln443, err := listenDualStackWithRetry(":443", 6, time.Second)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTPS :443 listen failed: %v\n", err)
-	} else {
-		httpsListenerReady.Store(true)
-		fmt.Printf("[MAXNET-WEB] Unified HTTPS + WSS listening on :443\n")
-		tlsLn := tls.NewListener(ln443, tlsCfg)
-		httpsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if daypartMgr.serveBlockPageIfBlocked(w, r) {
-				return
-			}
-			handler.ServeHTTP(w, r)
-		})
-		srv443 := &http.Server{
-			Handler:           httpsHandler,
-			ReadHeaderTimeout: 15 * time.Second,
-			IdleTimeout:       60 * time.Second,
-			TLSConfig:         tlsCfg,
-			ErrorLog:          newRateLimitedTLSServerLogger(),
-		}
-		go func() {
-			if sErr := srv443.Serve(tlsLn); sErr != nil {
-				httpsListenerReady.Store(false)
-				fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTPS :443 stopped: %v\n", sErr)
-			}
-		}()
+		fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTPS :443 listen failed after 6 attempts: %v (exiting for procd respawn)\n", err)
+		os.Exit(1)
 	}
+	httpsListenerReady.Store(true)
+	fmt.Printf("[MAXNET-WEB] Unified HTTPS + WSS listening on :443\n")
+	tlsLn := tls.NewListener(ln443, tlsCfg)
+	httpsHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if daypartMgr.serveBlockPageIfBlocked(w, r) {
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+	srv443 := &http.Server{
+		Handler:           httpsHandler,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		TLSConfig:         tlsCfg,
+		ErrorLog:          newRateLimitedTLSServerLogger(),
+	}
+	go func() {
+		if sErr := srv443.Serve(tlsLn); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
+			httpsListenerReady.Store(false)
+			fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTPS :443 stopped: %v (exiting for procd respawn)\n", sErr)
+			os.Exit(1)
+		}
+		httpsListenerReady.Store(false)
+	}()
 
 	// 2. HTTP Listener (:80) - Redirects to HTTPS when enabled & cert valid, otherwise serves UI directly (dual-stack IPv4+IPv6)
-	ln80, err := listenDualStack(":80")
+	ln80, err := listenDualStackWithRetry(":80", 6, time.Second)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTP :80 listen failed: %v\n", err)
-		return
+		fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTP :80 listen failed after 6 attempts: %v (exiting for procd respawn)\n", err)
+		os.Exit(1)
 	}
 	fmt.Printf("[MAXNET-WEB] HTTP entrypoint listening on :80\n")
 	httpHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -717,7 +818,8 @@ func startUnifiedWebFrontends(tlsCfg *tls.Config) {
 		ReadHeaderTimeout: 15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	if sErr := srv80.Serve(ln80); sErr != nil {
-		fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTP :80 stopped: %v\n", sErr)
+	if sErr := srv80.Serve(ln80); sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
+		fmt.Fprintf(os.Stderr, "[MAXNET-WEB] HTTP :80 stopped: %v (exiting for procd respawn)\n", sErr)
+		os.Exit(1)
 	}
 }

@@ -43,14 +43,36 @@ cur_mode=$(uci -q get maxnet_mesh.local.mode || echo "router")
 if [ "$cur_proto" = "dhcp" ] && [ "$cur_mode" != "router" ]; then
 	# DHCP roles (Mesh Node / AP / Bridge) must not carry stale static LAN IP lists
 	uci -q delete network.lan.ipaddr 2>/dev/null || true
-elif [ -z "$cur_lan" ] || [ "${cur_lan%%/*}" = "192.168.1.1" ] || { [ "$cur_mode" = "router" ] && case "${cur_lan%%/*}" in 192.168.254.1|172.30.254.1|10.254.254.1) true ;; *) false ;; esac; }; then
+elif [ -z "$cur_lan" ] || [ "${cur_lan%%/*}" = "192.168.1.1" ] || { [ "$cur_mode" = "router" ] && case "${cur_lan%%/*}" in 10.0.0.254|192.168.254.1|172.30.254.1|10.254.254.1) true ;; *) false ;; esac; }; then
+	_rec_ip=""
+	_rec_mask=""
+	if [ "$cur_mode" = "router" ]; then
+		_bk_ip=$(uci -q get maxnet_mesh.backup.lan_ip 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+		case "$_bk_ip" in
+			""|10.0.0.254|192.168.254.1|172.30.254.1|10.254.254.1) ;;
+			*)
+				_rec_ip="$_bk_ip"
+				_rec_mask=$(uci -q get maxnet_mesh.backup.netmask 2>/dev/null | awk '{print $1}')
+				;;
+		esac
+	fi
 	uci set network.lan.proto="static"
-	uci set network.lan.ipaddr="10.0.0.1"
-	uci set network.lan.netmask="255.255.255.0"
+	uci set network.lan.ipaddr="${_rec_ip:-10.0.0.1}"
+	uci set network.lan.netmask="${_rec_mask:-255.255.255.0}"
 elif [ "$cur_mode" = "router" ] && [ "$cur_proto" = "dhcp" ]; then
+	_rec_ip=""
+	_rec_mask=""
+	_bk_ip=$(uci -q get maxnet_mesh.backup.lan_ip 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+	case "$_bk_ip" in
+		""|10.0.0.254|192.168.254.1|172.30.254.1|10.254.254.1) ;;
+		*)
+			_rec_ip="$_bk_ip"
+			_rec_mask=$(uci -q get maxnet_mesh.backup.netmask 2>/dev/null | awk '{print $1}')
+			;;
+	esac
 	uci set network.lan.proto="static"
-	uci set network.lan.ipaddr="10.0.0.1"
-	uci set network.lan.netmask="255.255.255.0"
+	uci set network.lan.ipaddr="${_rec_ip:-10.0.0.1}"
+	uci set network.lan.netmask="${_rec_mask:-255.255.255.0}"
 else
 	# Strip legacy secondary 10.0.0.254 alias so Main Router never impersonates a second host on LAN
 	non_alias_ip=$(printf '%s\n' $cur_lan | grep -vE '^10\.0\.0\.254(/24)?$' | head -n 1)
@@ -81,6 +103,8 @@ if [ -f /etc/config/dhcp ] && [ "$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/n
 		uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
 	fi
 fi
+type ensure_encrypted_dns_safe >/dev/null 2>&1 || . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+type ensure_encrypted_dns_safe >/dev/null 2>&1 && ensure_encrypted_dns_safe 0 >/dev/null 2>&1 || true
 _cur_allservers=$(uci -q get dhcp.@dnsmasq[0].allservers 2>/dev/null || true)
 _edns_mode="off"
 if [ -s /etc/maxnet_encrypted_dns.json ]; then
@@ -90,26 +114,30 @@ if [ -s /etc/maxnet_encrypted_dns.json ]; then
 		_edns_mode="unknown"
 	fi
 fi
-if [ "$_edns_mode" != "off" ]; then
+if { [ "$_edns_mode" = "doh" ] && command -v https-dns-proxy >/dev/null 2>&1; } || \
+   { [ "$_edns_mode" = "dot" ] && command -v stubby >/dev/null 2>&1; }; then
 	uci -q set dhcp.@dnsmasq[0].allservers='0'
-elif [ "$_cur_allservers" != "0" ]; then
+elif [ "$_edns_mode" = "off" ] && [ "$_cur_allservers" != "0" ]; then
 	uci -q set dhcp.@dnsmasq[0].allservers='1'
 fi
-uci -q set dhcp.@dnsmasq[0].min_cache_ttl='300'
+uci -q set dhcp.@dnsmasq[0].min_cache_ttl='0'
 uci -q set dhcp.@dnsmasq[0].max_cache_ttl='86400'
-uci -q set dhcp.@dnsmasq[0].neg_ttl='60'
+uci -q set dhcp.@dnsmasq[0].neg_ttl='30'
 uci -q set dhcp.@dnsmasq[0].dnsforwardmax='512'
 uci -q set dhcp.@dnsmasq[0].use_stale_cache='3600'
 uci -q set dhcp.@dnsmasq[0].fast_dns_retry='500'
 uci commit dhcp 2>/dev/null || true
 
-if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "router" ]; then
-	uci set network.@globals[0].ula_prefix="$(uci -q get network.@globals[0].ula_prefix || echo 'fd00::/48')"
-	uci set network.lan.ip6assign="60"
-else
-	uci -q delete network.lan.ip6assign 2>/dev/null || true
-	uci -q delete network.@globals[0].ula_prefix 2>/dev/null || true
-fi
+case "$(uci -q get maxnet_mesh.local.mode || echo router)" in
+	router|wisp)
+		uci set network.@globals[0].ula_prefix="$(uci -q get network.@globals[0].ula_prefix || echo 'fd00::/48')"
+		uci set network.lan.ip6assign="60"
+		;;
+	*)
+		uci -q delete network.lan.ip6assign 2>/dev/null || true
+		uci -q delete network.@globals[0].ula_prefix 2>/dev/null || true
+		;;
+esac
 # Normalize legacy PPPoE wan6 binding so odhcp6c does not spam LLA/SOLICIT on raw Ethernet 'wan'
 if [ "$(uci -q get network.wan.proto 2>/dev/null)" = "pppoe" ] && uci -q get network.wan6 >/dev/null 2>&1; then
 	uci set network.wan6.device='@wan'
@@ -501,11 +529,17 @@ fi
 type sync_router_identity_hosts >/dev/null 2>&1 && sync_router_identity_hosts
 type sync_ap_brport_defaults >/dev/null 2>&1 && sync_ap_brport_defaults
 
-# Refresh firmware-managed sysctl, rc.local, and carrier nft rules from /rom
-# (OpenWrt keep.d preserves old conffiles across sysupgrade; overwrite with ROM defaults)
-for _rom_cfg in /etc/nftables.d/10-carrier-ttl-mss.nft /etc/sysctl.conf /etc/rc.local; do
+# Refresh firmware-managed sysctl, rc.local, carrier nft rules, and OTA release pubkey from /rom
+# (OpenWrt keep.d / stale overlay can leave old files across sysupgrade; overwrite with ROM defaults)
+for _rom_cfg in /etc/nftables.d/10-carrier-ttl-mss.nft /etc/sysctl.conf /etc/rc.local /etc/maxnet_release.pub; do
 	[ -f "/rom${_rom_cfg}" ] && cp -f "/rom${_rom_cfg}" "${_rom_cfg}" 2>/dev/null || true
 done
+# Never let a stray /etc/sysupgrade.conf entry preserve an obsolete release signing pubkey
+if [ -f /etc/sysupgrade.conf ] && grep -qxF '/etc/maxnet_release.pub' /etc/sysupgrade.conf 2>/dev/null; then
+	grep -vxF '/etc/maxnet_release.pub' /etc/sysupgrade.conf > /etc/sysupgrade.conf.tmp.$$ 2>/dev/null \
+		&& mv -f /etc/sysupgrade.conf.tmp.$$ /etc/sysupgrade.conf 2>/dev/null \
+		|| rm -f /etc/sysupgrade.conf.tmp.$$ 2>/dev/null
+fi
 [ -z "$(uci -q get network.wan_usb.mtu)" ] && uci -q set network.wan_usb.mtu='1400' 2>/dev/null || true
 uci -q commit network 2>/dev/null || true
 uci -q commit firewall 2>/dev/null || true

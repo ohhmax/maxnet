@@ -187,7 +187,7 @@ func readDefaultWANIfaces() map[string]bool {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) >= 2 && f[1] == "00000000" {
+		if isDefaultIPv4Route(f) && !isVirtualStubIface(f[0]) {
 			out[f[0]] = true
 		}
 	}

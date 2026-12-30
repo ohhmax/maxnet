@@ -6,7 +6,7 @@ import { S } from '../app/store.js';
 import { _safePopHistory, apiFetch, safeHttpUrl } from './01-core-auth.js';
 import { resetSettingsScroll, updateSettingsPageActions } from './02-settings-shell.js';
 import { getMaxnetLoadErrorHtml, getMaxnetLoaderHtml, showCustomBodyModal } from './06-clients-dhcp.js';
-import { closeAdbMoreMenu } from './10-security-sessions.js';
+import { closeAdbMoreMenu, closeUsbWanMoreMenu } from './10-security-sessions.js';
 import { refreshVpnHubStates } from './17-vpn-suite.js';
 import { customConfirm, showToast } from './18-firmware-backup.js';
 import { escapeHtml, fetchWifiClients } from './21-wifi-radar-webui.js';
@@ -2041,6 +2041,8 @@ export function initLogsServicesPackages() {
         if (wrap && !wrap.contains(ev.target)) closeWifiMoreMenu();
         const adbWrap = document.getElementById('adbMoreMenuWrap');
         if (adbWrap && !adbWrap.contains(ev.target)) closeAdbMoreMenu();
+        const usbWanWrap = document.getElementById('usbWanMoreMenuWrap');
+        if (usbWanWrap && !usbWanWrap.contains(ev.target)) closeUsbWanMoreMenu();
       });
   S.currentPkgTab = 'installed';
   S.currentPkgCatFilter = 'all';

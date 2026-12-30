@@ -852,7 +852,7 @@ func (m *daypartManager) readIP6Neigh() string {
 	if m.ip6NeighFn != nil {
 		return m.ip6NeighFn()
 	}
-	out, err := exec.Command("ip", "-6", "neigh", "show", "dev", m.lanDev()).Output()
+	out, err := outputCmdTimeout(3*time.Second, "ip", "-6", "neigh", "show", "dev", m.lanDev())
 	if err != nil {
 		return ""
 	}
@@ -1093,7 +1093,7 @@ func (m *daypartManager) hasActiveRepeaterOrClientBlocksLocked() bool {
 
 // readLocalClientIP6Neighbors reads direct L2 global IPv6 neighbor entries on br-lan (including RFC 4941 privacy addresses).
 func readLocalClientIP6Neighbors() map[string][]string {
-	out, err := exec.Command("ip", "-6", "neigh", "show", "dev", "br-lan").Output()
+	out, err := outputCmdTimeout(3*time.Second, "ip", "-6", "neigh", "show", "dev", "br-lan")
 	if err != nil || len(out) == 0 {
 		return nil
 	}
@@ -1148,26 +1148,23 @@ func fetchMeshPeerIP6Neighbors() map[string][]string {
 		return nil
 	}
 	merged := make(map[string]map[string]struct{})
-	cl := &http.Client{Timeout: 2 * time.Second, Transport: meshChClient.Transport}
 	for _, dev := range cache.Devices {
 		if !dev.Online || dev.IP == "" || isRouterSelfIPOrMAC(dev.IP, "") {
 			continue
 		}
-		resp, err := cl.Get(meshBaseURL(dev.IP) + "/mesh/peer_topology")
+		snapMap, err := fetchDiscoveredPeerTopology(dev.IP)
 		if err != nil {
 			continue
 		}
-		var snap struct {
-			IP6Neighbors map[string][]string `json:"ip6_neighbors"`
-		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 256*1024)).Decode(&snap)
-		_ = resp.Body.Close()
-		for mac, ips := range snap.IP6Neighbors {
+		rawNeigh, _ := snapMap["ip6_neighbors"].(map[string]interface{})
+		for mac, rawIPs := range rawNeigh {
 			mClean := sanitizeMAC(mac)
 			if mClean == "" {
 				continue
 			}
-			for _, ip6 := range ips {
+			ips, _ := rawIPs.([]interface{})
+			for _, rawIP := range ips {
+				ip6, _ := rawIP.(string)
 				p := net.ParseIP(strings.TrimSpace(ip6))
 				if p == nil || p.To4() != nil || p.IsLinkLocalUnicast() || p.IsMulticast() || p.IsLoopback() {
 					continue
@@ -1706,7 +1703,9 @@ func (m *daypartManager) execNft(args []string, stdin string) (string, error) {
 	if m.nftExecFn != nil {
 		return m.nftExecFn(args, stdin)
 	}
-	cmd := exec.Command("nft", args...)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "nft", args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -1951,8 +1950,8 @@ func (m *daypartManager) buildNftScript(now time.Time) (string, int) {
 	lan := m.lanDev()
 	sb.WriteString("add table inet " + daypartNftTable + "\n")
 	sb.WriteString("flush table inet " + daypartNftTable + "\n")
-	sb.WriteString(fmt.Sprintf("add chain inet %s prerouting { type nat hook prerouting priority dstnat - 5; policy accept; }\n", daypartNftTable))
-	sb.WriteString(fmt.Sprintf("add chain inet %s forward { type filter hook forward priority filter - 5; policy accept; }\n", daypartNftTable))
+	sb.WriteString(fmt.Sprintf("add chain inet %s prerouting { type nat hook prerouting priority dstnat - 10; policy accept; }\n", daypartNftTable))
+	sb.WriteString(fmt.Sprintf("add chain inet %s forward { type filter hook forward priority filter - 10; policy accept; }\n", daypartNftTable))
 
 	ruleCount := 0
 	fullBlockedSeen := make(map[string]bool)

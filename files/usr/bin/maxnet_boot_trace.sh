@@ -123,6 +123,12 @@ write_snapshot() {
         procs=$(top_procs)
         [ -n "$procs" ] && printf '  top_rss: %s| daemons: %s\n' "$procs" "$daemons" >> "$RAM_LOG"
     fi
+    case "$tag" in
+        *WSD_DOWN*)
+            logread 2>/dev/null | grep -E 'maxnet_wsd|procd' | tail -n 20 | sed 's/^/  wsd_log: /' >> "$RAM_LOG"
+            ubus call service list '{"name":"maxnet_wsd"}' 2>/dev/null | sed 's/^/  wsd_ubus: /' >> "$RAM_LOG"
+            ;;
+    esac
 }
 
 cmd_init_boot() {

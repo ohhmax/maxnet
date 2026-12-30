@@ -36,6 +36,129 @@ MIRROR_SSID_RAW=$(echo "$POST_DATA" | jq -r 'if has("mirror_ssid") and .mirror_s
 MIRROR_BAND=$(echo "$POST_DATA" | jq -r '.mirror_band // "all"' 2>/dev/null)
 FORGET_SAVED=$(echo "$POST_DATA" | jq -r 'if .forget == true or .forget == 1 or .forget == "1" then "1" else "0" end' 2>/dev/null)
 TARGET_MODE=$(echo "$POST_DATA" | jq -r '.target_mode // ""' 2>/dev/null)
+case "$TARGET_MODE" in repeater|wisp) ;; *) TARGET_MODE="" ;; esac
+
+LOCK_STORE_FILE="/tmp/maxnet_wifi_hotspots.lock"
+FAIL_COUNTS_FILE="/tmp/maxnet_hotspot_fail_counts"
+
+clear_profile_fail_count() {
+    local pid="$1"
+    [ -n "$pid" ] && [ -r "$FAIL_COUNTS_FILE" ] || return 0
+    _ID="$pid" awk -F'\037' -v OFS='\037' '
+        $1 == ENVIRON["_ID"] { next }
+        NF >= 3 { print }
+    ' "$FAIL_COUNTS_FILE" > "${FAIL_COUNTS_FILE}.tmp.$$" 2>/dev/null \
+        && mv -f "${FAIL_COUNTS_FILE}.tmp.$$" "$FAIL_COUNTS_FILE" 2>/dev/null \
+        || rm -f "${FAIL_COUNTS_FILE}.tmp.$$" 2>/dev/null
+}
+
+delete_hotspot_profile_by_ssid() {
+    local del_ssid="$1" _hs_file="/etc/maxnet_wifi_hotspots.json" _tmp _umask _li=0 _pids _p
+    [ -n "$del_ssid" ] && [ -s "$_hs_file" ] && command -v jq >/dev/null 2>&1 || return 0
+    (
+        while ! flock -n 7 2>/dev/null; do
+            _li=$((_li + 1))
+            [ "$_li" -ge 10 ] && exit 0
+            sleep 1
+        done
+        [ -s "$_hs_file" ] || exit 0
+        _pids=$(jq -r --arg s "$del_ssid" '.profiles[]? | select(.ssid == $s) | .id // empty' "$_hs_file" 2>/dev/null || true)
+        _tmp="${_hs_file}.tmp.$$"
+        _umask=$(umask)
+        umask 077
+        if jq -c --arg s "$del_ssid" '
+            .profiles = (
+                (.profiles // []) | map(select(.ssid != $s)) |
+                sort_by(.priority // 999) |
+                to_entries | map(.value + {priority: .key})
+            )
+        ' "$_hs_file" > "$_tmp" 2>/dev/null && jq -e 'type == "object"' "$_tmp" >/dev/null 2>&1; then
+            chmod 600 "$_tmp" 2>/dev/null || true
+            mv -f "$_tmp" "$_hs_file" 2>/dev/null || rm -f "$_tmp" 2>/dev/null
+            for _p in $_pids; do
+                clear_profile_fail_count "$_p"
+            done
+        else
+            rm -f "$_tmp" 2>/dev/null || true
+        fi
+        umask "$_umask"
+    ) 7>"$LOCK_STORE_FILE"
+}
+
+save_hotspot_profile_locked() {
+    local _hs_file="/etc/maxnet_wifi_hotspots.json" _hs_now _hs_band _hs_hid _hs_key _hs_cur _hs_id _hs_tmp _hs_umask _li=0 _saved_id=""
+    [ -n "$SSID" ] && command -v jq >/dev/null 2>&1 || return 0
+    _hs_now=$(date +%s 2>/dev/null || echo 0)
+    case "$_hs_now" in ''|*[!0-9]*) _hs_now=0 ;; esac
+    _hs_band="auto"
+    [ "$TARGET_BAND" = "5g" ] && _hs_band="5GHz"
+    [ "$TARGET_BAND" = "2g" ] && _hs_band="2.4GHz"
+    _hs_hid="false"
+    [ "$HIDDEN" = "1" ] && _hs_hid="true"
+    _hs_key="$KEY"
+    [ "$MAPPED_ENC" = "none" ] && _hs_key=""
+    (
+        while ! flock -n 7 2>/dev/null; do
+            _li=$((_li + 1))
+            [ "$_li" -ge 10 ] && exit 0
+            sleep 1
+        done
+        _hs_cur='{"auto_switch":true,"profiles":[]}'
+        if [ -s "$_hs_file" ] && jq -e 'type == "object" and (.profiles | type == "array")' "$_hs_file" >/dev/null 2>&1; then
+            _hs_cur=$(cat "$_hs_file" 2>/dev/null)
+        fi
+        _hs_id="hs_${_hs_now}_$$"
+        _hs_tmp="${_hs_file}.tmp.$$"
+        _hs_umask=$(umask)
+        umask 077
+        printf '%s' "$_hs_cur" | jq -c \
+            --arg id "$_hs_id" \
+            --arg ssid "$SSID" \
+            --arg key "$_hs_key" \
+            --arg enc "$MAPPED_ENC" \
+            --arg band "$_hs_band" \
+            --argjson hidden "$_hs_hid" \
+            --argjson now "$_hs_now" \
+            '
+            (.profiles // []) as $list |
+            ($list | to_entries | map(select(.value.ssid == $ssid)) | if length > 0 then .[0].key else -1 end) as $idx |
+            .profiles = (
+                if $idx >= 0 then
+                    $list | .[$idx] = (.[$idx] + {
+                        key: (if $enc == "none" then "" elif ($key | length) > 0 then $key else (.[$idx].key // "") end),
+                        encryption: $enc,
+                        band: $band,
+                        hidden: $hidden,
+                        enabled: true,
+                        last_connected: $now
+                    })
+                else
+                    (if ($list | length) >= 10 then ($list | sort_by(.last_connected // 0) | .[1:]) else $list end) + [{
+                        id: $id,
+                        ssid: $ssid,
+                        key: $key,
+                        encryption: $enc,
+                        band: $band,
+                        device: "auto",
+                        hidden: $hidden,
+                        enabled: true,
+                        priority: 99,
+                        last_connected: $now,
+                        ip_mode: "dhcp",
+                        static_ip: "",
+                        static_netmask: "255.255.255.0",
+                        static_gateway: "",
+                        static_dns: ""
+                    }]
+                end
+                | sort_by(.priority // 99) | to_entries | map(.value + {priority: .key})
+            )' > "$_hs_tmp" 2>/dev/null && jq -e 'type == "object"' "$_hs_tmp" >/dev/null 2>&1 && \
+            chmod 600 "$_hs_tmp" 2>/dev/null && mv -f "$_hs_tmp" "$_hs_file" 2>/dev/null || rm -f "$_hs_tmp" 2>/dev/null
+        umask "$_hs_umask"
+        _saved_id=$(jq -r --arg s "$SSID" '.profiles[]? | select(.ssid == $s) | .id // empty' "$_hs_file" 2>/dev/null | head -n1)
+        [ -n "$_saved_id" ] && clear_profile_fail_count "$_saved_id"
+    ) 7>"$LOCK_STORE_FILE"
+}
 
 _EFF_ROLE_INIT="$TARGET_MODE"
 [ -n "$_EFF_ROLE_INIT" ] || _EFF_ROLE_INIT=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
@@ -125,9 +248,22 @@ if [ "$ACTION" = "disconnect" ]; then
     . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
     rm -f /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_active_ip /tmp/maxnet_wifi_connect_pending /tmp/maxnet_wifi_connect_ts 2>/dev/null
     MESH_MODE_CUR=$(uci -q get maxnet_mesh.local.mode || echo "router")
-    RESTORE_LAN_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
+    RESTORE_LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
     if [ "$MESH_MODE_CUR" = "repeater" ]; then
-        RESTORE_LAN_IP=$(uci -q get maxnet_mesh.backup.lan_ip || echo "$RESTORE_LAN_IP")
+        _bk_ip=$(uci -q get maxnet_mesh.backup.lan_ip 2>/dev/null || true)
+        if type resolve_lan_ip_fallback >/dev/null 2>&1; then
+            if [ -n "$_bk_ip" ] && ! is_internal_mgmt_lan_ip "$_bk_ip"; then
+                RESTORE_LAN_IP=$(resolve_lan_ip_fallback "$_bk_ip")
+            else
+                RESTORE_LAN_IP=$(resolve_lan_ip_fallback "")
+            fi
+        else
+            [ -n "$_bk_ip" ] && RESTORE_LAN_IP="$_bk_ip"
+            [ -n "$RESTORE_LAN_IP" ] || RESTORE_LAN_IP="10.0.0.1"
+        fi
+    elif type resolve_lan_ip_fallback >/dev/null 2>&1; then
+        RESTORE_LAN_IP=$(resolve_lan_ip_fallback "")
+    else
         [ -n "$RESTORE_LAN_IP" ] || RESTORE_LAN_IP="10.0.0.1"
     fi
     jq -n --arg lan_ip "$RESTORE_LAN_IP" '{"status": "ok", "lan_ip": $lan_ip, "message": "Disconnected Wi-Fi Uplink"}'
@@ -137,9 +273,11 @@ if [ "$ACTION" = "disconnect" ]; then
         sleep 1
         uci -q set wireless.wwan.disabled='1'
         if [ "$FORGET_SAVED" = "1" ]; then
+            _FORGET_SSID=$(uci -q get wireless.wwan.ssid 2>/dev/null || echo "")
             uci -q delete wireless.wwan.ssid
             uci -q delete wireless.wwan.key
             uci -q delete wireless.wwan.bssid
+            [ -n "$_FORGET_SSID" ] && delete_hotspot_profile_by_ssid "$_FORGET_SSID"
         fi
         uci -q delete network.wwan
         uci -q delete network.wwan6
@@ -151,9 +289,12 @@ if [ "$ACTION" = "disconnect" ]; then
             teardown_repeater_to_stage1 "$RESTORE_LAN_IP" >/dev/null 2>&1
         else
             type set_wwan_firewall_zone >/dev/null 2>&1 && set_wwan_firewall_zone 'wan' '1' || {
-                uci -q del_list firewall.@zone[1].network='wwan'
-                uci -q del_list firewall.@zone[1].network='wwan6'
-                uci commit firewall
+                _wan_z=$(type fw_find_zone_by_name >/dev/null 2>&1 && fw_find_zone_by_name "wan" || uci -q show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.=]*\)\.name='wan'$/\1/p" | head -n1)
+                if [ -n "$_wan_z" ]; then
+                    uci -q del_list "firewall.${_wan_z}.network=wwan"
+                    uci -q del_list "firewall.${_wan_z}.network=wwan6"
+                    uci commit firewall
+                fi
             }
             /etc/init.d/network reload >/dev/null 2>&1 || true
             /sbin/wifi reload >/dev/null 2>&1 || true
@@ -267,8 +408,9 @@ fi
 
 # Mark pending connect early so watchdog check-radar never interrupts probe/apply;
 # cleaned up via trap on early error or by background connect subshell on finish.
-_PEND_TOK="$(date +%s 2>/dev/null || echo 1)_$$"
-printf '%s\n' "$_PEND_TOK" > /tmp/maxnet_wifi_connect_ts 2>/dev/null || true
+_PEND_NOW_TS=$(date +%s 2>/dev/null || echo 1)
+_PEND_TOK="${_PEND_NOW_TS}_$$"
+printf '%s\n' "$_PEND_NOW_TS" > /tmp/maxnet_wifi_connect_ts 2>/dev/null || true
 printf '%s\n' "$_PEND_TOK" > /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
 _PEND_OWNED=1
 
@@ -302,7 +444,7 @@ if { [ "$HIDDEN" = "1" ] || [ -z "$CHANNEL" ] || [ "$BAND" = "auto" ] || [ -z "$
                     *) SCAN_OUT=$(iw dev "$ifn" scan 2>/dev/null || true) ;;
                 esac
             fi
-            FOUND=$(printf '%s\n' "$SCAN_OUT" | awk -v target_ssid="$SSID" -v target_bssid="$BSSID" '
+            FOUND=$(printf '%s\n' "$SCAN_OUT" | _TARGET_SSID="$SSID" _TARGET_BSSID="$BSSID" awk '
                 function resolve_found_ht(    w) {
                     if (freq >= 4900) {
                         if (he) {
@@ -321,7 +463,7 @@ if { [ "$HIDDEN" = "1" ] || [ -z "$CHANNEL" ] || [ "$BAND" = "auto" ] || [ -z "$
                     return ht40 ? "HT40" : "HT20"
                 }
                 function emit_if_match() {
-                    if (matched && bssid != "" && freq > 0 && (target_bssid == "" || bssid == target_bssid)) {
+                    if (matched && bssid != "" && freq > 0 && (ENVIRON["_TARGET_BSSID"] == "" || bssid == ENVIRON["_TARGET_BSSID"])) {
                         printf "%s|%d|%d|%s\n", bssid, freq, ch, resolve_found_ht()
                         return 1
                     }
@@ -353,7 +495,7 @@ if { [ "$HIDDEN" = "1" ] || [ -z "$CHANNEL" ] || [ "$BAND" = "auto" ] || [ -z "$
                 }
                 /SSID:/ {
                     s = $0; sub(/^.*SSID: /, "", s)
-                    if (s == target_ssid) matched=1
+                    if (s == ENVIRON["_TARGET_SSID"]) matched=1
                 }
                 END { if (!emitted) emit_if_match() }
             ' | head -n1)
@@ -443,138 +585,44 @@ if [ -z "$TARGET_BAND" ]; then
     [ "$DEVICE" = "$R5G_DEV_RES" ] && TARGET_BAND="5g" || TARGET_BAND="2g"
 fi
 
-# Configure network interface (DHCP vs Static)
-uci set network.wwan=interface
-uci set network.wwan.proto="$PROTO"
-
-if [ "$PROTO" = "static" ]; then
-    if [ -z "$IPADDR" ] || [ -z "$GATEWAY" ]; then
-        cat << JSON_END
-{
-  "status": "error",
-  "message": "IP Address and Gateway are required for Static IP mode"
-}
-JSON_END
-        exit 0
-    fi
-    uci set network.wwan.ipaddr="$IPADDR"
-    uci set network.wwan.netmask="$NETMASK"
-    uci set network.wwan.gateway="$GATEWAY"
-    [ -n "$DNS" ] && uci set network.wwan.dns="$DNS"
-else
-    uci delete network.wwan.ipaddr 2>/dev/null
-    uci delete network.wwan.netmask 2>/dev/null
-    uci delete network.wwan.gateway 2>/dev/null
-    uci delete network.wwan.dns 2>/dev/null
-fi
-
-# Resolve distinct local MACs so STA & AP VIFs on the same phy never collide when repeating identical SSIDs
-PHY_NAME=$(iwinfo nl80211 phyname "$DEVICE" 2>/dev/null || true)
-if [ -z "$PHY_NAME" ] && [ -r /etc/board.json ]; then
-    _dev_path=$(uci -q get "wireless.${DEVICE}.path" 2>/dev/null || true)
-    [ -n "$_dev_path" ] && PHY_NAME=$(jq -r --arg p "$_dev_path" '.wlan // {} | to_entries[] | select(.value.path == $p) | .key' /etc/board.json 2>/dev/null | head -n 1)
-fi
-BASE_PHY_MAC=""
-[ -n "$PHY_NAME" ] && [ -r "/sys/class/ieee80211/${PHY_NAME}/macaddress" ] && BASE_PHY_MAC=$(cat "/sys/class/ieee80211/${PHY_NAME}/macaddress" 2>/dev/null || true)
-AP_IFACE=$(find_ap_section_for_radio "$DEVICE")
-LOCAL_AP_MAC=""
-[ -n "$AP_IFACE" ] && uci -q get wireless."$AP_IFACE" >/dev/null 2>&1 && LOCAL_AP_MAC=$(uci -q get wireless."$AP_IFACE".macaddr || true)
-if [ -z "$LOCAL_AP_MAC" ] && [ -n "$BASE_PHY_MAC" ] && [ -n "$AP_IFACE" ] && uci -q get wireless."$AP_IFACE" >/dev/null 2>&1; then
-    LOCAL_AP_MAC=$(derive_local_mac "$BASE_PHY_MAC" 16)
-    [ -n "$LOCAL_AP_MAC" ] && uci set wireless."$AP_IFACE".macaddr="$LOCAL_AP_MAC"
-fi
-[ "$(uci -q get wireless.wwan 2>/dev/null)" = "wifi-iface" ] || uci set wireless.wwan=wifi-iface
-if [ -n "$MACADDR" ]; then
-    uci set network.wwan.macaddr="$MACADDR"
-    uci set wireless.wwan.macaddr="$MACADDR"
-elif [ -n "$BASE_PHY_MAC" ]; then
-    STA_MAC=$(derive_local_mac "$BASE_PHY_MAC" 64)
-    [ -n "$STA_MAC" ] && uci set wireless.wwan.macaddr="$STA_MAC" && uci delete network.wwan.macaddr 2>/dev/null
-else
-    uci delete network.wwan.macaddr 2>/dev/null
-    uci delete wireless.wwan.macaddr 2>/dev/null
-fi
-[ -n "$MTU" ] && uci set network.wwan.mtu="$MTU" || uci delete network.wwan.mtu 2>/dev/null
-uci set network.wwan.metric="${METRIC:-20}"
-uci set network.wwan.defaultroute="1"
-uci set network.wwan6=interface
-uci set network.wwan6.device='@wwan'
-uci set network.wwan6.proto='dhcpv6'
-uci set network.wwan6.reqaddress='try'
-uci set network.wwan6.reqprefix='auto'
-uci -q delete network.repeater_bridge
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
-MESH_CUR_ROLE=$(uci -q get maxnet_mesh.local.mode || echo "router")
-if [ "$TARGET_MODE" = "repeater" ] || [ "$TARGET_MODE" = "wisp" ]; then
-    if [ "$MESH_CUR_ROLE" != "$TARGET_MODE" ]; then
-        if [ "$MESH_CUR_ROLE" = "router" ]; then
-            _bk_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
-            [ -n "$_bk_ip" ] && [ -z "$(uci -q get maxnet_mesh.backup.lan_ip 2>/dev/null)" ] && {
-                uci -q set maxnet_mesh.backup=backup
-                uci -q set "maxnet_mesh.backup.lan_ip=$_bk_ip"
-                uci -q set "maxnet_mesh.backup.netmask=$(uci -q get network.lan.netmask 2>/dev/null || echo 255.255.255.0)"
-            }
-        fi
-        uci -q set maxnet_mesh.local=settings
-        uci -q set "maxnet_mesh.local.mode=$TARGET_MODE"
-        uci -q commit maxnet_mesh
-        MESH_CUR_ROLE="$TARGET_MODE"
-        type sync_flow_offload_for_mode >/dev/null 2>&1 && sync_flow_offload_for_mode "$TARGET_MODE" >/dev/null 2>&1 || true
-    fi
-fi
-if [ "$PROTO" = "dhcp" ] && type get_node_dhcp_hostname >/dev/null 2>&1; then
-    uci set "network.wwan.hostname=$(get_node_dhcp_hostname "$MESH_CUR_ROLE")"
-elif [ "$PROTO" = "static" ]; then
-    uci -q delete network.wwan.hostname
-fi
-uci commit network
-
-# Place wwan initially in wan zone; Stage-2 Repeater hotplug moves it cleanly to lan zone once connected
-if type set_wwan_firewall_zone >/dev/null 2>&1; then
-    set_wwan_firewall_zone 'wan' "$([ "$MESH_CUR_ROLE" = "repeater" ] && echo 0 || echo 1)"
-elif uci get firewall.@zone[1] >/dev/null 2>&1; then
-    uci -q del_list firewall.@zone[1].network='wwan'
-    uci -q add_list firewall.@zone[1].network='wwan'
-    uci commit firewall
-fi
-
-# Preserve regulatory country unless unset, and align channel/htmode with regulatory 160 MHz blocks & HE160 opt-in
 . /usr/lib/maxnet/wifi_reg_caps.sh 2>/dev/null || true
 type resolve_5g_radio >/dev/null 2>&1 && resolve_5g_radio >/dev/null 2>&1 || true
+
+MESH_CUR_ROLE=$(uci -q get maxnet_mesh.local.mode || echo "router")
+NEED_MODE_FLIP=0
+EFF_ROLE="$MESH_CUR_ROLE"
+if [ "$TARGET_MODE" = "repeater" ] || [ "$TARGET_MODE" = "wisp" ]; then
+    EFF_ROLE="$TARGET_MODE"
+    if [ "$MESH_CUR_ROLE" != "$TARGET_MODE" ]; then
+        NEED_MODE_FLIP=1
+    fi
+fi
+
+# Validate static IP params and compute 5GHz country/channel/htmode before emitting HTTP response
+if [ "$PROTO" = "static" ] && { [ -z "$IPADDR" ] || [ -z "$GATEWAY" ]; }; then
+    send_error "IP Address and Gateway are required for Static IP mode"
+fi
 
 CUR_CC=$(uci -q get wireless."$DEVICE".country)
 if [ -z "$CUR_CC" ] || [ "$CUR_CC" = "00" ]; then
     CUR_CC="IN"
-    uci set wireless."$DEVICE".country="IN"
 fi
 
-if [ -n "$CHANNEL" ] && [ "$CHANNEL" != "0" ] && [ "$CHANNEL" != "null" ]; then
-    uci set wireless."$DEVICE".channel="$CHANNEL"
-else
-    uci set wireless."$DEVICE".channel="auto"
-fi
-
-# Migrate missing he160_enabled cleanly without losing explicit user preference
 CUR_HE160=$(uci -q get wireless."$DEVICE".he160_enabled || true)
 CUR_HT_PREV=$(uci -q get wireless."$DEVICE".htmode || echo "HE80")
+HE160_MIGRATE=0
 if [ -z "$CUR_HE160" ]; then
+    HE160_MIGRATE=1
     case "$CUR_HT_PREV" in
-        HE160|VHT160)
-            CUR_HE160="1"
-            uci set wireless."$DEVICE".he160_enabled="1"
-            uci set wireless."$DEVICE".he160_confirmed="1"
-            [ -z "$(uci -q get wireless."$DEVICE".base_htmode)" ] && uci set wireless."$DEVICE".base_htmode="$(sanitize_base_htmode "$CUR_HT_PREV" "HE80")"
-            ;;
-        *)
-            CUR_HE160="0"
-            uci set wireless."$DEVICE".he160_enabled="0"
-            [ -z "$(uci -q get wireless."$DEVICE".base_htmode)" ] && uci set wireless."$DEVICE".base_htmode="$(sanitize_base_htmode "$CUR_HT_PREV" "HE80")"
-            ;;
+        HE160|VHT160) CUR_HE160="1" ;;
+        *) CUR_HE160="0" ;;
     esac
 fi
 
 # Match htmode to upstream AP width within regulatory limits and user HE160 opt-in
 APPLY_HT=""
+CLAMPED_HT=""
 case "$HTMODE" in
     NOHT|HT20|HT40|HT40+|HT40-|VHT20|VHT40|VHT80|VHT160|HE20|HE40|HE80|HE160)
         APPLY_HT="$HTMODE"
@@ -662,186 +710,277 @@ if [ -n "$APPLY_HT" ]; then
                 ;;
         esac
     fi
-    uci set wireless."$DEVICE".htmode="$APPLY_HT"
 elif [ "$TARGET_BAND" = "5g" ]; then
     CLAMPED_HT=$(resolve_shared_5g_htmode "$CUR_HT_PREV" "${CHANNEL:-$(uci -q get wireless."$DEVICE".channel)}" "$CUR_CC" "$CUR_HE160" "0")
-    [ "$CLAMPED_HT" != "$CUR_HT_PREV" ] && uci set wireless."$DEVICE".htmode="$CLAMPED_HT"
-elif [ "$CHANNEL" = "14" ]; then
-    case "$CUR_HT_PREV" in
-        HE40) uci set wireless."$DEVICE".htmode="HE20"; CONNECT_WARN="2.4 GHz channel 14 clamped to HE20." ;;
-        HT40*) uci set wireless."$DEVICE".htmode="HT20"; CONNECT_WARN="2.4 GHz channel 14 clamped to HT20." ;;
-    esac
-fi
-uci set wireless."$DEVICE".noscan='1'
-uci set wireless."$DEVICE".legacy_rates='0'
-uci delete wireless."$DEVICE".disabled 2>/dev/null || true
-
-# Configure high-throughput wireless sta
-uci set wireless.wwan=wifi-iface
-uci set wireless.wwan.device="$DEVICE"
-uci set wireless.wwan.network="wwan"
-uci set wireless.wwan.mode="sta"
-uci set wireless.wwan.ssid="$SSID"
-uci set wireless.wwan.scan_ssid="$HIDDEN"
-uci set wireless.wwan.disabled="0"
-uci -q delete wireless.wwan.bss_transition
-uci set wireless.wwan.ieee80211k="1"
-uci set wireless.wwan.uapsd="0"
-if [ -n "$BSSID" ]; then
-    uci set wireless.wwan.bssid="$BSSID"
-else
-    uci -q delete wireless.wwan.bssid
 fi
 
-# Blacklist own AP BSSID(s) on wwan via shared helper (UCI + live AP VIF MACs)
-. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
-type sync_wwan_bssid_blacklist >/dev/null 2>&1 && sync_wwan_bssid_blacklist
-
-WWAN_11W=$(enc_to_ieee80211w "$MAPPED_ENC")
-uci set wireless.wwan.encryption="$MAPPED_ENC"
-uci set wireless.wwan.ieee80211w="$WWAN_11W"
-if [ "$MAPPED_ENC" = "none" ]; then
-    uci -q delete wireless.wwan.key
-else
-    uci set wireless.wwan.key="$KEY"
+# Resolve distinct local MACs so STA & AP VIFs on the same phy never collide when repeating identical SSIDs
+PHY_NAME=$(iwinfo nl80211 phyname "$DEVICE" 2>/dev/null || true)
+if [ -z "$PHY_NAME" ] && [ -r /etc/board.json ]; then
+    _dev_path=$(uci -q get "wireless.${DEVICE}.path" 2>/dev/null || true)
+    [ -n "$_dev_path" ] && PHY_NAME=$(jq -r --arg p "$_dev_path" '.wlan // {} | to_entries[] | select(.value.path == $p) | .key' /etc/board.json 2>/dev/null | head -n 1)
 fi
+BASE_PHY_MAC=""
+[ -n "$PHY_NAME" ] && [ -r "/sys/class/ieee80211/${PHY_NAME}/macaddress" ] && BASE_PHY_MAC=$(cat "/sys/class/ieee80211/${PHY_NAME}/macaddress" 2>/dev/null || true)
+AP_IFACE=$(find_ap_section_for_radio "$DEVICE")
 
-# Optional One-Click Same-SSID Mirroring onto local AP(s) — resolve radios & AP sections dynamically
-if [ "$MIRROR_SSID" = "1" ]; then
-    for rdev in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
-        uci -q get wireless."$rdev" >/dev/null 2>&1 || continue
-        if [ "$MIRROR_BAND" = "cross" ] && [ "$rdev" = "$DEVICE" ]; then
-            continue
-        elif [ "$MIRROR_BAND" = "2g" ] && [ "$(uci -q get "wireless.${rdev}.band" 2>/dev/null)" != "2g" ]; then
-            continue
-        elif [ "$MIRROR_BAND" = "5g" ] && [ "$(uci -q get "wireless.${rdev}.band" 2>/dev/null)" != "5g" ]; then
-            continue
+apply_wwan_uci() {
+    local _net_before _net_after _d _wan_z LOCAL_AP_MAC STA_MAC WWAN_11W rdev rband ap_s MIRROR_SSID_EFF _m_base _rap DEF_BSS_COLOR _BC_SRC _BC_HEX
+    _net_before=$(uci -q show network 2>/dev/null || true)
+    uci set network.wwan=interface
+    uci set network.wwan.proto="$PROTO"
+    uci -q delete network.wwan.dns
+    if [ "$PROTO" = "static" ]; then
+        uci set network.wwan.ipaddr="$IPADDR"
+        uci set network.wwan.netmask="$NETMASK"
+        uci set network.wwan.gateway="$GATEWAY"
+        if [ -n "$DNS" ]; then
+            for _d in $(printf '%s' "$DNS" | tr ',' ' '); do
+                [ -n "$_d" ] && uci -q add_list network.wwan.dns="$_d"
+            done
+        elif [ -n "$GATEWAY" ]; then
+            uci -q add_list network.wwan.dns="$GATEWAY"
         fi
-        ap_s=$(find_ap_section_for_radio "$rdev")
-        [ -n "$ap_s" ] && uci -q get "wireless.${ap_s}" >/dev/null 2>&1 || continue
-        uci -q delete "wireless.${rdev}.disabled"
-        uci set "wireless.${ap_s}.disabled=0"
-        uci set "wireless.${ap_s}.ssid=$SSID"
-        uci set "wireless.${ap_s}.user_configured=0"
-        uci set "wireless.${ap_s}.ssid_source=repeater_mirror"
-        uci set "wireless.${ap_s}.encryption=$MAPPED_ENC"
-        uci set "wireless.${ap_s}.ieee80211w=$WWAN_11W"
-        if [ "$MAPPED_ENC" = "none" ]; then
-            uci -q delete "wireless.${ap_s}.key"
-            clear_ft_options "$ap_s"
-        else
-            uci set "wireless.${ap_s}.key=$KEY"
-            [ "$MAPPED_ENC" = "sae" ] && clear_ft_options "$ap_s"
+    else
+        uci delete network.wwan.ipaddr 2>/dev/null
+        uci delete network.wwan.netmask 2>/dev/null
+        uci delete network.wwan.gateway 2>/dev/null
+    fi
+
+    LOCAL_AP_MAC=""
+    [ -n "$AP_IFACE" ] && uci -q get wireless."$AP_IFACE" >/dev/null 2>&1 && LOCAL_AP_MAC=$(uci -q get wireless."$AP_IFACE".macaddr || true)
+    if [ -z "$LOCAL_AP_MAC" ] && [ -n "$BASE_PHY_MAC" ] && [ -n "$AP_IFACE" ] && uci -q get wireless."$AP_IFACE" >/dev/null 2>&1; then
+        LOCAL_AP_MAC=$(derive_local_mac "$BASE_PHY_MAC" 16)
+        [ -n "$LOCAL_AP_MAC" ] && uci set wireless."$AP_IFACE".macaddr="$LOCAL_AP_MAC"
+    fi
+    [ "$(uci -q get wireless.wwan 2>/dev/null)" = "wifi-iface" ] || uci set wireless.wwan=wifi-iface
+    if [ -n "$MACADDR" ]; then
+        uci set network.wwan.macaddr="$MACADDR"
+        uci set wireless.wwan.macaddr="$MACADDR"
+    elif [ -n "$BASE_PHY_MAC" ]; then
+        STA_MAC=$(derive_local_mac "$BASE_PHY_MAC" 64)
+        [ -n "$STA_MAC" ] && uci set wireless.wwan.macaddr="$STA_MAC" && uci delete network.wwan.macaddr 2>/dev/null
+    else
+        uci delete network.wwan.macaddr 2>/dev/null
+        uci delete wireless.wwan.macaddr 2>/dev/null
+    fi
+    [ -n "$MTU" ] && uci set network.wwan.mtu="$MTU" || uci delete network.wwan.mtu 2>/dev/null
+    uci set network.wwan.metric="${METRIC:-20}"
+    uci set network.wwan.defaultroute="1"
+    uci set network.wwan6=interface
+    uci set network.wwan6.device='@wwan'
+    uci set network.wwan6.proto='dhcpv6'
+    uci set network.wwan6.reqaddress='try'
+    uci set network.wwan6.reqprefix='auto'
+    uci -q delete network.repeater_bridge
+    if [ "$PROTO" = "dhcp" ] && type get_node_dhcp_hostname >/dev/null 2>&1; then
+        uci set "network.wwan.hostname=$(get_node_dhcp_hostname "$EFF_ROLE")"
+    elif [ "$PROTO" = "static" ]; then
+        uci -q delete network.wwan.hostname
+    fi
+    uci commit network
+    _net_after=$(uci -q show network 2>/dev/null || true)
+    [ "$_net_before" != "$_net_after" ] && _NET_CHANGED=1
+
+    # Place wwan initially in wan zone; Stage-2 Repeater hotplug moves it cleanly to lan zone once connected
+    if type set_wwan_firewall_zone >/dev/null 2>&1; then
+        set_wwan_firewall_zone 'wan' "$([ "$EFF_ROLE" = "repeater" ] && echo 0 || echo 1)"
+    else
+        _wan_z=$(type fw_find_zone_by_name >/dev/null 2>&1 && fw_find_zone_by_name "wan" || uci -q show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.=]*\)\.name='wan'$/\1/p" | head -n1)
+        if [ -n "$_wan_z" ] && uci -q get "firewall.${_wan_z}" >/dev/null 2>&1; then
+            uci -q del_list "firewall.${_wan_z}.network=wwan"
+            uci -q add_list "firewall.${_wan_z}.network=wwan"
+            uci commit firewall
         fi
-    done
-fi
-
-# Apply shared AP+STA radio tuning across Repeater, WISP, and Router modes so concurrent AP+STA never stalls or starves
-for _rap in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
-    [ "$(uci -q get "wireless.${_rap}.mode" 2>/dev/null || echo ap)" = "sta" ] && continue
-    uci -q set "wireless.${_rap}.disassoc_low_ack=0"
-    uci -q set "wireless.${_rap}.multicast_to_unicast=0"
-    uci -q set "wireless.${_rap}.isolate=0"
-done
-DEF_BSS_COLOR=""
-_BC_SRC="$BASE_PHY_MAC"
-[ -z "$_BC_SRC" ] && type get_maxnet_permanent_mac >/dev/null 2>&1 && _BC_SRC=$(get_maxnet_permanent_mac 2>/dev/null || true)
-_BC_HEX=$(printf '%s' "$_BC_SRC" | tr -d ':\r\n ' | tail -c 4 | tr 'a-f' 'A-F')
-case "$_BC_HEX" in
-    ''|*[!0-9A-F]*) ;;
-    *) DEF_BSS_COLOR="$(( (0x${_BC_HEX} % 62) + 1 ))" ;;
-esac
-if [ "$TARGET_BAND" = "5g" ] && uci -q get "wireless.${DEVICE}" >/dev/null 2>&1; then
-    uci -q set "wireless.${DEVICE}.he_mu_beamformer=0"
-    if [ "$MESH_CUR_ROLE" = "repeater" ] && [ -n "$DEF_BSS_COLOR" ] && [ -z "$(uci -q get "wireless.${DEVICE}.he_bss_color" 2>/dev/null || true)" ]; then
-        uci -q set "wireless.${DEVICE}.he_bss_color=$DEF_BSS_COLOR"
     fi
-elif [ "$MESH_CUR_ROLE" = "repeater" ] && [ -n "$R5G_DEV_RES" ] && uci -q get "wireless.${R5G_DEV_RES}" >/dev/null 2>&1; then
-    uci -q set "wireless.${R5G_DEV_RES}.he_mu_beamformer=0"
-    if [ -n "$DEF_BSS_COLOR" ] && [ -z "$(uci -q get "wireless.${R5G_DEV_RES}.he_bss_color" 2>/dev/null || true)" ]; then
-        uci -q set "wireless.${R5G_DEV_RES}.he_bss_color=$DEF_BSS_COLOR"
-    fi
-fi
 
-uci commit wireless
-
-# Auto-save connected network into multi-hotspot backup list (max 10 profiles, deduplicated by SSID)
-if [ -n "$SSID" ] && command -v jq >/dev/null 2>&1; then
-    _HS_FILE="/etc/maxnet_wifi_hotspots.json"
-    _HS_NOW=$(date +%s 2>/dev/null || echo 0)
-    case "$_HS_NOW" in ''|*[!0-9]*) _HS_NOW=0 ;; esac
-    _HS_BAND="auto"
-    [ "$TARGET_BAND" = "5g" ] && _HS_BAND="5GHz"
-    [ "$TARGET_BAND" = "2g" ] && _HS_BAND="2.4GHz"
-    _HS_HID="false"
-    [ "$HIDDEN" = "1" ] && _HS_HID="true"
-    _HS_KEY="$KEY"
-    [ "$MAPPED_ENC" = "none" ] && _HS_KEY=""
-    _HS_CUR='{"auto_switch":true,"profiles":[]}'
-    if [ -s "$_HS_FILE" ] && jq -e 'type == "object" and (.profiles | type == "array")' "$_HS_FILE" >/dev/null 2>&1; then
-        _HS_CUR=$(cat "$_HS_FILE" 2>/dev/null)
+    uci set wireless."$DEVICE".country="$CUR_CC"
+    if [ -n "$CHANNEL" ] && [ "$CHANNEL" != "0" ] && [ "$CHANNEL" != "null" ]; then
+        uci set wireless."$DEVICE".channel="$CHANNEL"
+    else
+        uci set wireless."$DEVICE".channel="auto"
     fi
-    _HS_ID="hs_${_HS_NOW}_$$"
-    _HS_TMP="${_HS_FILE}.tmp.$$"
-    _HS_UMASK=$(umask)
-    umask 077
-    printf '%s' "$_HS_CUR" | jq -c \
-        --arg id "$_HS_ID" \
-        --arg ssid "$SSID" \
-        --arg key "$_HS_KEY" \
-        --arg enc "$MAPPED_ENC" \
-        --arg band "$_HS_BAND" \
-        --argjson hidden "$_HS_HID" \
-        --argjson now "$_HS_NOW" \
-        '
-        (.profiles // []) as $list |
-        ($list | to_entries | map(select(.value.ssid == $ssid)) | if length > 0 then .[0].key else -1 end) as $idx |
-        .profiles = (
-            if $idx >= 0 then
-                $list | .[$idx] = (.[$idx] + {
-                    key: (if $enc == "none" then "" elif ($key | length) > 0 then $key else (.[$idx].key // "") end),
-                    encryption: $enc,
-                    band: $band,
-                    hidden: $hidden,
-                    enabled: true,
-                    last_connected: $now
-                })
+    if [ "$HE160_MIGRATE" -eq 1 ]; then
+        uci set wireless."$DEVICE".he160_enabled="$CUR_HE160"
+        [ "$CUR_HE160" = "1" ] && uci set wireless."$DEVICE".he160_confirmed="1"
+        [ -z "$(uci -q get wireless."$DEVICE".base_htmode)" ] && uci set wireless."$DEVICE".base_htmode="$(sanitize_base_htmode "$CUR_HT_PREV" "HE80")"
+    fi
+    if [ -n "$APPLY_HT" ]; then
+        uci set wireless."$DEVICE".htmode="$APPLY_HT"
+    elif [ "$TARGET_BAND" = "5g" ] && [ -n "$CLAMPED_HT" ] && [ "$CLAMPED_HT" != "$CUR_HT_PREV" ]; then
+        uci set wireless."$DEVICE".htmode="$CLAMPED_HT"
+    elif [ "$CHANNEL" = "14" ]; then
+        case "$CUR_HT_PREV" in
+            HE40) uci set wireless."$DEVICE".htmode="HE20"; CONNECT_WARN="2.4 GHz channel 14 clamped to HE20." ;;
+            HT40*) uci set wireless."$DEVICE".htmode="HT20"; CONNECT_WARN="2.4 GHz channel 14 clamped to HT20." ;;
+        esac
+    fi
+    uci set wireless."$DEVICE".noscan='1'
+    uci set wireless."$DEVICE".legacy_rates='0'
+    uci delete wireless."$DEVICE".disabled 2>/dev/null || true
+
+    # Configure high-throughput wireless sta
+    uci set wireless.wwan=wifi-iface
+    uci set wireless.wwan.device="$DEVICE"
+    uci set wireless.wwan.network="wwan"
+    uci set wireless.wwan.mode="sta"
+    uci set wireless.wwan.ssid="$SSID"
+    uci set wireless.wwan.scan_ssid="$HIDDEN"
+    uci set wireless.wwan.disabled="0"
+    uci -q delete wireless.wwan.bss_transition
+    uci set wireless.wwan.ieee80211k="1"
+    uci set wireless.wwan.uapsd="0"
+    if [ -n "$BSSID" ]; then
+        uci set wireless.wwan.bssid="$BSSID"
+    else
+        uci -q delete wireless.wwan.bssid
+    fi
+
+    type sync_wwan_bssid_blacklist >/dev/null 2>&1 && sync_wwan_bssid_blacklist
+
+    WWAN_11W=$(enc_to_ieee80211w "$MAPPED_ENC")
+    uci set wireless.wwan.encryption="$MAPPED_ENC"
+    uci set wireless.wwan.ieee80211w="$WWAN_11W"
+    if [ "$MAPPED_ENC" = "none" ]; then
+        uci -q delete wireless.wwan.key
+    else
+        uci set wireless.wwan.key="$KEY"
+    fi
+
+    if [ "$MIRROR_SSID" = "1" ]; then
+        for rdev in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\(radio[0-9]*\)=wifi-device$/\1/p'); do
+            uci -q get wireless."$rdev" >/dev/null 2>&1 || continue
+            rband=$(uci -q get "wireless.${rdev}.band" 2>/dev/null || true)
+            if [ "$MIRROR_BAND" = "cross" ] && [ "$rdev" = "$DEVICE" ]; then
+                continue
+            elif [ "$MIRROR_BAND" = "2g" ] && [ "$rband" != "2g" ]; then
+                continue
+            elif [ "$MIRROR_BAND" = "5g" ] && [ "$rband" != "5g" ]; then
+                continue
+            fi
+            ap_s=$(find_ap_section_for_radio "$rdev")
+            [ -n "$ap_s" ] && uci -q get "wireless.${ap_s}" >/dev/null 2>&1 || continue
+            MIRROR_SSID_EFF="$SSID"
+            if [ "$MIRROR_BAND" = "all" ] && [ -n "$rband" ] && [ "$rband" != "$TARGET_BAND" ]; then
+                if [ "$rband" = "2g" ]; then
+                    _m_base="$SSID"
+                    case "$SSID" in
+                        *-5GHz) _m_base="${SSID%-5GHz}" ;;
+                        *_5GHz) _m_base="${SSID%_5GHz}" ;;
+                        *" 5GHz") _m_base="${SSID% 5GHz}" ;;
+                        *-5ghz) _m_base="${SSID%-5ghz}" ;;
+                        *_5ghz) _m_base="${SSID%_5ghz}" ;;
+                        *" 5ghz") _m_base="${SSID% 5ghz}" ;;
+                        *-5G) _m_base="${SSID%-5G}" ;;
+                        *_5G) _m_base="${SSID%_5G}" ;;
+                        *" 5G") _m_base="${SSID% 5G}" ;;
+                        *-5g) _m_base="${SSID%-5g}" ;;
+                        *_5g) _m_base="${SSID%_5g}" ;;
+                        *" 5g") _m_base="${SSID% 5g}" ;;
+                    esac
+                    [ -n "$_m_base" ] && MIRROR_SSID_EFF="$_m_base"
+                elif [ "$rband" = "5g" ]; then
+                    _m_base=""
+                    case "$SSID" in
+                        *-2.4G) _m_base="${SSID%-2.4G}" ;;
+                        *_2.4G) _m_base="${SSID%_2.4G}" ;;
+                        *" 2.4G") _m_base="${SSID% 2.4G}" ;;
+                        *-2.4g) _m_base="${SSID%-2.4g}" ;;
+                        *_2.4g) _m_base="${SSID%_2.4g}" ;;
+                        *" 2.4g") _m_base="${SSID% 2.4g}" ;;
+                        *-2G) _m_base="${SSID%-2G}" ;;
+                        *_2G) _m_base="${SSID%_2G}" ;;
+                        *" 2G") _m_base="${SSID% 2G}" ;;
+                        *-2g) _m_base="${SSID%-2g}" ;;
+                        *_2g) _m_base="${SSID%_2g}" ;;
+                        *" 2g") _m_base="${SSID% 2g}" ;;
+                    esac
+                    [ -n "$_m_base" ] && MIRROR_SSID_EFF="${_m_base}-5G"
+                fi
+            fi
+            uci -q delete "wireless.${rdev}.disabled"
+            uci set "wireless.${ap_s}.disabled=0"
+            uci set "wireless.${ap_s}.ssid=$MIRROR_SSID_EFF"
+            uci set "wireless.${ap_s}.user_configured=0"
+            uci set "wireless.${ap_s}.ssid_source=repeater_mirror"
+            uci set "wireless.${ap_s}.encryption=$MAPPED_ENC"
+            uci set "wireless.${ap_s}.ieee80211w=$WWAN_11W"
+            if [ "$MAPPED_ENC" = "none" ]; then
+                uci -q delete "wireless.${ap_s}.key"
+                clear_ft_options "$ap_s"
             else
-                (if ($list | length) >= 10 then ($list | sort_by(.last_connected // 0) | .[1:]) else $list end) + [{
-                    id: $id,
-                    ssid: $ssid,
-                    key: $key,
-                    encryption: $enc,
-                    band: $band,
-                    device: "auto",
-                    hidden: $hidden,
-                    enabled: true,
-                    priority: 99,
-                    last_connected: $now,
-                    ip_mode: "dhcp",
-                    static_ip: "",
-                    static_netmask: "255.255.255.0",
-                    static_gateway: "",
-                    static_dns: ""
-                }]
-            end
-            | sort_by(.priority // 99) | to_entries | map(.value + {priority: .key})
-        )' > "$_HS_TMP" 2>/dev/null && jq -e 'type == "object"' "$_HS_TMP" >/dev/null 2>&1 && \
-        chmod 600 "$_HS_TMP" 2>/dev/null && mv -f "$_HS_TMP" "$_HS_FILE" 2>/dev/null || rm -f "$_HS_TMP" 2>/dev/null
-    umask "$_HS_UMASK"
+                uci set "wireless.${ap_s}.key=$KEY"
+                [ "$MAPPED_ENC" = "sae" ] && clear_ft_options "$ap_s"
+            fi
+        done
+    fi
+
+    # Apply shared AP+STA radio tuning across Repeater, WISP, and Router modes so concurrent AP+STA never stalls or starves
+    for _rap in $(uci -q show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-iface$/\1/p'); do
+        [ "$(uci -q get "wireless.${_rap}.mode" 2>/dev/null || echo ap)" = "sta" ] && continue
+        uci -q set "wireless.${_rap}.disassoc_low_ack=0"
+        uci -q set "wireless.${_rap}.multicast_to_unicast=0"
+        uci -q set "wireless.${_rap}.isolate=0"
+    done
+    DEF_BSS_COLOR=""
+    _BC_SRC="$BASE_PHY_MAC"
+    [ -z "$_BC_SRC" ] && type get_maxnet_permanent_mac >/dev/null 2>&1 && _BC_SRC=$(get_maxnet_permanent_mac 2>/dev/null || true)
+    _BC_HEX=$(printf '%s' "$_BC_SRC" | tr -d ':\r\n ' | tail -c 4 | tr 'a-f' 'A-F')
+    case "$_BC_HEX" in
+        ''|*[!0-9A-F]*) ;;
+        *) DEF_BSS_COLOR="$(( (0x${_BC_HEX} % 62) + 1 ))" ;;
+    esac
+    if [ "$TARGET_BAND" = "5g" ] && uci -q get "wireless.${DEVICE}" >/dev/null 2>&1; then
+        uci -q set "wireless.${DEVICE}.he_mu_beamformer=0"
+        if [ "$EFF_ROLE" = "repeater" ] && [ -n "$DEF_BSS_COLOR" ] && [ -z "$(uci -q get "wireless.${DEVICE}.he_bss_color" 2>/dev/null || true)" ]; then
+            uci -q set "wireless.${DEVICE}.he_bss_color=$DEF_BSS_COLOR"
+        fi
+    elif [ "$EFF_ROLE" = "repeater" ] && [ -n "$R5G_DEV_RES" ] && uci -q get "wireless.${R5G_DEV_RES}" >/dev/null 2>&1; then
+        uci -q set "wireless.${R5G_DEV_RES}.he_mu_beamformer=0"
+        if [ -n "$DEF_BSS_COLOR" ] && [ -z "$(uci -q get "wireless.${R5G_DEV_RES}.he_bss_color" 2>/dev/null || true)" ]; then
+            uci -q set "wireless.${R5G_DEV_RES}.he_bss_color=$DEF_BSS_COLOR"
+        fi
+    fi
+
+    uci commit wireless
+}
+
+_NET_CHANGED=0
+if [ "$NEED_MODE_FLIP" -eq 0 ]; then
+    apply_wwan_uci
+else
+    _NET_CHANGED=1
 fi
 
 # Mark pending interactive Wi-Fi connect so hotplug/watchdog never interrupts connect
 rm -f /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_active_ip /tmp/maxnet_manual_disconnect 2>/dev/null
 logger -t maxnet_wifi "CONNECT_START ssid=$SSID device=$DEVICE channel=${CHANNEL:-auto} ht=${APPLY_HT:-auto}" 2>/dev/null || true
-printf '%s\n' "$_PEND_TOK" > /tmp/maxnet_wifi_connect_ts 2>/dev/null || true
+_PEND_NOW_TS=$(date +%s 2>/dev/null || echo 1)
+printf '%s\n' "$_PEND_NOW_TS" > /tmp/maxnet_wifi_connect_ts 2>/dev/null || true
 printf '%s\n' "$_PEND_TOK" > /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
 _PEND_OWNED=0
 
 (
     for _fd in 3 4 5 6 7 8 9; do eval "exec ${_fd}>&-" 2>/dev/null || true; done
     trap '[ "$(cat /tmp/maxnet_wifi_connect_pending 2>/dev/null || true)" = "'"$_PEND_TOK"'" ] && rm -f /tmp/maxnet_wifi_connect_pending 2>/dev/null || true' EXIT INT TERM
-    /etc/init.d/network reload >/dev/null 2>&1
+    if [ "$NEED_MODE_FLIP" -eq 1 ]; then
+        if [ -x /usr/lib/maxnet/operation_mode.sh ]; then
+            /usr/lib/maxnet/operation_mode.sh "$TARGET_MODE" >/dev/null 2>&1 || true
+        else
+            uci -q set maxnet_mesh.local=settings
+            uci -q set "maxnet_mesh.local.mode=$TARGET_MODE"
+            uci -q commit maxnet_mesh
+        fi
+        apply_wwan_uci
+    fi
+    if [ "${_NET_CHANGED:-0}" = "1" ]; then
+        if command -v ubus >/dev/null 2>&1; then
+            ubus call network reload >/dev/null 2>&1 || /etc/init.d/network reload >/dev/null 2>&1 || true
+        else
+            /etc/init.d/network reload >/dev/null 2>&1 || true
+        fi
+        sleep 1
+    fi
     /sbin/wifi reload >/dev/null 2>&1
     sleep 5
     _wstat=$(ubus -t 2 call network.interface.wwan status 2>/dev/null || true)
@@ -857,8 +996,22 @@ _PEND_OWNED=0
     while [ "$_wait_i" -lt 14 ]; do
         _wait_i=$((_wait_i + 1))
         sleep 5
-        _wup=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.up // false' 2>/dev/null || echo "false")
-        if [ "$_wup" = "true" ]; then
+        _wstat=$(ubus -t 2 call network.interface.wwan status 2>/dev/null || true)
+        _wup=$(printf '%s' "$_wstat" | jq -r '.up // false' 2>/dev/null || echo "false")
+        _wip=$(printf '%s' "$_wstat" | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null || true)
+        _ssid_ok=1
+        if command -v iw >/dev/null 2>&1; then
+            _sta_if=$(iw dev 2>/dev/null | awk '/^[ \t]*Interface /{i=$2} /type managed/{print i; exit}')
+            if [ -n "$_sta_if" ]; then
+                _link_ssid=$(iw dev "$_sta_if" link 2>/dev/null | sed -n 's/^[ \t]*SSID: //p' | head -n1)
+                [ "$_link_ssid" = "$SSID" ] || _ssid_ok=0
+            else
+                _ssid_ok=0
+            fi
+        fi
+        if [ "$_wup" = "true" ] && [ -n "$_wip" ] && [ "$_wip" != "null" ] && [ "$_ssid_ok" -eq 1 ]; then
+            # Only save/overwrite profile password & clear fail count after association succeeds
+            save_hotspot_profile_locked
             sleep 10
             break
         fi
@@ -866,8 +1019,8 @@ _PEND_OWNED=0
 ) </dev/null >/dev/null 2>&1 &
 
 _OUT_HOST=$(uci -q get network.wwan.hostname 2>/dev/null || echo "")
-[ -z "$_OUT_HOST" ] && type get_node_dhcp_hostname >/dev/null 2>&1 && _OUT_HOST=$(get_node_dhcp_hostname "$MESH_CUR_ROLE")
-jq -n --arg ssid "$SSID" --arg proto "$PROTO" --arg device "$DEVICE" --arg band "$TARGET_BAND" --arg mirror "$MIRROR_SSID" --arg mode "$MESH_CUR_ROLE" --arg hostname "$_OUT_HOST" --arg warn "$CONNECT_WARN" '{
+[ -z "$_OUT_HOST" ] && type get_node_dhcp_hostname >/dev/null 2>&1 && _OUT_HOST=$(get_node_dhcp_hostname "$EFF_ROLE")
+jq -n --arg ssid "$SSID" --arg proto "$PROTO" --arg device "$DEVICE" --arg band "$TARGET_BAND" --arg mirror "$MIRROR_SSID" --arg mode "$EFF_ROLE" --arg hostname "$_OUT_HOST" --arg warn "$CONNECT_WARN" '{
   status: "ok",
   device: $device,
   band: $band,

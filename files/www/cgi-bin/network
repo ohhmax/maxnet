@@ -86,7 +86,7 @@ if [ "$ACTION" = "del_lease" ]; then
     D_MAC=$(echo "$POST_DATA" | jq -r '.mac // empty' 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd '0-9a-f:')
     if [ -n "$D_MAC" ]; then
         for idx in $(uci -q show dhcp | grep '=host$' | cut -d'=' -f1 | cut -d'.' -f2 | awk 'NR>0{a[NR]=$0} END{for(i=NR;i>=1;i--) print a[i]}'); do
-            cur_mac=$(uci -q get "dhcp.$idx.mac")
+            cur_mac=$(uci -q get "dhcp.$idx.mac" | tr 'A-Z' 'a-z')
             if [ "$cur_mac" = "$D_MAC" ]; then
                 uci -q delete "dhcp.$idx"
             fi
@@ -108,7 +108,11 @@ if [ "$ACTION" = "set_wan" ]; then
     WAN_PW=$(echo "$POST_DATA" | jq -r '.password // empty' 2>/dev/null | tr -d '\000-\037\177')
     WAN_SRV=$(echo "$POST_DATA" | jq -r '.service // empty' 2>/dev/null | tr -d '\000-\037\177')
     WAN_MTU=$(echo "$POST_DATA" | jq -r '.mtu // empty' 2>/dev/null)
-    WAN_MAC=$(echo "$POST_DATA" | jq -r '.custom_mac // empty' 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd '0-9a-f:')
+    WAN_MAC_RAW=$(echo "$POST_DATA" | jq -r '.custom_mac // empty' 2>/dev/null | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')
+    case "$WAN_MAC_RAW" in
+        reset|default|"") WAN_MAC="$WAN_MAC_RAW" ;;
+        *) WAN_MAC=$(printf '%s' "$WAN_MAC_RAW" | tr -cd '0-9a-f:') ;;
+    esac
     WAN_IP_VAL=$(echo "$POST_DATA" | jq -r '.ip // .ipaddr // empty' 2>/dev/null)
     WAN_NM=$(echo "$POST_DATA" | jq -r '.netmask // empty' 2>/dev/null)
     WAN_GW=$(echo "$POST_DATA" | jq -r '.gateway // empty' 2>/dev/null)
@@ -211,7 +215,7 @@ if [ "$ACTION" = "set_wan" ]; then
 
     uci commit network
     uci commit dhcp
-    (/etc/init.d/network reload >/dev/null 2>&1; /sbin/ifup wan >/dev/null 2>&1; /etc/init.d/dnsmasq restart >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
+    (/etc/init.d/network reload >/dev/null 2>&1; /etc/init.d/dnsmasq restart >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &
     echo '{"status": "ok", "message": "WAN interface configuration applied successfully."}'
     exit 0
 fi
@@ -354,7 +358,11 @@ if [ "$ACTION" = "set" ]; then
     STRICT_DNS=$(echo "$POST_DATA" | jq -r 'if has("strict_dns") then (.strict_dns | tostring) else "" end' 2>/dev/null)
     HAS_DNS_FIELD=$(echo "$POST_DATA" | jq -r 'if has("dns") then "1" else "0" end' 2>/dev/null)
     DEV_HOST=$(echo "$POST_DATA" | jq -r '.hostname // empty' 2>/dev/null | tr -cd 'a-zA-Z0-9.-')
-    CUST_MAC=$(echo "$POST_DATA" | jq -r '.custom_mac // empty' 2>/dev/null | tr 'A-Z' 'a-z' | tr -cd '0-9a-f:')
+    CUST_MAC_RAW=$(echo "$POST_DATA" | jq -r '.custom_mac // empty' 2>/dev/null | tr 'A-Z' 'a-z' | tr -d ' \t\r\n')
+    case "$CUST_MAC_RAW" in
+        reset|default|"") CUST_MAC="$CUST_MAC_RAW" ;;
+        *) CUST_MAC=$(printf '%s' "$CUST_MAC_RAW" | tr -cd '0-9a-f:') ;;
+    esac
     RESET_MAC=$(echo "$POST_DATA" | jq -r '.reset_mac // empty' 2>/dev/null)
 
     # Device Hostname
@@ -490,7 +498,7 @@ if [ "$ACTION" = "set" ]; then
             uci set dhcp.lan.ndp='hybrid'
         fi
         uci set dhcp.lan.ra_slaac='1'
-        uci set dhcp.lan.ra_default='1'
+        uci set dhcp.lan.ra_default='0'
         uci set dhcp.lan.ra_mininterval='30'
         uci set dhcp.lan.ra_maxinterval='120'
         uci -q delete dhcp.lan.ra_flags 2>/dev/null || true
@@ -528,7 +536,7 @@ if [ "$ACTION" = "set" ]; then
         if [ -n "$IPV6_RA" ]; then
             if [ "$IPV6_RA" = "1" ]; then
                 uci set dhcp.lan.ra='hybrid'
-            elif [ "$IPV6_EN" != "1" ] || [ "$IPV6_DHCP6" = "1" ]; then
+            elif [ "$IPV6_RA" = "0" ]; then
                 uci set dhcp.lan.ra='disabled'
             fi
             reload_v6=1
@@ -570,7 +578,8 @@ if [ "$ACTION" = "set" ]; then
         case "$FLOW_OFF" in 0|1) uci set firewall.@defaults[0].flow_offloading="$FLOW_OFF"; reload_fw=1 ;; esac
         case "$FLOW_OFF_HW" in 0|1) uci set firewall.@defaults[0].flow_offloading_hw="$FLOW_OFF_HW"; reload_fw=1 ;; esac
     fi
-    case "$MSS_CLAMP" in 0|1) uci set firewall.@zone[1].mtu_fix="$MSS_CLAMP"; reload_fw=1 ;; esac
+    WAN_ZONE=$(type fw_find_zone_by_name >/dev/null 2>&1 && fw_find_zone_by_name "wan" || echo '@zone[1]')
+    case "$MSS_CLAMP" in 0|1) uci set "firewall.${WAN_ZONE}.mtu_fix=$MSS_CLAMP"; reload_fw=1 ;; esac
     case "$DNS_REBIND" in 0|1) uci set dhcp.@dnsmasq[0].rebind_protection="$DNS_REBIND" ;; esac
 
     uci commit network
@@ -610,20 +619,34 @@ if [ "$ACTION" = "set" ]; then
         '{status:"ok",reboot_required:$reboot_req,reboot_reason:$reboot_reason,lan_ip:$lan_ip,redirect_ip:$redirect_ip,message:$msg}'
 
     (
+        for _fd in 3 4 5 6 7 8 9; do eval "exec ${_fd}>&-" 2>/dev/null || true; done
+        trap '' TERM
         if [ "$reload_lan" -eq 1 ]; then
             sleep 1
             /etc/init.d/network reload >/dev/null 2>&1 || true
             /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
             /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
             /etc/init.d/avahi-daemon restart >/dev/null 2>&1 || true
-            [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+            if [ -x /etc/init.d/maxnet_wsd ]; then
+                if command -v setsid >/dev/null 2>&1; then
+                    setsid /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+                else
+                    /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+                fi
+            fi
             type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$EFF_IP" "$EFF_MASK" >/dev/null 2>&1 || true
         else
             /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
             [ $reload_v6 -eq 1 ] && { /etc/init.d/network reload >/dev/null 2>&1 || true; /etc/init.d/odhcpd restart >/dev/null 2>&1 || true; }
             if [ -n "$DEV_HOST" ] && [ "$DEV_HOST" != "$OLD_DEV_HOST" ]; then
                 /etc/init.d/avahi-daemon restart >/dev/null 2>&1 || true
-                [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+                if [ -x /etc/init.d/maxnet_wsd ]; then
+                    if command -v setsid >/dev/null 2>&1; then
+                        setsid /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+                    else
+                        /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
+                    fi
+                fi
             fi
         fi
     ) </dev/null >/dev/null 2>&1 &
@@ -645,7 +668,14 @@ LAN_IP=$(type get_runtime_lan_ip >/dev/null 2>&1 && get_runtime_lan_ip || true)
 NETMASK=$(uci -q get network.lan.netmask || echo '255.255.255.0')
 GATEWAY=$(uci -q get network.lan.gateway || echo '')
 DNS_LIST=$(uci -q get network.lan.dns | tr '\n' ' ' | sed 's/ *$//')
-[ -z "$DNS_LIST" ] && DNS_LIST=$(uci -q get dhcp.@dnsmasq[0].server | tr '\n' ' ' | sed 's/ *$//')
+if [ -z "$DNS_LIST" ]; then
+    for _ds in $(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | tr '\n' ' '); do
+        case "$_ds" in
+            /ipv4only.arpa/*|127.0.0.1#5053|127.0.0.1#5054|127.0.0.1#5453|'[::1]#5053'|'[::1]#5054'|'[::1]#5453'|'::1#5053'|'::1#5054'|'::1#5453') continue ;;
+            *) [ -n "$_ds" ] && DNS_LIST="${DNS_LIST:+$DNS_LIST }$_ds" ;;
+        esac
+    done
+fi
 STRICT_DNS_VAL=$(uci -q get dhcp.@dnsmasq[0].noresolv || echo '0')
 [ "$STRICT_DNS_VAL" = "1" ] || STRICT_DNS_VAL="0"
 WAN_DNS_LIST=$(uci -q get network.wan.dns | tr '\n' ' ' | sed 's/ *$//')
@@ -701,10 +731,11 @@ IPV6_WAN_ADDR=$(ubus -t 2 call network.interface.wan6 status 2>/dev/null | jq -r
 # Hardware acceleration & firewall tuning
 FLOW_OFF=$(uci -q get firewall.@defaults[0].flow_offloading || echo '0')
 FLOW_OFF_HW=$(uci -q get firewall.@defaults[0].flow_offloading_hw || echo '0')
-MSS_CLAMP=$(uci -q get firewall.@zone[1].mtu_fix || echo '1')
+WAN_ZONE=$(type fw_find_zone_by_name >/dev/null 2>&1 && fw_find_zone_by_name "wan" || echo '@zone[1]')
+MSS_CLAMP=$(uci -q get "firewall.${WAN_ZONE}.mtu_fix" || echo '1')
 DNS_REBIND=$(uci -q get dhcp.@dnsmasq[0].rebind_protection || echo '1')
 OP_ROLE=$(uci -q get maxnet_mesh.local.mode || echo 'router')
-NAT_MASK=$(uci -q get firewall.@zone[1].masq || echo '1')
+NAT_MASK=$(uci -q get "firewall.${WAN_ZONE}.masq" || echo '1')
 [ -z "$NAT_MASK" ] && NAT_MASK=0
 SQM_EN_VAL=$(uci -q get sqm.@queue[0].enabled || echo '0')
 [ -z "$SQM_EN_VAL" ] && SQM_EN_VAL=0
@@ -797,20 +828,25 @@ DEV_HOST_J=$(jq -Rn --arg v "$DEV_HOST" '$v')
 WAN_USER_J=$(jq -Rn --arg v "$WAN_USER" '$v')
 WAN_SRV_J=$(jq -Rn --arg v "$WAN_SRV_VAL" '$v')
 br_ports_J=$(jq -Rn --arg v "$br_ports" '$v')
+LAN_IP_J=$(jq -Rn --arg v "$LAN_IP" '$v')
+NETMASK_J=$(jq -Rn --arg v "$NETMASK" '$v')
+GATEWAY_J=$(jq -Rn --arg v "$GATEWAY" '$v')
+DNS_LIST_J=$(jq -Rn --arg v "$DNS_LIST" '$v')
+WAN_DNS_LIST_J=$(jq -Rn --arg v "$WAN_DNS_LIST" '$v')
 
 cat << JSON
 {
   "hostname": $DEV_HOST_J,
   "custom_mac": "$CUST_MAC",
   "hw_mac": "$HW_MAC",
-  "lan_ip": "$LAN_IP",
-  "netmask": "$NETMASK",
-  "gateway": "$GATEWAY",
-  "dns": "$DNS_LIST",
+  "lan_ip": $LAN_IP_J,
+  "netmask": $NETMASK_J,
+  "gateway": $GATEWAY_J,
+  "dns": $DNS_LIST_J,
   "strict_dns": $([ "$STRICT_DNS_VAL" = "1" ] && echo true || echo false),
   "dhcp_start": ${DHCP_START:-100},
   "dhcp_limit": ${DHCP_LIMIT:-150},
-  "dhcp_leasetime": $(printf '%s' "$DHCP_LEASE" | jq -Rs 'sub("\n$";"")'),
+  "dhcp_leasetime": $(printf '%s' "$DHCP_LEASE" | jq -Rs 'rtrimstr("\n")'),
   "dhcp_ignore": ${DHCP_IGN:-0},
   "dhcp_enabled": $([ "$DHCP_IGN" = "1" ] && echo false || echo true),
   "upstream_managed": $UPSTREAM_MANAGED,
@@ -819,7 +855,7 @@ cat << JSON
   "ipv6_wan_mode": "$IPV6_WAN_MODE",
   "ipv6_ra": ${IPV6_RA_ON:-0},
   "ipv6_dhcp6": ${IPV6_DHCP6_ON:-0},
-  "ipv6_ula": $(printf '%s' "$IPV6_ULA" | jq -Rs 'sub("\n$";"")'),
+  "ipv6_ula": $(printf '%s' "$IPV6_ULA" | jq -Rs 'rtrimstr("\n")'),
   "ipv6_privacy": ${IPV6_PRIV:-0},
   "ipv6_lan_addr": "$IPV6_LAN_ADDR",
   "ipv6_wan_addr": "$IPV6_WAN_ADDR",
@@ -845,7 +881,7 @@ cat << JSON
     "username": $WAN_USER_J,
     "has_password": $WAN_HAS_PW,
     "service": $WAN_SRV_J,
-    "dns": "$WAN_DNS_LIST",
+    "dns": $WAN_DNS_LIST_J,
     "peerdns": ${WAN_PEERDNS_VAL:-1},
     "custom_mac": "$WAN_CUST_MAC",
     "hw_mac": "$WAN_HW_MAC"
@@ -856,8 +892,8 @@ cat << JSON
       "name": "LAN Bridge",
       "device": "br-lan",
       "proto": "$LAN_PROTO",
-      "ip": "$LAN_IP",
-      "netmask": "$NETMASK",
+      "ip": $LAN_IP_J,
+      "netmask": $NETMASK_J,
       "mac": "$HW_MAC",
       "mtu": "$MTU_VAL",
       "up": true

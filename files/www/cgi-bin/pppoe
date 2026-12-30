@@ -15,7 +15,7 @@ ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION="get"
 
 case "$ACTION" in
-    get_client_pass|get_users|server_set|client_set|disconnect|add_user|del_user)
+    get_client_pass|get_users|server_set|client_set|disconnect|add_user|update_user|del_user)
         require_post_method
         ;;
 esac
@@ -33,9 +33,200 @@ DEFAULT_SRV_IP="172.24.0.1"
 DEFAULT_NETMASK="255.255.0.0"
 DEFAULT_POOL_START="172.24.0.10"
 DEFAULT_POOL_END="172.24.1.254"
-DEFAULT_DNS1="172.24.0.1"
-DEFAULT_DNS2="1.1.1.1"
+DEFAULT_DNS1="1.1.1.1"
+DEFAULT_DNS2="8.8.8.8"
 DEFAULT_MAX_SESS=128
+PPPOE_LOCK_FILE="/tmp/pppoe_secrets.lock"
+PPPOE_LOCK_DIR="/tmp/pppoe_secrets.lockdir"
+
+pppoe_lock_acquire() {
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>"$PPPOE_LOCK_FILE"
+        flock -x 9 2>/dev/null || return 1
+        PPPOE_LOCK_MODE="flock"
+        return 0
+    fi
+    _lt=0
+    while ! mkdir "$PPPOE_LOCK_DIR" 2>/dev/null; do
+        _lt=$((_lt + 1))
+        [ "$_lt" -ge 50 ] && return 1
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+    PPPOE_LOCK_MODE="mkdir"
+    return 0
+}
+
+pppoe_lock_release() {
+    if [ "${PPPOE_LOCK_MODE:-}" = "flock" ]; then
+        exec 9>&- 2>/dev/null || true
+    elif [ "${PPPOE_LOCK_MODE:-}" = "mkdir" ]; then
+        rmdir "$PPPOE_LOCK_DIR" 2>/dev/null || true
+    fi
+    PPPOE_LOCK_MODE=""
+}
+
+pppoe_is_valid_mac() {
+    _m=$(printf '%s' "$1" | tr 'A-F' 'a-f')
+    case "$_m" in
+        ''|00:00:00:00:00:00|ff:ff:ff:ff:ff:ff) return 1 ;;
+    esac
+    printf '%s' "$_m" | grep -Eq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' || return 1
+    _b0="${_m%%:*}"
+    [ $(( 0x$_b0 & 1 )) -eq 0 ] || return 1
+    return 0
+}
+
+pppoe_ip_to_int() {
+    printf '%s' "$1" | awk -F. 'NF==4{for(i=1;i<=4;i++) if($i !~ /^[0-9]+$/ || $i+0>255) exit 1; printf "%.0f\n", (($1*256+$2)*256+$3)*256+$4; exit 0} {exit 1}'
+}
+
+pppoe_ranges_overlap_subnet() {
+    # Args: srv_ip pool_start pool_end lan_ip lan_mask_or_prefix
+    awk -v srv="$1" -v ps="$2" -v pe="$3" -v lip="$4" -v lm="$5" '
+        function ip2int(s,   a, i) {
+            if (split(s, a, ".") != 4) return -1
+            for (i = 1; i <= 4; i++) if (a[i] !~ /^[0-9]+$/ || a[i]+0 > 255) return -1
+            return ((a[1]*256+a[2])*256+a[3])*256+a[4]
+        }
+        BEGIN {
+            if (lm ~ /^[0-9]+$/) {
+                p = int(lm)
+                if (p < 1 || p > 32) p = 24
+                sz = 2 ^ (32 - p)
+            } else {
+                mi = ip2int(lm)
+                if (mi < 0) sz = 256
+                else sz = 4294967296 - mi
+            }
+            li = ip2int(lip); si = ip2int(srv); psi = ip2int(ps); pei = ip2int(pe)
+            if (li < 0 || si < 0 || psi < 0 || pei < 0) exit 1
+            ls = int(li / sz) * sz; le = ls + sz - 1
+            if (si >= ls && si <= le) exit 0
+            if (psi <= le && pei >= ls) exit 0
+            exit 1
+        }
+    '
+}
+
+pppoe_parse_secrets_tsv() {
+    awk '
+        function stripq(v) { gsub(/^[[:space:]]*"?|"?[[:space:]]*$/, "", v); return v }
+        function clean_tsv(s) { gsub(/[\t\r\n]/, " ", s); return s }
+        {
+            line = $0
+            disabled = 0
+            if (line ~ /^[[:space:]]*#DISABLED#[[:space:]]+/) {
+                disabled = 1
+                sub(/^[[:space:]]*#DISABLED#[[:space:]]+/, "", line)
+            } else if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) {
+                next
+            }
+            u = ""; p = ""; ip = "*"
+            if (line ~ /^[[:space:]]*"/) {
+                n = split(line, parts, "\"")
+                if (n >= 5) {
+                    u = parts[2]
+                    p = parts[4]
+                    rest = parts[5]
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", rest)
+                    if (rest != "") ip = rest
+                }
+            }
+            if (u == "") {
+                n = split(line, flds, /[[:space:]]+/)
+                if (n >= 3) {
+                    u = stripq(flds[1])
+                    p = stripq(flds[3])
+                    if (n >= 4) ip = stripq(flds[4])
+                }
+            }
+            if (u != "" && !(u in seen)) {
+                seen[u] = 1
+                printf "%s\t%s\t%s\t%s\n", clean_tsv(u), clean_tsv(p), clean_tsv(ip == "" ? "*" : ip), (disabled ? "false" : "true")
+            }
+        }
+    ' "$@" 2>/dev/null
+}
+
+pppoe_pid_is_pppd() {
+    _p="$1"
+    case "$_p" in ''|*[!0-9]*) return 1 ;; esac
+    _exe=$(readlink -f "/proc/${_p}/exe" 2>/dev/null || true)
+    case "$_exe" in
+        */pppd) return 0 ;;
+    esac
+    return 1
+}
+
+pppoe_kill_pid_clean() {
+    _kp="$1"
+    pppoe_pid_is_pppd "$_kp" || return 1
+    kill "$_kp" 2>/dev/null || return 1
+    _w=0
+    while [ "$_w" -lt 10 ]; do
+        pppoe_pid_is_pppd "$_kp" || return 0
+        sleep 0.2 2>/dev/null || sleep 1
+        _w=$((_w + 1))
+    done
+    pppoe_pid_is_pppd "$_kp" && kill -9 "$_kp" 2>/dev/null || true
+    return 0
+}
+
+pppoe_kill_iface_pppd() {
+    _iface="$1"
+    _killed=0
+    for _pf in "/var/run/${_iface}.pid" "/var/run/ppp-${_iface}.pid" "/run/${_iface}.pid" "/run/ppp-${_iface}.pid"; do
+        [ -r "$_pf" ] || continue
+        _p=$(head -n 1 "$_pf" 2>/dev/null | tr -dc '0-9' || true)
+        if pppoe_kill_pid_clean "$_p"; then
+            _killed=1
+            rm -f "$_pf" 2>/dev/null || true
+        fi
+    done
+    if [ "$_killed" -eq 0 ] && command -v pidof >/dev/null 2>&1; then
+        for _p in $(pidof pppd 2>/dev/null); do
+            [ -r "/proc/${_p}/cmdline" ] || continue
+            _cmd=$(tr '\0' ' ' < "/proc/${_p}/cmdline" 2>/dev/null || true)
+            case " $_cmd " in
+                *" ${_iface} "*|*" ifname ${_iface} "*)
+                    pppoe_kill_pid_clean "$_p" && _killed=1
+                    ;;
+            esac
+        done
+    fi
+    [ "$_killed" -eq 1 ]
+}
+
+pppoe_kill_subscriber_pppd() {
+    _usr="$1"
+    _sip="${2:-}"
+    _killed=0
+    # 1. Match static assigned peer IP on active ppp* interfaces
+    if [ -n "$_sip" ] && [ "$_sip" != "*" ]; then
+        for _nd in /sys/class/net/ppp*; do
+            [ -d "$_nd" ] || continue
+            _ifn=$(basename "$_nd")
+            [ "$_ifn" = "pppoe-wan" ] && continue
+            _peer=$(ip -4 addr show dev "$_ifn" 2>/dev/null | awk '/peer /{split($4,a,"/"); print a[1]; exit}')
+            if [ "$_peer" = "$_sip" ]; then
+                pppoe_kill_iface_pppd "$_ifn" && _killed=1
+            fi
+        done
+    fi
+    # 2. Match username/ipparam in pppd cmdline if exposed by rp-pppoe-server
+    if [ -n "$_usr" ] && command -v pidof >/dev/null 2>&1; then
+        for _p in $(pidof pppd 2>/dev/null); do
+            [ -r "/proc/${_p}/cmdline" ] || continue
+            _cmd=$(tr '\0' ' ' < "/proc/${_p}/cmdline" 2>/dev/null || true)
+            case " $_cmd " in
+                *" user ${_usr} "*|*" ipparam ${_usr} "*)
+                    pppoe_kill_pid_clean "$_p" && _killed=1
+                    ;;
+            esac
+        done
+    fi
+    [ "$_killed" -eq 1 ]
+}
 
 mkdir -p /etc/ppp
 [ ! -f "$CHAP_SECRETS" ] && touch "$CHAP_SECRETS" && chmod 600 "$CHAP_SECRETS"
@@ -120,43 +311,7 @@ fi
 # ==================== ACTION: AUTHENTICATED SUBSCRIBER SECRETS ====================
 if [ "$ACTION" = "get_users" ]; then
     require_post_method
-    USERS_RAW=$(awk '
-        function stripq(v) { gsub(/^[[:space:]]*"?|"?[[:space:]]*$/, "", v); return v }
-        function clean_tsv(s) { gsub(/[\t\r\n]/, " ", s); return s }
-        {
-            line = $0
-            disabled = 0
-            if (line ~ /^[[:space:]]*#DISABLED#[[:space:]]+/) {
-                disabled = 1
-                sub(/^[[:space:]]*#DISABLED#[[:space:]]+/, "", line)
-            } else if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) {
-                next
-            }
-            u = ""; p = ""; ip = "*"
-            if (line ~ /^[[:space:]]*"/) {
-                n = split(line, parts, "\"")
-                if (n >= 5) {
-                    u = parts[2]
-                    p = parts[4]
-                    rest = parts[5]
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", rest)
-                    if (rest != "") ip = rest
-                }
-            }
-            if (u == "") {
-                n = split(line, flds, /[[:space:]]+/)
-                if (n >= 3) {
-                    u = stripq(flds[1])
-                    p = stripq(flds[3])
-                    if (n >= 4) ip = stripq(flds[4])
-                }
-            }
-            if (u != "" && !(u in seen)) {
-                seen[u] = 1
-                printf "%s\t%s\t%s\t%s\n", clean_tsv(u), clean_tsv(p), clean_tsv(ip == "" ? "*" : ip), (disabled ? "false" : "true")
-            }
-        }
-    ' "$CHAP_SECRETS" "$PAP_SECRETS" 2>/dev/null | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {user:.[0], password:(.[1] // ""), ip:(.[2] // "*"), enabled:(.[3] == "true")})' 2>/dev/null)
+    USERS_RAW=$(pppoe_parse_secrets_tsv "$CHAP_SECRETS" "$PAP_SECRETS" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {user:.[0], password:(.[1] // ""), ip:(.[2] // "*"), enabled:(.[3] == "true")})' 2>/dev/null)
     [ -n "$USERS_RAW" ] || USERS_RAW="[]"
     META_JSON=$(cat "$SUBS_META" 2>/dev/null || echo "{}")
     echo "$META_JSON" | jq -e . >/dev/null 2>&1 || META_JSON="{}"
@@ -232,25 +387,8 @@ if [ "$ACTION" = "get" ]; then
     done
     [ -n "$SESS_LIST" ] && ACTIVE_SESSIONS="[$SESS_LIST]"
 
-    USERS_LIST=""
-    set -f
-    while read -r u s p ip; do
-        is_dis=false
-        if [ "$u" = "#DISABLED#" ]; then
-            is_dis=true
-            set -- $s $p $ip
-            u="$1"; p="$3"; ip="$4"
-        fi
-        case "$u" in \#*|"") continue ;; esac
-        u_clean=$(printf '%s' "$u" | tr -d '"')
-        ip_clean=$(printf '%s' "$ip" | tr -d '"')
-        [ -n "$ip_clean" ] || ip_clean="*"
-        u_item=$(jq -cn --arg user "$u_clean" --arg ip "$ip_clean" --argjson enabled "$([ "$is_dis" = "true" ] && echo false || echo true)" '{user:$user,ip:$ip,enabled:$enabled}')
-        if [ -z "$USERS_LIST" ]; then USERS_LIST="$u_item"; else USERS_LIST="$USERS_LIST,$u_item"; fi
-    done < "$CHAP_SECRETS"
-    set +f
-    USERS_JSON="[]"
-    [ -n "$USERS_LIST" ] && USERS_JSON="[$USERS_LIST]"
+    USERS_JSON=$(pppoe_parse_secrets_tsv "$CHAP_SECRETS" "$PAP_SECRETS" | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {user:.[0], ip:(.[2] // "*"), enabled:(.[3] == "true")})' 2>/dev/null)
+    [ -n "$USERS_JSON" ] || USERS_JSON="[]"
 
     PORTS_JSON=$(list_available_ports_json)
 
@@ -304,10 +442,11 @@ if [ "$ACTION" = "get" ]; then
                 netmask: "255.255.0.0",
                 pool_start: "172.24.0.10",
                 pool_end: "172.24.1.254",
-                dns1: "172.24.0.1",
-                dns2: "1.1.1.1",
+                dns1: "1.1.1.1",
+                dns2: "8.8.8.8",
                 max_sessions: 128,
-                service_name: "MAXNET"
+                service_name: "MAXNET",
+                proxy_arp: false
             } + $server_config + {
                 listen_ifaces: (
                     if ($server_config.listen_ifaces | type) == "array" and ($server_config.listen_ifaces | length) > 0
@@ -353,8 +492,25 @@ if [ "$ACTION" = "client_set" ]; then
         esac
     fi
 
+    if [ "$HAS_MAC" = "true" ] && [ -n "$MAC_VAL" ]; then
+        if ! pppoe_is_valid_mac "$MAC_VAL"; then
+            echo '{"status":"error","message":"Invalid MAC address format (expected unicast AA:BB:CC:DD:EE:FF)."}'
+            exit 0
+        fi
+    fi
+
     OLD_PROTO=$(uci -q get network.wan.proto || echo "dhcp")
     OLD_DEV=$(uci -q get network.wan.device || echo "wan")
+    EFF_DEV="${DEV_VAL:-$OLD_DEV}"
+    WL_DEV=$(uci -q get network.wan_lan.device 2>/dev/null || true)
+    WL_DIS=$(uci -q get network.wan_lan.disabled 2>/dev/null || echo 0)
+    WL_PROTO=$(uci -q get network.wan_lan.proto 2>/dev/null || true)
+    if [ -n "$WL_DEV" ] && [ "$WL_DIS" != "1" ] && [ "$WL_PROTO" != "none" ] && [ "$WL_DEV" = "$EFF_DEV" ]; then
+        if [ "$ENABLED" = "true" ] || { [ "$HAS_ENABLED" != "true" ] && [ "$OLD_PROTO" = "pppoe" ]; }; then
+            jq -cn --arg d "$EFF_DEV" '{status:"error",message:("Interface " + $d + " is currently used by wan_lan. Disable wan_lan or pick another port before enabling PPPoE Client.")}'
+            exit 0
+        fi
+    fi
     NEED_NET_RELOAD=0
 
     if [ -n "$DEV_VAL" ] && [ "$DEV_VAL" != "$OLD_DEV" ]; then
@@ -437,6 +593,7 @@ if [ "$ACTION" = "client_set" ]; then
     elif [ "$HAS_ENABLED" = "true" ] && [ "$ENABLED" = "false" ]; then
         uci set network.wan.proto='dhcp'
         uci -q delete network.wan.ipv6
+        [ "$HAS_MTU" = "true" ] && [ -n "$MTU_VAL" ] || uci -q delete network.wan.mtu
         if [ "$(uci -q get network.wan6.device 2>/dev/null)" = "@wan" ]; then
             uci set network.wan6.device="$(uci -q get network.wan.device || echo 'wan')"
         fi
@@ -517,6 +674,8 @@ if [ "$ACTION" = "server_set" ]; then
     MAX_SESS=$(echo "$POST_DATA" | jq -r --argjson d "$DEFAULT_MAX_SESS" '.max_sessions // $d' 2>/dev/null)
     SERV_NAME=$(echo "$POST_DATA" | jq -r '.service_name // "MAXNET"' 2>/dev/null | tr -cd 'a-zA-Z0-9._-')
     [ -n "$SERV_NAME" ] || SERV_NAME="MAXNET"
+    PROXY_ARP=$(echo "$POST_DATA" | jq -r 'if .proxy_arp == true or .proxyarp == true then "true" else "false" end' 2>/dev/null)
+    [ "$PROXY_ARP" = "true" ] || PROXY_ARP=false
 
     for ipchk in "$L_IP" "$NETMASK" "$P_START" "$P_END" "$DNS1" "$DNS2"; do
         if ! is_valid_ipv4 "$ipchk"; then
@@ -524,6 +683,27 @@ if [ "$ACTION" = "server_set" ]; then
             exit 0
         fi
     done
+
+    PS_INT=$(pppoe_ip_to_int "$P_START" || echo -1)
+    PE_INT=$(pppoe_ip_to_int "$P_END" || echo -1)
+    if [ "$PS_INT" = "-1" ] || [ "$PE_INT" = "-1" ] || [ "$(awk -v s="$PS_INT" -v e="$PE_INT" 'BEGIN{print (s <= e ? 1 : 0)}')" != "1" ]; then
+        echo '{"status":"error","message":"PPPoE pool_start must be less than or equal to pool_end."}'
+        exit 0
+    fi
+
+    BR_LAN_CIDR=$(ip -4 -o addr show dev br-lan 2>/dev/null | awk '{print $4; exit}')
+    if [ -n "$BR_LAN_CIDR" ]; then
+        BR_LAN_IP="${BR_LAN_CIDR%%/*}"
+        BR_LAN_MASK="${BR_LAN_CIDR#*/}"
+    else
+        BR_LAN_IP=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+        BR_LAN_MASK=$(uci -q get network.lan.netmask 2>/dev/null | awk '{print $1}')
+        [ -n "$BR_LAN_MASK" ] || BR_LAN_MASK="24"
+    fi
+    if [ -n "$BR_LAN_IP" ] && pppoe_ranges_overlap_subnet "$L_IP" "$P_START" "$P_END" "$BR_LAN_IP" "$BR_LAN_MASK"; then
+        jq -cn --arg lip "$BR_LAN_IP" --arg lm "$BR_LAN_MASK" '{status:"error",message:("PPPoE server IP or address pool overlaps br-lan subnet (" + $lip + "/" + $lm + ").")}'
+        exit 0
+    fi
 
     case "$MAX_SESS" in ''|*[!0-9]*) MAX_SESS=$DEFAULT_MAX_SESS ;; esac
     [ "$MAX_SESS" -lt 1 ] && MAX_SESS=1
@@ -566,6 +746,7 @@ if [ "$ACTION" = "server_set" ]; then
         --arg dns2 "$DNS2" \
         --argjson max_sessions "$MAX_SESS" \
         --arg service_name "$SERV_NAME" \
+        --argjson proxy_arp "$PROXY_ARP" \
         '{
             status: "ok",
             server_enabled: $server_enabled,
@@ -578,7 +759,8 @@ if [ "$ACTION" = "server_set" ]; then
             dns1: $dns1,
             dns2: $dns2,
             max_sessions: $max_sessions,
-            service_name: $service_name
+            service_name: $service_name,
+            proxy_arp: $proxy_arp
         }' > "${CONF_SERVER}.tmp.$$" && mv -f "${CONF_SERVER}.tmp.$$" "$CONF_SERVER" || rm -f "${CONF_SERVER}.tmp.$$"
 
     /etc/init.d/pppoe-server stop >/dev/null 2>&1 || true
@@ -598,7 +780,62 @@ if [ "$ACTION" = "server_set" ]; then
     exit 0
 fi
 
+# ==================== ACTION: DISCONNECT ====================
+if [ "$ACTION" = "disconnect" ]; then
+    require_post_method
+    DISC_IF=$(echo "$POST_DATA" | jq -r '.interface // .iface // ""' 2>/dev/null)
+    DISC_U=$(echo "$POST_DATA" | jq -r '.user // ""' 2>/dev/null)
+    DISC_TARGET=$(echo "$POST_DATA" | jq -r '.target // .mode // ""' 2>/dev/null)
+
+    if [ "$DISC_TARGET" = "wan" ] || [ "$DISC_TARGET" = "client" ] || [ "$DISC_IF" = "wan" ] || [ "$DISC_IF" = "pppoe-wan" ]; then
+        ifdown wan >/dev/null 2>&1 || true
+        pppoe_kill_iface_pppd "pppoe-wan" >/dev/null 2>&1 || true
+        echo '{"status":"ok","message":"PPPoE WAN client disconnected."}'
+        exit 0
+    fi
+
+    if [ -n "$DISC_IF" ]; then
+        case "$DISC_IF" in
+            ppp[0-9]|ppp[0-9][0-9]|ppp[0-9][0-9][0-9]) ;;
+            *)
+                echo '{"status":"error","message":"Invalid PPP interface name."}'
+                exit 0
+                ;;
+        esac
+        if pppoe_kill_iface_pppd "$DISC_IF"; then
+            jq -cn --arg i "$DISC_IF" '{status:"ok",message:("Disconnected PPPoE session on " + $i)}'
+        else
+            jq -cn --arg i "$DISC_IF" '{status:"error",message:("No active pppd process found for " + $i)}'
+        fi
+        exit 0
+    fi
+
+    if [ -n "$DISC_U" ]; then
+        case "$DISC_U" in
+            *[!a-zA-Z0-9_.@+-]*)
+                echo '{"status":"error","message":"Invalid PPPoE username."}'
+                exit 0
+                ;;
+        esac
+        _uip=$(pppoe_get_user_ip_from_files "$DISC_U")
+        if pppoe_kill_subscriber_pppd "$DISC_U" "$_uip"; then
+            jq -cn --arg u "$DISC_U" '{status:"ok",message:("Disconnected subscriber " + $u)}'
+        else
+            jq -cn --arg u "$DISC_U" '{status:"error",message:("No active session found for subscriber " + $u)}'
+        fi
+        exit 0
+    fi
+
+    echo '{"status":"error","message":"Specify interface, user, or target=wan to disconnect."}'
+    exit 0
+fi
+
 # ==================== HELPERS: SUBSCRIBER CRUD ====================
+pppoe_get_user_ip_from_files() {
+    local wanted="$1"
+    pppoe_parse_secrets_tsv "$CHAP_SECRETS" "$PAP_SECRETS" | awk -F'\t' -v w="$wanted" '$1 == w { print $3; exit }'
+}
+
 pppoe_remove_user_from_file() {
     local file="$1" wanted="$2" tmp rc
     [ -f "$file" ] || return 0
@@ -715,19 +952,9 @@ if [ "$ACTION" = "add_user" ] || [ "$ACTION" = "update_user" ]; then
             echo '{"status":"error","message":"Password is required"}'
             exit 0
         fi
-        if pppoe_user_exists "$NEW_U"; then
-            echo '{"status":"error","message":"This PPPoE username already exists"}'
-            exit 0
-        fi
-    else
-        [ -z "$NEW_P" ] && NEW_P=$(pppoe_get_user_pass_from_files "$NEW_U")
-        if [ -z "$NEW_P" ]; then
-            echo '{"status":"error","message":"Password is required for this subscriber"}'
-            exit 0
-        fi
     fi
 
-    if printf '%s' "$NEW_P" | LC_ALL=C grep -q '[[:cntrl:]"\\]'; then
+    if [ -n "$NEW_P" ] && printf '%s' "$NEW_P" | LC_ALL=C grep -q '[[:cntrl:]"\\]'; then
         echo '{"status":"error","message":"Password cannot contain quotes, backslashes, or control characters"}'
         exit 0
     fi
@@ -735,6 +962,33 @@ if [ "$ACTION" = "add_user" ] || [ "$ACTION" = "update_user" ]; then
         echo '{"status":"error","message":"Subscriber IP must be a valid IPv4 address or *"}'
         exit 0
     fi
+
+    if ! pppoe_lock_acquire; then
+        echo '{"status":"error","message":"Subscriber database busy, please retry."}'
+        exit 0
+    fi
+    trap 'pppoe_lock_release' EXIT INT TERM
+
+    if [ "$ACTION" = "add_user" ]; then
+        if pppoe_user_exists "$NEW_U"; then
+            pppoe_lock_release
+            echo '{"status":"error","message":"This PPPoE username already exists"}'
+            exit 0
+        fi
+    else
+        [ -z "$NEW_P" ] && NEW_P=$(pppoe_get_user_pass_from_files "$NEW_U")
+        if [ -z "$NEW_P" ]; then
+            pppoe_lock_release
+            echo '{"status":"error","message":"Password is required for this subscriber"}'
+            exit 0
+        fi
+        if printf '%s' "$NEW_P" | LC_ALL=C grep -q '[[:cntrl:]"\\]'; then
+            pppoe_lock_release
+            echo '{"status":"error","message":"Password cannot contain quotes, backslashes, or control characters"}'
+            exit 0
+        fi
+    fi
+    OLD_USER_IP=$(pppoe_get_user_ip_from_files "$NEW_U")
 
     pppoe_remove_user_from_file "$CHAP_SECRETS" "$NEW_U"
     pppoe_remove_user_from_file "$PAP_SECRETS" "$NEW_U"
@@ -749,8 +1003,12 @@ if [ "$ACTION" = "add_user" ] || [ "$ACTION" = "update_user" ]; then
     fi
     chmod 600 "$CHAP_SECRETS" "$PAP_SECRETS"
     pppoe_save_user_meta "$NEW_U" "$NEW_EN" "$NEW_AUTH" "$NEW_DOWN" "$NEW_UP" "$NEW_PLAN" "$NEW_EXPIRY" "$NEW_NOTE"
+    pppoe_lock_release
 
     if [ "$ACTION" = "update_user" ]; then
+        if [ "$NEW_EN" = "false" ]; then
+            pppoe_kill_subscriber_pppd "$NEW_U" "${OLD_USER_IP:-$NEW_IP}" >/dev/null 2>&1 || true
+        fi
         echo '{"status": "ok", "message": "Subscriber updated successfully."}'
     else
         echo '{"status": "ok", "message": "PPPoE subscriber added successfully."}'
@@ -763,7 +1021,14 @@ if [ "$ACTION" = "del_user" ]; then
     require_post_method
     DEL_U=$(echo "$POST_DATA" | jq -r '.user // empty' 2>/dev/null)
     if [ -n "$DEL_U" ]; then
+        if ! pppoe_lock_acquire; then
+            echo '{"status":"error","message":"Subscriber database busy, please retry."}'
+            exit 0
+        fi
+        trap 'pppoe_lock_release' EXIT INT TERM
+        DEL_IP=$(pppoe_get_user_ip_from_files "$DEL_U")
         if ! pppoe_remove_user_from_file "$CHAP_SECRETS" "$DEL_U" || ! pppoe_remove_user_from_file "$PAP_SECRETS" "$DEL_U"; then
+            pppoe_lock_release
             echo '{"status":"error","message":"Unable to remove subscriber credentials"}'
             exit 0
         fi
@@ -772,6 +1037,8 @@ if [ "$ACTION" = "del_user" ]; then
                 jq --arg u "$DEL_U" 'del(.[$u])' "$SUBS_META" > "$tmp" && \
                 chmod 600 "$tmp" && mv "$tmp" "$SUBS_META" || rm -f "$tmp"
         fi
+        pppoe_lock_release
+        pppoe_kill_subscriber_pppd "$DEL_U" "$DEL_IP" >/dev/null 2>&1 || true
         echo '{"status": "ok", "message": "PPPoE user removed."}'
     else
         echo '{"status": "error", "message": "No user specified"}'

@@ -11,6 +11,7 @@ import { loadSslCertificateStatus } from './14-notifications-webhooks.js';
 import { customConfirm, showToast } from './18-firmware-backup.js';
 import { escapeHtml } from './21-wifi-radar-webui.js';
 import { fetchDeviceInfo } from './22-device-info-health.js';
+import { showCustomBodyModal } from './06-clients-dhcp.js';
 
 export async function fetchSecuritySettings() {
       try {
@@ -322,6 +323,24 @@ export function toggleAdbMoreMenu(e) {
 export function closeAdbMoreMenu() {
       const dd = document.getElementById('adbMoreMenuDropdown');
       const btn = document.getElementById('adbMoreMenuAction');
+      if (dd) dd.style.display = 'none';
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+
+export function toggleUsbWanMoreMenu(e) {
+      if (e) e.stopPropagation();
+      const dd = document.getElementById('usbWanMoreMenuDropdown');
+      const btn = document.getElementById('usbWanMoreMenuAction');
+      if (!dd) return;
+      const open = dd.style.display === 'none' || !dd.style.display;
+      dd.style.display = open ? 'block' : 'none';
+      if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      if (open) loadUsbVbusStatus();
+    }
+
+export function closeUsbWanMoreMenu() {
+      const dd = document.getElementById('usbWanMoreMenuDropdown');
+      const btn = document.getElementById('usbWanMoreMenuAction');
       if (dd) dd.style.display = 'none';
       if (btn) btn.setAttribute('aria-expanded', 'false');
     }
@@ -657,48 +676,61 @@ export async function toggleAdbUsbTethering(enabled, inputEl) {
       }
     }
 
+function _syncUsbVbusUi(data) {
+      if (!data || data.status !== 'ok') return;
+      const isOn = data.state !== 'off';
+      const kind = data.vbus_supported
+        ? `Hardware 5V VBUS (${data.gpios || 'GPIO'})`
+        : (data.method === 'port_power' ? 'xHCI Port Power' : `Port Power (${data.method || 'sysfs'})`);
+      const html = `<strong style="color:${isOn ? 'var(--mn-ok, #10b981)' : 'var(--mn-bad, #ef4444)'};">${isOn ? 'ON' : 'OFF'}</strong> &bull; ${escapeHtml(kind)}`;
+      ['usbVbusPowerToggle', 'usbWanTopVbusToggle'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.checked = isOn;
+      });
+      ['usbVbusPowerSub', 'usbWanTopVbusSub'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = html;
+      });
+    }
+
 export async function loadUsbVbusStatus() {
-      const tog = document.getElementById('usbVbusPowerToggle');
-      const sub = document.getElementById('usbVbusPowerSub');
-      if (!tog && !sub) return;
+      if (!document.getElementById('usbVbusPowerToggle') && !document.getElementById('usbVbusPowerSub') &&
+          !document.getElementById('usbWanTopVbusToggle') && !document.getElementById('usbWanTopVbusSub')) return;
       try {
         const res = await apiFetch('/cgi-bin/usb_wan?action=vbus_power&state=status');
         const data = await res.json().catch(() => ({}));
-        if (data && data.status === 'ok') {
-          const isOn = data.state !== 'off';
-          if (tog) tog.checked = isOn;
-          if (sub) {
-            const kind = data.vbus_supported ? `Hardware 5V VBUS (${data.gpios || 'GPIO'})` : `Port Power (${data.method || 'sysfs'})`;
-            sub.innerHTML = `<strong style="color:${isOn ? 'var(--mn-ok, #10b981)' : 'var(--mn-bad, #ef4444)'};">${isOn ? 'ON' : 'OFF'}</strong> &bull; ${escapeHtml(kind)}`;
-          }
-        }
+        if (data && data.status === 'ok') _syncUsbVbusUi(data);
       } catch (e) {}
     }
 
 export async function toggleUsbVbusPower(enabled, inputEl) {
       const wantOn = !!enabled;
-      const sub = document.getElementById('usbVbusPowerSub');
-      if (inputEl) inputEl.disabled = true;
-      showToast(wantOn ? 'Turning USB VBUS power ON...' : 'Turning USB VBUS power OFF...', wantOn ? 'info' : 'warning');
+      const toggles = ['usbVbusPowerToggle', 'usbWanTopVbusToggle'].map(id => document.getElementById(id)).filter(Boolean);
+      toggles.forEach(t => { t.disabled = true; });
+      if (inputEl && !toggles.includes(inputEl)) inputEl.disabled = true;
+      showToast(wantOn ? 'Turning USB power ON...' : 'Turning USB power OFF...', wantOn ? 'info' : 'warning');
       try {
         const res = await apiFetch(`/cgi-bin/usb_wan?action=vbus_power&state=${wantOn ? 'on' : 'off'}`, { method: 'POST' });
         const data = await res.json().catch(() => ({}));
         if (data && data.status === 'ok') {
-          const isOn = data.state !== 'off';
-          if (inputEl) inputEl.checked = isOn;
-          if (sub) {
-            const kind = data.vbus_supported ? `Hardware 5V VBUS (${data.gpios || 'GPIO'})` : `Port Power (${data.method || 'sysfs'})`;
-            sub.innerHTML = `<strong style="color:${isOn ? 'var(--mn-ok, #10b981)' : 'var(--mn-bad, #ef4444)'};">${isOn ? 'ON' : 'OFF'}</strong> &bull; ${escapeHtml(kind)}`;
-          }
-          showToast(data.message || `USB power turned ${isOn ? 'ON' : 'OFF'}`, 'success');
+          _syncUsbVbusUi(data);
+          showToast(data.message || `USB power turned ${data.state !== 'off' ? 'ON' : 'OFF'}`, 'success');
+          [1500, 4000].forEach(ms => setTimeout(() => {
+            if (window._currentSettingPage === 'acc-usb-wan' && typeof window.loadUsbWanConfig === 'function') {
+              window.loadUsbWanConfig({ silent: true });
+            }
+          }, ms));
         } else {
+          toggles.forEach(t => { t.checked = !wantOn; });
           if (inputEl) inputEl.checked = !wantOn;
           showToast((data && data.message) || 'USB power control failed', 'error');
         }
       } catch (e) {
+        toggles.forEach(t => { t.checked = !wantOn; });
         if (inputEl) inputEl.checked = !wantOn;
         showToast('USB power control failed: ' + (e.message || 'error'), 'error');
       } finally {
+        toggles.forEach(t => { t.disabled = false; });
         if (inputEl) inputEl.disabled = false;
       }
     }
@@ -919,6 +951,459 @@ export async function logoutSingleDevice(targetToken) {
       } catch (e) {
         console.error('logoutSingleDevice error', e);
       }
+    }
+
+function _fmtActBytes(n) {
+      const v = Number(n || 0);
+      if (v >= 1048576) return `${(v / 1048576).toFixed(1)} MB`;
+      if (v >= 1024) return `${(v / 1024).toFixed(1)} KB`;
+      return `${Math.max(0, Math.round(v))} B`;
+    }
+
+function _fmtActTime(tsMs) {
+      const d = new Date(Number(tsMs || Date.now()));
+      if (isNaN(d.getTime())) return '--:--:--';
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+    }
+
+function _shortActInfo(ev) {
+      const auth = String(ev.auth || 'guest');
+      if (auth === 'internal') return 'Router';
+      if (auth.startsWith('peer:')) return 'Mesh';
+      const who = auth === 'guest' ? 'Guest' : 'Logged in';
+      const ua = String(ev.ua || '');
+      if (/curl/i.test(ua)) return `${who} · curl`;
+      if (/python/i.test(ua)) return `${who} · python`;
+      if (/go-http-client/i.test(ua)) return `${who} · go`;
+      const dev = parseUserAgentSecurityDetails(ua);
+      const b = dev.browser && dev.browser !== 'Web Browser' ? dev.browser.split(' ')[0] : '';
+      return b ? `${who} · ${b}` : who;
+    }
+
+function _updateActLogFilterDot() {
+      const dot = document.getElementById('actLogSortFilterDot');
+      const sDot = document.getElementById('actLogSearchCollapsedDot');
+      const flt = S._actLogFilter || 'all';
+      const srt = S._actLogSort || 'newest';
+      const hidePolls = S._sessActHidePolls !== false;
+      const dirty = (flt !== 'all' || srt !== 'newest' || !hidePolls);
+      if (dot) dot.style.display = dirty ? 'inline-block' : 'none';
+      if (sDot) sDot.style.display = (S._actLogSearch || '').trim() ? 'inline-block' : 'none';
+    }
+
+const ACTLOG_PAGE_SIZE = 20;
+
+function _buildActLogRowHtml(ev) {
+      const st = Number(ev.status || 0);
+      const stCls = (st >= 500 || st === 404) ? 'is-err' : (st >= 400 ? 'is-warn' : 'is-ok');
+      const fullUrl = ev.query ? `${ev.path}?${ev.query}` : (ev.path || '/');
+      const isGuest = ev.auth === 'guest';
+      const info = _shortActInfo(ev);
+      const curTag = (S._actLogCurIp && ev.ip === S._actLogCurIp) ? 'You · ' : '';
+      return `
+        <div class="actlog-row">
+          <div class="actlog-top">
+            <div class="actlog-left">
+              <span class="actlog-ip">${escapeHtml(ev.ip || '--')}</span>
+              <span class="actlog-info${isGuest ? ' is-guest' : ''}">${escapeHtml(curTag + info)}</span>
+            </div>
+            <span class="actlog-time">${_fmtActTime(ev.ts)}</span>
+          </div>
+          <div class="actlog-url" title="${escapeHtml(fullUrl)}">${escapeHtml(fullUrl)}</div>
+          <div class="actlog-foot">
+            <span class="actlog-pill ${stCls}"><b>${escapeHtml(ev.method || 'GET')}</b><i>${st}</i></span>
+            <span class="actlog-meta">↑${_fmtActBytes(ev.bytes_in)} ↓${_fmtActBytes(ev.bytes_out)} &bull; ${Number(ev.dur_ms || 0)}ms</span>
+          </div>
+        </div>
+      `;
+    }
+
+function _getFilteredActLogList() {
+      const all = Array.isArray(S._actLogRawEvents) ? S._actLogRawEvents : [];
+      const q = String(S._actLogSearch || '').toLowerCase().trim();
+      const flt = S._actLogFilter || 'all';
+      const srt = S._actLogSort || 'newest';
+      const list = all.filter(ev => {
+        const st = Number(ev.status || 0);
+        if (flt === 'errors' && st < 400) return false;
+        if (flt === 'guest' && ev.auth !== 'guest') return false;
+        if (q) {
+          const hay = `${ev.ip || ''} ${ev.path || ''} ${ev.query || ''} ${ev.method || ''} ${st} ${ev.ua || ''} ${ev.auth || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      if (srt === 'oldest') list.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+      else if (srt === 'errors') list.sort((a, b) => ((b.status >= 400) - (a.status >= 400)) || ((b.ts || 0) - (a.ts || 0)));
+      else if (srt === 'ip') list.sort((a, b) => String(a.ip || '').localeCompare(String(b.ip || '')) || ((b.ts || 0) - (a.ts || 0)));
+      else if (srt === 'bytes') list.sort((a, b) => ((b.bytes_out || 0) + (b.bytes_in || 0)) - ((a.bytes_out || 0) + (a.bytes_in || 0)));
+      else list.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+      return list;
+    }
+
+function _updateActLogMoreHint(shown, total) {
+      const hint = document.getElementById('actLogLoadMoreHint');
+      if (!hint) return;
+      if (!total || shown >= total) {
+        hint.style.display = total > ACTLOG_PAGE_SIZE ? 'block' : 'none';
+        hint.textContent = total > ACTLOG_PAGE_SIZE ? `All ${total} logs loaded (RAM-only)` : '';
+      } else {
+        hint.style.display = 'block';
+        hint.textContent = `Showing ${shown} of ${total} · Scroll down for more`;
+      }
+    }
+
+function _renderActLogFlatList(resetPage = false) {
+      const wrap = document.getElementById('actLogFlatList');
+      const hdr = document.getElementById('actLogListHdr');
+      if (!wrap) return;
+      if (resetPage) S._actLogVisibleCount = ACTLOG_PAGE_SIZE;
+      if (!S._actLogVisibleCount || S._actLogVisibleCount < ACTLOG_PAGE_SIZE) S._actLogVisibleCount = ACTLOG_PAGE_SIZE;
+
+      const list = _getFilteredActLogList();
+      S._actLogFilteredCache = list;
+      const hidePolls = S._sessActHidePolls !== false;
+      const menuLbl = document.getElementById('actLogHidePollsMenuLbl');
+      if (menuLbl) menuLbl.textContent = hidePolls ? 'Show Polling' : 'Hide Polling';
+      const menuTog = document.getElementById('actLogMenuTrackToggle');
+      if (menuTog) menuTog.checked = !!S._actLogEnabled;
+
+      if (hdr) {
+        const kb = ((Number(S._actLogUsedBytes || 0)) / 1024).toFixed(1);
+        hdr.textContent = S._actLogEnabled
+          ? `Live Requests (${list.length}) · ${kb}/64 KB RAM`
+          : 'Activity Log (Off)';
+      }
+      _updateActLogFilterDot();
+
+      const q = String(S._actLogSearch || '').toLowerCase().trim();
+      const flt = S._actLogFilter || 'all';
+      const srt = S._actLogSort || 'newest';
+      const sig = `${S._actLogEnabled ? 1 : 0}|${flt}|${srt}|${q}|${hidePolls ? 1 : 0}|${list.length}|${list[0]?.ts || 0}|${list[0]?.path || ''}|${S._actLogVisibleCount}`;
+      if (!resetPage && S._actLogLastSig === sig) return;
+      S._actLogLastSig = sig;
+
+      if (!list.length) {
+        _updateActLogMoreHint(0, 0);
+        if (!S._actLogEnabled) {
+          wrap.innerHTML = `<div class="actlog-empty"><span>Activity Log is turned off (0 RAM / 0 flash used).</span><button type="button" class="actlog-enable-btn" onclick="toggleSessionActivityTracking(true)">Enable Activity Log</button></div>`;
+        } else {
+          const msg = (q || flt !== 'all') ? 'No logs match your search or filter.' : 'No requests captured yet.';
+          wrap.innerHTML = `<div class="actlog-empty">${escapeHtml(msg)}</div>`;
+        }
+        return;
+      }
+
+      const sliceEnd = Math.min(list.length, S._actLogVisibleCount);
+      wrap.innerHTML = list.slice(0, sliceEnd).map(_buildActLogRowHtml).join('');
+      S._actLogRenderedCount = sliceEnd;
+      _updateActLogMoreHint(sliceEnd, list.length);
+    }
+
+function _appendNextActLogPage() {
+      const wrap = document.getElementById('actLogFlatList');
+      const list = S._actLogFilteredCache;
+      if (!wrap || !Array.isArray(list) || !list.length) return;
+      const shown = Number(S._actLogRenderedCount || 0);
+      if (shown >= list.length) return;
+      const nextEnd = Math.min(list.length, shown + ACTLOG_PAGE_SIZE);
+      const chunkHtml = list.slice(shown, nextEnd).map(_buildActLogRowHtml).join('');
+      wrap.insertAdjacentHTML('beforeend', chunkHtml);
+      S._actLogRenderedCount = nextEnd;
+      S._actLogVisibleCount = nextEnd;
+      S._actLogLastSig = `${S._actLogLastSig.split('|').slice(0, 8).join('|')}|${nextEnd}`;
+      _updateActLogMoreHint(nextEnd, list.length);
+    }
+
+function _onActLogScrollCheck() {
+      if (window._currentSettingPage !== 'acc-activity-log' || S._actLogScrollRaf) return;
+      S._actLogScrollRaf = requestAnimationFrame(() => {
+        S._actLogScrollRaf = 0;
+        const tabEl = document.getElementById('tabSettings');
+        const useTab = tabEl && getComputedStyle(tabEl).overflowY === 'auto' && tabEl.scrollHeight > tabEl.clientHeight + 40;
+        const dist = useTab
+          ? (tabEl.scrollHeight - (tabEl.scrollTop + tabEl.clientHeight))
+          : (document.documentElement.scrollHeight - (window.scrollY + window.innerHeight));
+        if (dist < 220) _appendNextActLogPage();
+      });
+    }
+
+function _bindActLogScroll() {
+      if (S._actLogScrollBound) return;
+      S._actLogScrollBound = true;
+      window.addEventListener('scroll', _onActLogScrollCheck, { passive: true });
+      const tabEl = document.getElementById('tabSettings');
+      if (tabEl) tabEl.addEventListener('scroll', _onActLogScrollCheck, { passive: true });
+    }
+
+function _unbindActLogScroll() {
+      if (!S._actLogScrollBound) return;
+      S._actLogScrollBound = false;
+      window.removeEventListener('scroll', _onActLogScrollCheck);
+      const tabEl = document.getElementById('tabSettings');
+      if (tabEl) tabEl.removeEventListener('scroll', _onActLogScrollCheck);
+    }
+
+export async function fetchSessionActivity(force = false) {
+      const wrap = document.getElementById('actLogFlatList');
+      if (!wrap) return;
+      if (force) S._actLogLastSig = '';
+      const hidePolls = S._sessActHidePolls !== false;
+      try {
+        const qs = new URLSearchParams({ limit: '300', hide_polls: hidePolls ? '1' : '0' });
+        const res = await apiFetch('/api/sessions/activity?' + qs.toString());
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const d = await res.json();
+        S._actLogEnabled = !!d.enabled;
+        S._actLogUsedBytes = Number(d.used_bytes || 0);
+        S._actLogCurIp = String(d.current_ip || '');
+        S._actLogRawEvents = Array.isArray(d.events) ? d.events : [];
+        const menuTog = document.getElementById('actLogMenuTrackToggle');
+        if (menuTog) menuTog.checked = S._actLogEnabled;
+        _renderActLogFlatList(false);
+        return d;
+      } catch (e) {
+        if (force || !Array.isArray(S._actLogRawEvents) || !S._actLogRawEvents.length) {
+          wrap.innerHTML = `<div class="actlog-empty">Unable to load logs (${escapeHtml(e.message || 'error')})</div>`;
+        }
+        return null;
+      }
+    }
+
+export function startActLogLivePoll() {
+      stopActLogLivePoll();
+      S._actLogVisibleCount = ACTLOG_PAGE_SIZE;
+      S._actLogRenderedCount = 0;
+      _bindActLogScroll();
+      fetchSessionActivity(true).then(async (d) => {
+        if (window._currentSettingPage !== 'acc-activity-log') return;
+        if (d && !d.enabled && !S._actLogPromptedThisOpen) {
+          S._actLogPromptedThisOpen = true;
+          const ok = await customConfirm(
+            'Activity Log is off by default to keep the router light. Turn on live RAM-only tracking (max 64 KB / 300 logs, 0 flash wear) to see which IPs open router links?',
+            'Enable Activity Log?',
+            'Enable',
+            false
+          );
+          if (ok) await toggleSessionActivityTracking(true);
+        }
+      });
+      S._actLogPollTimer = setInterval(() => {
+        if (window._currentSettingPage !== 'acc-activity-log' || document.hidden || !S._actLogEnabled) return;
+        fetchSessionActivity(false);
+      }, 2500);
+    }
+
+export function stopActLogLivePoll() {
+      if (S._actLogPollTimer) {
+        clearInterval(S._actLogPollTimer);
+        S._actLogPollTimer = null;
+      }
+      _unbindActLogScroll();
+      S._actLogPromptedThisOpen = false;
+    }
+
+export async function toggleSessionActivityTracking(enabled) {
+      try {
+        const res = await apiFetch('/api/sessions/activity', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'toggle', enabled: !!enabled })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        S._actLogEnabled = !!enabled;
+        const menuTog = document.getElementById('actLogMenuTrackToggle');
+        if (menuTog) menuTog.checked = !!enabled;
+        showToast(enabled ? 'Activity tracking enabled' : 'Activity tracking disabled', 'info');
+        fetchSessionActivity(true);
+      } catch (e) {
+        showToast('Failed to update tracking: ' + (e.message || e), 'error');
+      }
+    }
+
+export async function clearSessionActivity() {
+      if (!(await customConfirm('Clear all Activity Log entries from RAM?', 'Clear Logs', 'Clear', true))) return;
+      try {
+        const res = await apiFetch('/api/sessions/activity', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'clear' })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        S._actLogRawEvents = [];
+        S._actLogFilteredCache = [];
+        S._actLogVisibleCount = ACTLOG_PAGE_SIZE;
+        S._actLogRenderedCount = 0;
+        S._actLogLastSig = '';
+        showToast('Activity logs cleared', 'success');
+        fetchSessionActivity(true);
+      } catch (e) {
+        showToast('Failed to clear logs: ' + (e.message || e), 'error');
+      }
+    }
+
+export function exportActLogCsv() {
+      const list = _getFilteredActLogList();
+      if (!list.length) {
+        showToast('No activity logs to export', 'info');
+        return;
+      }
+      const csvCell = (val) => {
+        let s = String(val ?? '');
+        if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        return `"${s.replace(/"/g, '""')}"`;
+      };
+      const lines = ['Time,IP,Auth,Method,Status,URL,BytesIn,BytesOut,DurationMs,UserAgent'];
+      for (const ev of list) {
+        const tsStr = ev.ts ? new Date(Number(ev.ts)).toISOString() : '';
+        const fullUrl = ev.query ? `${ev.path}?${ev.query}` : (ev.path || '/');
+        lines.push([
+          tsStr, ev.ip || '', ev.auth || 'guest', ev.method || 'GET', ev.status || 0,
+          fullUrl, ev.bytes_in || 0, ev.bytes_out || 0, ev.dur_ms || 0, ev.ua || ''
+        ].map(csvCell).join(','));
+      }
+      const blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `maxnet-activity-log-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(`Exported ${list.length} logs to CSV`, 'success');
+    }
+
+export function toggleSessionActivityHidePolls() {
+      S._sessActHidePolls = (S._sessActHidePolls === false);
+      S._actLogLastSig = '';
+      S._actLogVisibleCount = ACTLOG_PAGE_SIZE;
+      fetchSessionActivity(true);
+    }
+
+export function onSearchActLog(val) {
+      S._actLogSearch = String(val || '');
+      const clr = document.getElementById('actLogSearchClearBtn');
+      if (clr) clr.style.display = S._actLogSearch.trim() ? 'inline-flex' : 'none';
+      _renderActLogFlatList(true);
+    }
+
+export function clearActLogSearch() {
+      const inp = document.getElementById('actLogSearchInput');
+      if (inp) {
+        inp.value = '';
+        onSearchActLog('');
+        inp.focus();
+      }
+    }
+
+export function expandActLogTopSearch() {
+      const bar = document.getElementById('settingsSubnavBar');
+      const wrap = document.getElementById('actLogTopSearchWrap');
+      const inp = document.getElementById('actLogSearchInput');
+      if (!bar || !wrap) return;
+      window._actLogSearchOpen = true;
+      bar.classList.add('tr-search-expanded');
+      wrap.style.display = 'flex';
+      if (!window.location.hash.includes('&search=1')) {
+        try {
+          history.pushState({ tab: 'settings', page: 'actlog-search', settingId: 'acc-activity-log' }, '', '#setting=acc-activity-log&search=1');
+        } catch (e) {}
+      }
+      if (inp) setTimeout(() => { try { inp.focus(); } catch (e) {} }, 20);
+    }
+
+export function collapseActLogTopSearch(silent = false, fromPopstate = false) {
+      const bar = document.getElementById('settingsSubnavBar');
+      const wrap = document.getElementById('actLogTopSearchWrap');
+      const inp = document.getElementById('actLogSearchInput');
+      const wasOpen = !!window._actLogSearchOpen;
+      window._actLogSearchOpen = false;
+      if (bar && !window._topoSearchOpen && !window._trafficSearchOpen && !window._notifSearchOpen && !window._dhcpSearchOpen && !window._svcSearchOpen && !window._pkgSearchOpen) {
+        bar.classList.remove('tr-search-expanded');
+      }
+      if (wrap) wrap.style.display = 'none';
+      if (!fromPopstate && window.location.hash.includes('&search=1') && window._currentSettingPage === 'acc-activity-log') {
+        try {
+          if (history.state && history.state.page === 'actlog-search') history.back();
+          else history.replaceState({ tab: 'settings', page: 'setting-detail', settingId: 'acc-activity-log' }, '', '#setting=acc-activity-log');
+        } catch (e) {}
+      }
+      if (!silent && inp && inp.value) {
+        inp.value = '';
+        onSearchActLog('');
+      } else if (!silent && wasOpen) {
+        _renderActLogFlatList(false);
+      }
+    }
+
+export function toggleActLogMoreMenu(e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      const dd = document.getElementById('actLogMoreMenuDropdown');
+      const btn = document.getElementById('actLogMoreMenuAction');
+      if (!dd) return;
+      const open = dd.style.display === 'none' || !dd.style.display;
+      dd.style.display = open ? 'flex' : 'none';
+      if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
+export function closeActLogMoreMenu() {
+      const dd = document.getElementById('actLogMoreMenuDropdown');
+      const btn = document.getElementById('actLogMoreMenuAction');
+      if (dd) dd.style.display = 'none';
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+
+if (typeof document !== 'undefined' && !window._actLogOutsideBound) {
+      window._actLogOutsideBound = true;
+      document.addEventListener('click', (e) => {
+        const wrap = document.getElementById('actLogMoreMenuWrap');
+        if (wrap && !wrap.contains(e.target)) closeActLogMoreMenu();
+      });
+    }
+
+export function setActLogFilter(flt) {
+      S._actLogFilter = flt || 'all';
+      _renderActLogFlatList(true);
+    }
+
+export function setActLogSort(srt) {
+      S._actLogSort = srt || 'newest';
+      _renderActLogFlatList(true);
+    }
+
+export function openActLogSortModal() {
+      const curF = S._actLogFilter || 'all';
+      const curS = S._actLogSort || 'newest';
+      const filters = [
+        { k: 'all', lbl: 'All Requests' },
+        { k: 'errors', lbl: 'Errors Only (400+)' },
+        { k: 'guest', lbl: 'Guest / Unauth Only' }
+      ];
+      const sorts = [
+        { k: 'newest', lbl: 'Newest First (Live)' },
+        { k: 'oldest', lbl: 'Oldest First' },
+        { k: 'errors', lbl: 'Errors First' },
+        { k: 'ip', lbl: 'By IP Address' },
+        { k: 'bytes', lbl: 'Largest Data' }
+      ];
+      const bodyHtml = `
+        <div style="display:flex; flex-direction:column; gap:14px;">
+          <div>
+            <div style="font-size:11px; font-weight:700; color:var(--text-dim); text-transform:uppercase; margin-bottom:8px;">Show Logs</div>
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              ${filters.map(f => `<button type="button" class="mn-sort-opt ${curF === f.k ? 'active' : ''}" onclick="setActLogFilter('${f.k}'); closeSettingModal();"><span>${escapeHtml(f.lbl)}</span><span>${curF === f.k ? '&#10003;' : ''}</span></button>`).join('')}
+            </div>
+          </div>
+          <div>
+            <div style="font-size:11px; font-weight:700; color:var(--text-dim); text-transform:uppercase; margin-bottom:8px;">Sort Order</div>
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              ${sorts.map(s => `<button type="button" class="mn-sort-opt ${curS === s.k ? 'active' : ''}" onclick="setActLogSort('${s.k}'); closeSettingModal();"><span>${escapeHtml(s.lbl)}</span><span>${curS === s.k ? '&#10003;' : ''}</span></button>`).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+      showCustomBodyModal('Filter & Sort Logs', 'Choose which requests appear and their order.', bodyHtml, 'act_log_sort_filter');
     }
 
 export async function logoutOtherDevices() {

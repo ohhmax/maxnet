@@ -157,6 +157,31 @@ func buildDNSBlockedReply(req []byte, qend int, qtype uint16, sinkIP net.IP) []b
 	return resp
 }
 
+// buildDNSServfailReply returns a SERVFAIL DNS response when upstream forwarding fails or times out.
+func buildDNSServfailReply(req []byte, qend int) []byte {
+	if len(req) < 12 {
+		return nil
+	}
+	end := qend
+	if end < 12 || end > len(req) {
+		end = 12
+	}
+	resp := make([]byte, end)
+	copy(resp, req[:end])
+	rd := req[2] & 0x01
+	resp[2] = 0x80 | rd
+	resp[3] = 0x82 // RA=1, RCODE=2 (SERVFAIL)
+	if end == 12 {
+		binary.BigEndian.PutUint16(resp[4:6], 0)
+	} else {
+		binary.BigEndian.PutUint16(resp[4:6], 1)
+	}
+	binary.BigEndian.PutUint16(resp[6:8], 0)
+	binary.BigEndian.PutUint16(resp[8:10], 0)
+	binary.BigEndian.PutUint16(resp[10:12], 0)
+	return resp
+}
+
 func forwardDNSUDP(pkt []byte) ([]byte, error) {
 	c, err := net.DialTimeout("udp", "127.0.0.1:53", 1200*time.Millisecond)
 	if err != nil {
@@ -272,25 +297,40 @@ func startDaypartDNSFilter() {
 				go func(c net.Conn) {
 					defer func() { <-dnsSem }()
 					defer c.Close()
-					_ = c.SetDeadline(time.Now().Add(3 * time.Second))
-					lenBuf := make([]byte, 2)
-					if _, err := io.ReadFull(c, lenBuf); err != nil {
-						return
-					}
-					qlen := int(binary.BigEndian.Uint16(lenBuf))
-					if qlen < 12 || qlen > 4096 {
-						return
-					}
-					query := make([]byte, qlen)
-					if _, err := io.ReadFull(c, query); err != nil {
-						return
-					}
+					connDeadline := time.Now().Add(10 * time.Second)
 					srcIP := clientHostOnly(c.RemoteAddr().String())
-					reply := handleDaypartDNSQuery(query, srcIP, true)
-					if len(reply) > 0 {
-						binary.BigEndian.PutUint16(lenBuf, uint16(len(reply)))
-						_, _ = c.Write(lenBuf)
-						_, _ = c.Write(reply)
+					lenBuf := make([]byte, 2)
+					for qNum := 0; qNum < 32; qNum++ {
+						now := time.Now()
+						if !now.Before(connDeadline) {
+							return
+						}
+						stepDeadline := now.Add(3 * time.Second)
+						if stepDeadline.After(connDeadline) {
+							stepDeadline = connDeadline
+						}
+						_ = c.SetDeadline(stepDeadline)
+						if _, err := io.ReadFull(c, lenBuf); err != nil {
+							return
+						}
+						qlen := int(binary.BigEndian.Uint16(lenBuf))
+						if qlen < 12 || qlen > 4096 {
+							return
+						}
+						query := make([]byte, qlen)
+						if _, err := io.ReadFull(c, query); err != nil {
+							return
+						}
+						reply := handleDaypartDNSQuery(query, srcIP, true)
+						if len(reply) > 0 {
+							binary.BigEndian.PutUint16(lenBuf, uint16(len(reply)))
+							if _, err := c.Write(lenBuf); err != nil {
+								return
+							}
+							if _, err := c.Write(reply); err != nil {
+								return
+							}
+						}
 					}
 				}(conn)
 			default:
@@ -333,7 +373,7 @@ func handleDaypartDNSQuery(query []byte, srcIP string, isTCP bool) []byte {
 		resp, err = forwardDNSUDP(query)
 	}
 	if err != nil {
-		return nil
+		return buildDNSServfailReply(query, qend)
 	}
 	return resp
 }

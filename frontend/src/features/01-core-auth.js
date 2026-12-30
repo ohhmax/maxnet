@@ -284,7 +284,7 @@ export async function fetchPublicHealthSnapshot() {
         const ct = res.headers.get("content-type") || "";
         if (!ct.includes("json")) return;
         const data = await res.json();
-        if (data && data.status === 'ok') {
+        if (data && (data.brand === 'MAXNET' || data.status === 'ok' || data.hostname || data.firmware)) {
           const host = data.hostname || (data.router && data.router.hostname) || 'MAXNET';
           const firmware = String(data.firmware || '').trim();
           if (firmware && firmware.toLowerCase() !== 'unknown') {
@@ -313,6 +313,7 @@ export async function fetchPublicHealthSnapshot() {
 export function stopAllPanelPolls(exceptId = '') {
       if (exceptId !== 'acc-diag-output' && typeof stopDiagExecution === 'function') stopDiagExecution();
       if (exceptId !== 'acc-logs' && typeof stopLogAutoRefresh === 'function') stopLogAutoRefresh();
+      if (exceptId !== 'acc-activity-log' && typeof stopActLogLivePoll === 'function') stopActLogLivePoll();
       if (exceptId !== 'acc-services' && typeof stopServicesLivePoll === 'function') stopServicesLivePoll();
       if (exceptId !== 'acc-packages' && typeof stopPkgProgressPolling === 'function') stopPkgProgressPolling();
       if (exceptId !== 'acc-cloudflare' && typeof stopCfLivePoll === 'function') stopCfLivePoll();
@@ -322,6 +323,7 @@ export function stopAllPanelPolls(exceptId = '') {
       if (exceptId !== 'acc-repeater' && typeof stopRepeaterStatusPolling === 'function') stopRepeaterStatusPolling();
       if (exceptId !== 'acc-sys-info' && typeof stopHealthHistoryPoll === 'function') stopHealthHistoryPoll();
       if (exceptId !== 'acc-sys-info' && typeof stopHardwarePoll === 'function') stopHardwarePoll();
+      if (exceptId !== 'acc-usb-wan' && typeof window.stopUsbWanLiveWatch === 'function') window.stopUsbWanLiveWatch();
       if (exceptId !== 'acc-live-traffic' && exceptId !== 'acc-wifi' && exceptId !== 'acc-sys-info' && typeof stopSettingsObsPoll === 'function') stopSettingsObsPoll();
       if (exceptId !== 'acc-live-traffic' || window._trafficSubTab !== 'map') stopObsGlobe();
       if (typeof stopObservatoryPoll === 'function') stopObservatoryPoll();

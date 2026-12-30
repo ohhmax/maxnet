@@ -375,12 +375,33 @@ LOCAL_TIME=$(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)
 HOSTNAME=$(cat /proc/sys/kernel/hostname 2>/dev/null || echo "MAXNET")
 MAXNET_VER=""
 MAXNET_BUILD=""
+MAXNET_TAG=""
+MAXNET_CHANNEL=""
+MAXNET_BUILD_TS=""
 if [ -f /etc/maxnet_version ]; then
     MAXNET_VER=$(sed -n 's/^VERSION=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+-')
     MAXNET_BUILD=$(sed -n 's/^BUILD=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -d ' \r\n"' | tr -d "'" | sed 's/[^0-9].*//')
+    MAXNET_TAG=$(sed -n 's/^TAG=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+-')
+    MAXNET_CHANNEL=$(sed -n 's/^CHANNEL=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9_-')
+    MAXNET_BUILD_TS=$(sed -n 's/^BUILD_TIMESTAMP=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | tr -d '\r"')
 fi
 [ -z "$MAXNET_VER" ] && MAXNET_VER=$(grep -Eo 'v[0-9]+\.[0-9.]+' /etc/banner 2>/dev/null | head -n 1 | tr -cd 'A-Za-z0-9._+-')
 [ -z "$MAXNET_BUILD" ] && MAXNET_BUILD=$(grep -o '#[0-9]*' /etc/banner 2>/dev/null | tr -cd '0-9' | head -n 1)
+
+OPENWRT_REL=""
+OPENWRT_TARGET=""
+OPENWRT_ARCH=""
+if [ -f /etc/openwrt_release ]; then
+    OPENWRT_REL=$(sed -n 's/^DISTRIB_RELEASE=//p' /etc/openwrt_release 2>/dev/null | head -n 1 | tr -d "'\"\r")
+    OPENWRT_TARGET=$(sed -n 's/^DISTRIB_TARGET=//p' /etc/openwrt_release 2>/dev/null | head -n 1 | tr -d "'\"\r")
+    OPENWRT_ARCH=$(sed -n 's/^DISTRIB_ARCH=//p' /etc/openwrt_release 2>/dev/null | head -n 1 | tr -d "'\"\r")
+fi
+
+PLATFORM_FAMILY=""
+case "$BOARD $COMPAT" in
+  *mt7986*|*filogic*|*jidu6801*|*jidu6401*|*jidu6601*|*jidu6701*|*jidu6201*|*jidu6101*|*jidu6j01*) PLATFORM_FAMILY="MediaTek" ;;
+  *ipq95*|*qualcommbe*|*jidu6911*|*jidu6811*|*jidu6j11*|*jidu6111*|*jidu6411*|*jidu6611*|*jidu6711*|*al02*) PLATFORM_FAMILY="Qualcomm" ;;
+esac
 
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 SOC_CODE=$(type get_maxnet_soc_code >/dev/null 2>&1 && get_maxnet_soc_code || echo "X")
@@ -390,16 +411,24 @@ MAC4=$(type get_maxnet_mac4 >/dev/null 2>&1 && get_maxnet_mac4 || echo "")
 SYSTEM_JSON=$(jq -cn \
     --arg host "${HOSTNAME:-maxnet}" \
     --arg model "${MODEL:-MAXNET AX6000 Gateway}" \
+    --arg board_name "${BOARD:-}" \
     --arg kernel "${KERNEL:-Linux 6.18}" \
     --arg mver "${MAXNET_VER:-}" \
     --arg mbld "${MAXNET_BUILD:-}" \
+    --arg mtag "${MAXNET_TAG:-}" \
+    --arg mchan "${MAXNET_CHANNEL:-}" \
+    --arg mbt "${MAXNET_BUILD_TS:-}" \
+    --arg ow_rel "${OPENWRT_REL:-}" \
+    --arg ow_tgt "${OPENWRT_TARGET:-}" \
+    --arg ow_arch "${OPENWRT_ARCH:-}" \
+    --arg plat "${PLATFORM_FAMILY:-}" \
     --arg soc_code "$SOC_CODE" \
     --arg base_mac "$BASE_MAC" \
     --arg mac4 "$MAC4" \
     --argjson upsec "${UPTIME_SEC:-0}" \
     --arg upstr "${UPTIME_STR:-0d 0h 0m}" \
     --arg ltime "${LOCAL_TIME:-}" \
-    '{hostname:$host, model:$model, kernel:$kernel, maxnet_version:$mver, maxnet_build:$mbld, soc_code:$soc_code, base_mac:$base_mac, mac4:$mac4, uptime_seconds:$upsec, uptime_str:$upstr, local_time:$ltime}')
+    '{hostname:$host, model:$model, board_name:$board_name, kernel:$kernel, maxnet_version:$mver, maxnet_build:$mbld, maxnet_tag:$mtag, maxnet_channel:$mchan, maxnet_build_timestamp:$mbt, openwrt_release:$ow_rel, openwrt_target:$ow_tgt, openwrt_arch:$ow_arch, platform_family:$plat, soc_code:$soc_code, base_mac:$base_mac, mac4:$mac4, uptime_seconds:$upsec, uptime_str:$upstr, local_time:$ltime}')
 
 CPU_JSON=$(jq -cn \
     --arg model "${CPU_NAME:-ARMv8}" \

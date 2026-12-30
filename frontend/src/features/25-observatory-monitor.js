@@ -2561,10 +2561,13 @@ export function applyMainPageMode() {
       if (typeof applyDashboardMode === 'function') applyDashboardMode(curMode);
       if (typeof syncTopoDisplayToggles === 'function') syncTopoDisplayToggles();
       window.scrollTo(0, 0);
-      S._topoZoom = 1.0;
-      S._topoPanX = 0;
-      S._topoPanY = 0;
-      window._topoUserInteracted = false;
+      if (window._lastAppliedMainPageMode !== curMode) {
+        window._lastAppliedMainPageMode = curMode;
+        S._topoZoom = 1.0;
+        S._topoPanX = 0;
+        S._topoPanY = 0;
+        window._topoUserInteracted = false;
+      }
       if (!isCustom) {
         requestAnimationFrame(() => {
           if (typeof buildUsbBwSvg === 'function') buildUsbBwSvg();

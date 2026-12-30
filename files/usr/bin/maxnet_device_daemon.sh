@@ -673,7 +673,13 @@ echo "$lvl|$temp|$sim_st|$oper|$net"
         safe_ser=$(json_escape "$ser")
         safe_oper=$(json_escape "$dev_operator")
 
-        item="{\"bus\":\"$b\",\"port\":$port,\"slot\":$slot,\"serial\":\"$safe_ser\",\"brand\":\"$brand\",\"model\":\"$safe_model\",\"raw_model\":\"$safe_prod\",\"manufacturer\":\"$safe_mfg\",\"hostname\":\"$hostname\",\"virtual_ip\":\"$virt_ip\",\"adb_connect\":\"$adb_connect\",\"status\":\"online\",\"status_color\":\"green\",\"last_seen_sec\":0,\"speed_mbps\":$spd,\"standard\":\"$std\",\"color\":\"$color\",\"is_wan\":$has_internet,\"ip\":\"$virt_ip\",\"dhcp_ip\":\"$real_ip\",\"lan_ip\":\"$router_lan_ip\",\"adb_enabled\":$adb_ok,\"adb_status\":\"$adb_st\",\"has_sim\":$dev_has_sim,\"operator\":\"$safe_oper\",\"network\":\"$dev_net_type\",\"band\":\"$dev_band\",\"battery_pct\":$dev_battery_pct,\"battery_temp_c\":${dev_battery_temp:-null},\"device_type\":\"$dev_type\",\"has_tethering\":$has_tether,\"has_adb\":$has_adb_detected,\"has_mtp\":$has_mtp,\"has_storage\":$has_storage,\"has_internet\":$has_internet,\"internet_status\":\"$internet_status\",\"net_interface\":\"$net_if\",\"mounted\":$cur_mounted,\"smb_running\":$cur_smb_running,\"mount_point\":\"$cur_mount_point\",\"total_space\":\"$cur_total\",\"free_space\":\"$cur_free\",\"share_path\":\"$safe_share\"}"
+        net_link_spd=0
+        if [ -n "$net_if" ] && [ -r "/sys/class/net/$net_if/speed" ]; then
+            _nls=$(cat "/sys/class/net/$net_if/speed" 2>/dev/null | tr -cd '0-9-')
+            case "$_nls" in ''|'-1'|*[!0-9]*) net_link_spd=0 ;; *) net_link_spd="$_nls" ;; esac
+        fi
+
+        item="{\"bus\":\"$b\",\"port\":$port,\"slot\":$slot,\"serial\":\"$safe_ser\",\"brand\":\"$brand\",\"model\":\"$safe_model\",\"raw_model\":\"$safe_prod\",\"manufacturer\":\"$safe_mfg\",\"hostname\":\"$hostname\",\"virtual_ip\":\"$virt_ip\",\"adb_connect\":\"$adb_connect\",\"status\":\"online\",\"status_color\":\"green\",\"last_seen_sec\":0,\"speed_mbps\":$spd,\"bus_speed_mbps\":$spd,\"link_speed_mbps\":$net_link_spd,\"standard\":\"$std\",\"color\":\"$color\",\"is_wan\":$has_internet,\"ip\":\"$virt_ip\",\"dhcp_ip\":\"$real_ip\",\"lan_ip\":\"$router_lan_ip\",\"adb_enabled\":$adb_ok,\"adb_status\":\"$adb_st\",\"has_sim\":$dev_has_sim,\"operator\":\"$safe_oper\",\"network\":\"$dev_net_type\",\"band\":\"$dev_band\",\"battery_pct\":$dev_battery_pct,\"battery_temp_c\":${dev_battery_temp:-null},\"device_type\":\"$dev_type\",\"has_tethering\":$has_tether,\"has_adb\":$has_adb_detected,\"has_mtp\":$has_mtp,\"has_storage\":$has_storage,\"has_internet\":$has_internet,\"internet_status\":\"$internet_status\",\"net_interface\":\"$net_if\",\"mounted\":$cur_mounted,\"smb_running\":$cur_smb_running,\"mount_point\":\"$cur_mount_point\",\"total_space\":\"$cur_total\",\"free_space\":\"$cur_free\",\"share_path\":\"$safe_share\"}"
 
         [ "$first" -eq 0 ] && DEVICE_LIST_JSON="$DEVICE_LIST_JSON,"
         DEVICE_LIST_JSON="$DEVICE_LIST_JSON$item"

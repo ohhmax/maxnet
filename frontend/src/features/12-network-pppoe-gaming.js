@@ -1334,9 +1334,173 @@ function _gsGrade(s) {
       return 'Bad';
     }
 
+function _getGsTestSource() {
+      const v = S._gsTestSource || (() => { try { return localStorage.getItem('maxnet_gs_source'); } catch (e) { return 'router'; } })();
+      return v === 'device' ? 'device' : 'router';
+    }
+
+function _getGsTestDepth() {
+      const v = S._gsTestDepth || (() => { try { return localStorage.getItem('maxnet_gs_depth'); } catch (e) { return 'fast'; } })();
+      return v === 'deep' ? 'deep' : 'fast';
+    }
+
+function _syncGsOptionUI() {
+      const src = _getGsTestSource();
+      const dep = _getGsTestDepth();
+      document.querySelectorAll('#gsSourceBar .adv-mode-btn').forEach(btn => {
+        btn.classList.toggle('is-active', btn.getAttribute('data-gs-source') === src);
+      });
+      document.querySelectorAll('#gsDepthBar .adv-mode-btn').forEach(btn => {
+        btn.classList.toggle('is-active', btn.getAttribute('data-gs-depth') === dep);
+      });
+      const hintEl = document.getElementById('gsTestHint');
+      if (hintEl && !S._gsTestBusy) {
+        const srcLbl = src === 'device' ? 'This Device' : 'Router WAN';
+        const durLbl = dep === 'deep' ? 'Deep (~18s, multi-stream)' : 'Fast (~6s)';
+        hintEl.textContent = `${srcLbl} · ${durLbl}`;
+      }
+    }
+
+function _calcPingStats(samples, sentCount) {
+      const valid = samples.filter(v => Number.isFinite(v) && v > 0);
+      const sent = Math.max(sentCount || valid.length, valid.length);
+      const lossPct = sent > 0 ? Math.max(0, Math.min(100, ((sent - valid.length) / sent) * 100)) : 100;
+      if (!valid.length) return { count: 0, loss_pct: 100, min_ms: 0, avg_ms: 0, p50_ms: 0, p95_ms: 0, max_ms: 0, rfc3550_jitter_ms: 0, samples: [] };
+      const sorted = [...valid].sort((a, b) => a - b);
+      const sum = valid.reduce((a, b) => a + b, 0);
+      let rfcj = 0;
+      for (let i = 1; i < valid.length; i++) {
+        const d = Math.abs(valid[i] - valid[i - 1]);
+        rfcj += (d - rfcj) / 16;
+      }
+      const p50 = sorted[Math.floor((sorted.length - 1) / 2)];
+      const p95 = sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.95))];
+      return {
+        count: valid.length, loss_pct: Number(lossPct.toFixed(1)),
+        min_ms: sorted[0], avg_ms: sum / valid.length, p50_ms: p50, p95_ms: p95, max_ms: sorted[sorted.length - 1],
+        rfc3550_jitter_ms: rfcj, samples: valid
+      };
+    }
+
+async function _runDevicePingProbe(count, signal, onSample) {
+      const samples = [];
+      for (let i = 0; i < count; i++) {
+        if (signal && signal.aborted) break;
+        const t0 = performance.now();
+        try {
+          const r = await fetch(`https://speed.cloudflare.com/__down?bytes=0&_=${Date.now()}_${i}`, { cache: 'no-store', signal });
+          await r.arrayBuffer();
+          const ms = performance.now() - t0;
+          samples.push(ms);
+          if (onSample) onSample(ms);
+        } catch (_e) {
+          if (signal && signal.aborted) break;
+        }
+        if (i + 1 < count) await new Promise(res => setTimeout(res, 120));
+      }
+      return _calcPingStats(samples, count);
+    }
+
+async function _runDeviceDownload(isDeep, onTick) {
+      const streams = isDeep ? 3 : 1;
+      const bytesPerStream = isDeep ? 50000000 : 25000000;
+      const maxMs = isDeep ? 7500 : 3500;
+      const ac = new AbortController();
+      const loadedSamples = [];
+      let totalBytes = 0;
+      const t0 = performance.now();
+      const timer = setTimeout(() => ac.abort(), maxMs);
+      let pingStop = false;
+      const pingTask = (async () => {
+        for (let i = 0; i < (isDeep ? 10 : 5) && !pingStop && !ac.signal.aborted; i++) {
+          const pt0 = performance.now();
+          try {
+            const pr = await fetch(`https://speed.cloudflare.com/__down?bytes=0&_p=${Date.now()}_${i}`, { cache: 'no-store', signal: ac.signal });
+            await pr.arrayBuffer();
+            loadedSamples.push(performance.now() - pt0);
+          } catch (_e) { break; }
+          await new Promise(res => setTimeout(res, 550));
+        }
+      })();
+      const tickId = setInterval(() => {
+        const dt = Math.max(0.1, (performance.now() - t0) / 1000);
+        if (onTick) onTick((totalBytes * 8) / (dt * 1e6), loadedSamples[loadedSamples.length - 1] ?? null);
+      }, 220);
+      await Promise.all(Array.from({ length: streams }, async (_, idx) => {
+        try {
+          const r = await fetch(`https://speed.cloudflare.com/__down?bytes=${bytesPerStream}&_s=${idx}_${Date.now()}`, { cache: 'no-store', signal: ac.signal });
+          if (!r.ok || !r.body) return;
+          const reader = r.body.getReader();
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) totalBytes += value.byteLength;
+          }
+        } catch (_e) {}
+      }));
+      pingStop = true;
+      clearTimeout(timer);
+      clearInterval(tickId);
+      await pingTask.catch(() => {});
+      const elapsedS = Math.max(0.1, (performance.now() - t0) / 1000);
+      return { download_mbps: totalBytes > 0 ? (totalBytes * 8) / (elapsedS * 1e6) : 0, bytes: totalBytes, loaded_ping: _calcPingStats(loadedSamples, loadedSamples.length) };
+    }
+
+async function _runDeviceUpload(isDeep, onTick) {
+      const streams = isDeep ? 2 : 1;
+      const chunkSize = isDeep ? 2097152 : 1048576;
+      const maxMs = isDeep ? 7500 : 3500;
+      const payload = new Uint8Array(chunkSize);
+      const t0 = performance.now();
+      const endAt = t0 + maxMs;
+      const ac = new AbortController();
+      const loadedSamples = [];
+      let totalBytes = 0;
+      const timer = setTimeout(() => ac.abort(), maxMs + 150);
+      let pingStop = false;
+      const pingTask = (async () => {
+        for (let i = 0; i < (isDeep ? 10 : 5) && !pingStop && !ac.signal.aborted; i++) {
+          const pt0 = performance.now();
+          try {
+            const pr = await fetch(`https://speed.cloudflare.com/__down?bytes=0&_u=${Date.now()}_${i}`, { cache: 'no-store', signal: ac.signal });
+            await pr.arrayBuffer();
+            loadedSamples.push(performance.now() - pt0);
+          } catch (_e) { break; }
+          await new Promise(res => setTimeout(res, 550));
+        }
+      })();
+      const tickId = setInterval(() => {
+        const dt = Math.max(0.1, (performance.now() - t0) / 1000);
+        if (onTick) onTick((totalBytes * 8) / (dt * 1e6), loadedSamples[loadedSamples.length - 1] ?? null);
+      }, 220);
+      await Promise.all(Array.from({ length: streams }, async () => {
+        while (performance.now() < endAt && !ac.signal.aborted) {
+          try {
+            const r = await fetch(`https://speed.cloudflare.com/__up?_=${Date.now()}`, {
+              method: 'POST', body: payload, headers: { 'Content-Type': 'application/octet-stream' }, cache: 'no-store', signal: ac.signal
+            });
+            if (!r.ok) break;
+            totalBytes += chunkSize;
+          } catch (_e) { break; }
+        }
+      }));
+      pingStop = true;
+      clearTimeout(timer);
+      clearInterval(tickId);
+      await pingTask.catch(() => {});
+      const elapsedS = Math.max(0.1, (performance.now() - t0) / 1000);
+      return { upload_mbps: totalBytes > 0 ? (totalBytes * 8) / (elapsedS * 1e6) : 0, bytes: totalBytes, loaded_ping: _calcPingStats(loadedSamples, loadedSamples.length) };
+    }
+
 export async function runGamingQualityTest(btn) {
       if (S._gsTestBusy) return;
       S._gsTestBusy = true;
+      const src = _getGsTestSource();
+      const depth = _getGsTestDepth();
+      const isDeep = depth === 'deep';
+      const isDevice = src === 'device';
+      const srcTag = isDevice ? 'This Device' : 'Router';
+      const modeTag = isDeep ? 'Deep' : 'Fast';
       const b = btn || document.getElementById('btnRunGamingTest');
       const overallEl = document.getElementById('gsOverallGrade');
       const scoreEl = document.getElementById('gsOverallScore');
@@ -1349,44 +1513,81 @@ export async function runGamingQualityTest(btn) {
       if (b) { b.disabled = true; b.className = 'gs-round-btn is-testing'; }
       if (overallEl) { overallEl.className = 'gs-overall-grade is-testing'; overallEl.textContent = '1/3'; }
       if (scoreEl) scoreEl.textContent = 'Ping';
-      setP(12, 'Phase 1/3: Measuring idle RTT, RFC 3550 jitter & loss...');
+      setP(10, `${srcTag} · ${modeTag} — Phase 1/3: Measuring idle RTT, jitter & loss...`);
       try {
         const postPhase = async (payload) => {
           const r = await apiFetch('/cgi-bin/gaming?action=test_phase', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, depth })
           });
           const j = await r.json();
           if (!r.ok || !j || j.status !== 'ok') throw new Error((j && j.message) || 'Phase failed');
           return j;
         };
-        const pIdle = await postPhase({ phase: 'idle' });
-        const host = pIdle.host || '1.1.1.1';
-        const ipg = pIdle.ping || {};
-        (ipg.samples || []).forEach(v => chartPts.push({ ping: Number(v) }));
-        _renderGsLiveChart(chartPts);
+        let host = 'speed.cloudflare.com';
+        let iface = isDevice ? 'browser' : '';
+        let ipg = {};
+        let dlMbps = 0, ulMbps = 0, dlP = {}, ulP = {};
+
+        if (isDevice) {
+          ipg = await _runDevicePingProbe(isDeep ? 12 : 6, null, (ms) => {
+            chartPts.push({ ping: ms });
+            _renderGsLiveChart(chartPts);
+            _gsSetMetric('gsValPing', `${ms.toFixed(1)} ms`);
+          });
+          if (!ipg.count) throw new Error('Browser could not reach Cloudflare speed test (check internet or adblocker, or switch to Router)');
+        } else {
+          const pIdle = await postPhase({ phase: 'idle' });
+          host = pIdle.host || '1.1.1.1';
+          iface = pIdle.iface || '';
+          ipg = pIdle.ping || {};
+          (ipg.samples || []).forEach(v => chartPts.push({ ping: Number(v) }));
+          _renderGsLiveChart(chartPts);
+        }
         _gsSetMetric('gsValPing', `${Number(ipg.p50_ms || ipg.avg_ms || 0).toFixed(1)} ms`);
         _gsSetMetric('gsValJitter', `${Number(ipg.rfc3550_jitter_ms || 0).toFixed(2)} ms`);
         _gsSetMetric('gsValLoss', `${Number(ipg.loss_pct || 0).toFixed(0)}%`);
-        if (metaEl) metaEl.textContent = `Min ${Number(ipg.min_ms || 0).toFixed(1)} / P50 ${Number(ipg.p50_ms || 0).toFixed(1)} / Max ${Number(ipg.max_ms || 0).toFixed(1)} ms`;
+        if (metaEl) metaEl.textContent = `${srcTag} · ${modeTag} · Min ${Number(ipg.min_ms || 0).toFixed(1)} / P50 ${Number(ipg.p50_ms || 0).toFixed(1)} / Max ${Number(ipg.max_ms || 0).toFixed(1)} ms`;
 
         if (overallEl) overallEl.textContent = '2/3';
         if (scoreEl) scoreEl.textContent = 'DL';
-        setP(42, 'Phase 2/3: Measuring download throughput + loaded ping...');
-        const pDl = await postPhase({ phase: 'dl', host });
-        const dlMbps = Number(pDl.download_mbps || 0);
-        const dlP = pDl.loaded_ping || {};
-        ((dlP.samples || []).length ? dlP.samples : [null]).forEach(v => chartPts.push({ dl: dlMbps, ping: v != null ? Number(v) : null }));
-        _renderGsLiveChart(chartPts);
+        setP(42, `${srcTag} · ${modeTag} — Phase 2/3: Measuring download throughput + loaded ping...`);
+        if (isDevice) {
+          const pDl = await _runDeviceDownload(isDeep, (mbps, pingSample) => {
+            _gsSetMetric('gsValDown', `${mbps.toFixed(1)} Mbps`);
+            chartPts.push({ dl: mbps, ping: pingSample });
+            if (chartPts.length > 80) chartPts.shift();
+            _renderGsLiveChart(chartPts);
+          });
+          dlMbps = Number(pDl.download_mbps || 0);
+          dlP = pDl.loaded_ping || {};
+        } else {
+          const pDl = await postPhase({ phase: 'dl', host });
+          dlMbps = Number(pDl.download_mbps || 0);
+          dlP = pDl.loaded_ping || {};
+          ((dlP.samples || []).length ? dlP.samples : [null]).forEach(v => chartPts.push({ dl: dlMbps, ping: v != null ? Number(v) : null }));
+          _renderGsLiveChart(chartPts);
+        }
         _gsSetMetric('gsValDown', `${dlMbps.toFixed(1)} Mbps`);
 
         if (overallEl) overallEl.textContent = '3/3';
         if (scoreEl) scoreEl.textContent = 'UL';
-        setP(74, 'Phase 3/3: Measuring upload throughput + loaded ping...');
-        const pUl = await postPhase({ phase: 'ul', host });
-        const ulMbps = Number(pUl.upload_mbps || 0);
-        const ulP = pUl.loaded_ping || {};
-        ((ulP.samples || []).length ? ulP.samples : [null]).forEach(v => chartPts.push({ ul: ulMbps, ping: v != null ? Number(v) : null }));
-        _renderGsLiveChart(chartPts);
+        setP(74, `${srcTag} · ${modeTag} — Phase 3/3: Measuring upload throughput + loaded ping...`);
+        if (isDevice) {
+          const pUl = await _runDeviceUpload(isDeep, (mbps, pingSample) => {
+            _gsSetMetric('gsValUp', `${mbps.toFixed(1)} Mbps`);
+            chartPts.push({ ul: mbps, ping: pingSample });
+            if (chartPts.length > 80) chartPts.shift();
+            _renderGsLiveChart(chartPts);
+          });
+          ulMbps = Number(pUl.upload_mbps || 0);
+          ulP = pUl.loaded_ping || {};
+        } else {
+          const pUl = await postPhase({ phase: 'ul', host });
+          ulMbps = Number(pUl.upload_mbps || 0);
+          ulP = pUl.loaded_ping || {};
+          ((ulP.samples || []).length ? ulP.samples : [null]).forEach(v => chartPts.push({ ul: ulMbps, ping: v != null ? Number(v) : null }));
+          _renderGsLiveChart(chartPts);
+        }
         _gsSetMetric('gsValUp', `${ulMbps.toFixed(1)} Mbps`);
 
         const idleMs = Number(ipg.p50_ms || ipg.avg_ms || 0);
@@ -1411,7 +1612,7 @@ export async function runGamingQualityTest(btn) {
           o = clamp(g * 0.24 + l * 0.19 + v * 0.19 + c * 0.19 + vc * 0.19);
         }
         const data = {
-          status: 'ok', ts: Math.floor(Date.now() / 1000), host, iface: pIdle.iface || '',
+          status: 'ok', ts: Math.floor(Date.now() / 1000), host, iface, source: src, depth,
           idle_ms: idleMs, min_ms: Number(ipg.min_ms || 0), avg_ms: Number(ipg.avg_ms || 0),
           max_ms: Number(ipg.max_ms || 0), p95_ms: Number(ipg.p95_ms || 0),
           jitter_ms: jitMs, loss_pct: lossPct, loaded_ms: loadedMed,
@@ -1424,11 +1625,11 @@ export async function runGamingQualityTest(btn) {
           video_calls: { score: c, grade: _gsGrade(c) },
           voice_calls: { score: vc, grade: _gsGrade(vc) }
         };
-        postPhase({ phase: 'save', result: data }).catch(() => {});
+        if (!isDevice) postPhase({ phase: 'save', result: data }).catch(() => {});
         renderGamingTestCard(data);
-        if (metaEl) metaEl.textContent = `P50 ${idleMs.toFixed(1)} · P95 ${Number(ipg.p95_ms || 0).toFixed(1)} ms · ${rpm} RPM · MOS ${mos.toFixed(2)}`;
-        setP(100, `Done via ${host} · ↓${dlMbps.toFixed(1)} ↑${ulMbps.toFixed(1)} Mbps · MOS ${mos.toFixed(2)}`);
-        if (typeof showToast === 'function') showToast(`Network Quality: ${data.overall.grade} (${o}/100)`, 'success');
+        if (metaEl) metaEl.textContent = `${srcTag} · ${modeTag} · P50 ${idleMs.toFixed(1)} · P95 ${Number(ipg.p95_ms || 0).toFixed(1)} ms · ${rpm} RPM · MOS ${mos.toFixed(2)}`;
+        setP(100, `Done (${srcTag} · ${modeTag}) via ${host} · ↓${dlMbps.toFixed(1)} ↑${ulMbps.toFixed(1)} Mbps · MOS ${mos.toFixed(2)}`);
+        if (typeof showToast === 'function') showToast(`Network Quality (${srcTag} · ${modeTag}): ${data.overall.grade} (${o}/100)`, 'success');
       } catch (e) {
         if (b) b.className = 'gs-round-btn is-bad';
         if (overallEl) { overallEl.className = 'gs-overall-grade is-bad'; overallEl.textContent = 'Failed'; }
@@ -1896,4 +2097,13 @@ export function initNetworkPppoeGaming() {
       };
   S._gsCurrentProfile = 'balanced';
   S._gsTestBusy = false;
+  S._gsTestSource = null;
+  S._gsTestDepth = null;
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', _syncGsOptionUI);
+    } else {
+      _syncGsOptionUI();
+    }
+  }
 }

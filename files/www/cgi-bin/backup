@@ -12,7 +12,7 @@ ARCHIVE="/tmp/maxnet_config_backup_$$.tar.gz"
 trap 'rm -f "$ARCHIVE"' EXIT INT TERM
 umask 077
 # Exclude /etc/shadow and /etc/passwd to prevent credential leakage
-tar -czf "$ARCHIVE" -C / \
+set -- \
     etc/config \
     etc/dropbear \
     etc/nftables.d \
@@ -32,7 +32,9 @@ tar -czf "$ARCHIVE" -C / \
     etc/maxnet_security.json \
     etc/maxnet_wifi_blocked_macs \
     etc/topology_layers.json \
-    etc/tailscale_funnel.json 2>/dev/null || true
+    etc/tailscale_funnel.json
+[ -d /etc/stubby ] && set -- "$@" etc/stubby
+tar -czf "$ARCHIVE" -C / "$@" 2>/dev/null || true
 
 if [ ! -s "$ARCHIVE" ]; then
     printf "Status: 500 Internal Server Error\r\nContent-Type: application/json\r\nCache-Control: no-cache, no-store, must-revalidate\r\n\r\n"

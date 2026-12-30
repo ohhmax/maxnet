@@ -107,6 +107,7 @@ if [ -s "$RESTORE_FILE" ]; then
             etc/config|etc/config/*) ;;
             etc/dropbear|etc/dropbear/*) ;;
             etc/nftables.d|etc/nftables.d/*) ;;
+            etc/stubby|etc/stubby/*) ;;
             etc/sysctl.conf) ;;
             etc/rc.local) ;;
             etc/blocked_clients.json) ;;

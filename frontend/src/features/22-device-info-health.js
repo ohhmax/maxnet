@@ -7,7 +7,39 @@ import { apiFetch } from './01-core-auth.js';
 import { getMaxnetLoadErrorHtml, getMaxnetLoaderHtml } from './06-clients-dhcp.js';
 import { checkForSystemFirmwareUpdates } from './14-notifications-webhooks.js';
 import { showToast } from './18-firmware-backup.js';
-import { escapeHtml, initAboutSupportLink } from './21-wifi-radar-webui.js';
+import { copyTextToClipboard, escapeHtml, initAboutSupportLink } from './21-wifi-radar-webui.js';
+
+export function updateAboutMenuVersionLabel(rawVer) {
+      const el = document.getElementById('aboutMenuVerSub');
+      if (!el) return;
+      const v = String(rawVer || '').trim();
+      if (!v) return;
+      el.textContent = `MaxNet Version ${v.toLowerCase().startsWith('v') ? v : 'v' + v}`;
+    }
+
+export function copyAboutSystemInfo() {
+      const info = window._lastAboutSysSnapshot;
+      if (!info) {
+        if (typeof showToast === 'function') showToast('System info is still loading', 'warning');
+        return;
+      }
+      const lines = [
+        `MaxNet Version: ${info.version}`,
+        info.tag ? `Release Tag: ${info.tag}` : '',
+        info.channel ? `Release Channel: ${info.channel}` : '',
+        info.buildTime ? `Build Date: ${info.buildTime}` : '',
+        info.openwrtBase ? `OpenWrt Base: ${info.openwrtBase}` : '',
+        `Kernel Version: ${info.kernel}`,
+        `Router Model: ${info.model}`,
+        info.platformSoc ? `Platform / SoC: ${info.platformSoc}` : '',
+        info.arch ? `Architecture: ${info.arch}` : '',
+        info.boardName ? `Board Name: ${info.boardName}` : '',
+        info.hostname ? `Hostname: ${info.hostname}` : '',
+        info.baseMac ? `Base MAC: ${info.baseMac}` : '',
+        info.uptime ? `Uptime: ${info.uptime}` : ''
+      ].filter(Boolean).join('\n');
+      copyTextToClipboard(lines, 'System info copied');
+    }
 
 export function toggleCustomCursor(enabled) {
       const on = !!enabled;
@@ -33,7 +65,7 @@ export function triggerHaptic(pattern = 10) {
 
 export async function fetchDeviceInfo() {
       const setAboutBuildFallback = (label = 'Unavailable') => {
-        ['aboutBuildVersion', 'aboutBuildModel', 'aboutBuildSoc', 'aboutBuildKernel'].forEach(id => {
+        ['aboutBuildVersion', 'aboutHeroVersion', 'aboutBuildTag', 'aboutReleaseChannel', 'aboutBuildTime', 'aboutOpenWrtBase', 'aboutPlatformSoc', 'aboutArch', 'aboutBoardName', 'aboutHostname', 'aboutBaseMac', 'aboutBuildModel', 'aboutBuildSoc', 'aboutBuildKernel'].forEach(id => {
           const el = document.getElementById(id);
           if (el) el.textContent = label;
         });
@@ -304,30 +336,70 @@ export async function fetchDeviceInfo() {
         // Network & IP Addressing
         renderDeviceInfoNetwork(data.network || {});
 
-        // System & Firmware
-        const boardModelEl = document.getElementById('sysBoardModel');
-        if (boardModelEl) boardModelEl.textContent = sys.model || 'MAXNET Gateway AX6000';
+        // System & About Info (reuses authenticated /cgi-bin/device_info)
+        const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+        const ver = String(sys.maxnet_version || '').trim();
+        const bld = String(sys.maxnet_build || '').trim();
+        const tag = String(sys.maxnet_tag || '').trim();
+        const chanRaw = String(sys.maxnet_channel || '').trim();
+        const chanLabel = chanRaw ? (chanRaw.charAt(0).toUpperCase() + chanRaw.slice(1).toLowerCase()) : 'Unknown';
+        const buildTs = String(sys.maxnet_build_timestamp || '').trim();
+        const owRel = String(sys.openwrt_release || '').trim();
+        const owTgt = String(sys.openwrt_target || '').trim();
+        const owArch = String(sys.openwrt_arch || '').trim();
+        const owBase = [owRel, owTgt].filter(Boolean).join(' • ') || 'OpenWrt';
+        const boardName = String(sys.board_name || '').trim();
+        const modelStr = String(sys.model || 'MAXNET Gateway AX6000').trim();
+        const kernelStr = String(sys.kernel || 'Linux 6.18').trim();
+        const socStr = String(cpu.model || 'Unavailable').trim();
+        const archStr = [cpu.architecture, owArch].filter((v, i, a) => v && a.indexOf(v) === i).join(' • ') || 'aarch64';
+        const platLabel = String(sys.platform_family || '').trim() || (/mediatek|mt7986|filogic/i.test(socStr) ? 'MediaTek' : (/qualcomm|ipq95/i.test(socStr) ? 'Qualcomm' : 'Linux ARM64'));
+        const hostStr = String(sys.hostname || '').trim();
+        const baseMacStr = String(sys.base_mac || '').trim();
+        const verLabel = ver && bld ? `${ver} (build #${bld})` : (ver || (bld ? `build #${bld}` : 'Unavailable'));
 
-        const kernelEl = document.getElementById('sysKernelVersion');
-        if (kernelEl) kernelEl.textContent = sys.kernel || 'Linux 6.18';
-
-        const uptimeClockEl = document.getElementById('sysUptimeClock');
-        if (uptimeClockEl) uptimeClockEl.textContent = `Uptime: ${sys.uptime_str || '--'} • Time: ${sys.local_time || '--'}`;
-
-        // About This Build (reuses authenticated /cgi-bin/device_info)
-        const buildVerEl = document.getElementById('aboutBuildVersion');
-        if (buildVerEl) {
-          const ver = String(sys.maxnet_version || '').trim();
-          const bld = String(sys.maxnet_build || '').trim();
-          const verLabel = ver && bld ? `${ver} (build #${bld})` : (ver || (bld ? `build #${bld}` : 'Unavailable'));
-          buildVerEl.textContent = verLabel;
+        setTxt('sysBoardModel', modelStr);
+        setTxt('sysKernelVersion', kernelStr);
+        setTxt('sysUptimeClock', `Uptime: ${sys.uptime_str || '--'} • Time: ${sys.local_time || '--'}`);
+        setTxt('aboutBuildVersion', verLabel);
+        setTxt('aboutHeroVersion', ver || verLabel);
+        setTxt('aboutHeroChannel', chanRaw ? chanRaw.toUpperCase() : 'UNKNOWN');
+        const heroChanEl = document.getElementById('aboutHeroChannel');
+        if (heroChanEl) {
+          const isBetaChan = chanRaw.toLowerCase() === 'beta';
+          heroChanEl.classList.toggle('is-beta', isBetaChan);
+          heroChanEl.style.color = '';
         }
-        const buildModelEl = document.getElementById('aboutBuildModel');
-        if (buildModelEl) buildModelEl.textContent = sys.model || 'Unavailable';
-        const buildSocEl = document.getElementById('aboutBuildSoc');
-        if (buildSocEl) buildSocEl.textContent = cpu.model || 'Unavailable';
-        const buildKernelEl = document.getElementById('aboutBuildKernel');
-        if (buildKernelEl) buildKernelEl.textContent = sys.kernel || 'Unavailable';
+        setTxt('aboutHeroBuild', bld ? `Build #${bld}` : 'Build --');
+        setTxt('aboutHeroPlatform', platLabel);
+        setTxt('aboutBuildTag', tag || (ver && bld ? `${ver}-b${bld}` : '--'));
+        setTxt('aboutReleaseChannel', chanLabel);
+        setTxt('aboutBuildTime', buildTs || 'Unavailable');
+        setTxt('aboutOpenWrtBase', owBase);
+        setTxt('aboutPlatformSoc', socStr);
+        setTxt('aboutArch', archStr);
+        setTxt('aboutBoardName', boardName || 'Unavailable');
+        setTxt('aboutHostname', hostStr || 'Unavailable');
+        setTxt('aboutBaseMac', baseMacStr || 'Unavailable');
+        setTxt('aboutBuildModel', modelStr);
+        setTxt('aboutBuildSoc', socStr);
+        setTxt('aboutBuildKernel', kernelStr);
+        if (ver) updateAboutMenuVersionLabel(ver);
+        window._lastAboutSysSnapshot = {
+          version: verLabel,
+          tag: tag || (ver && bld ? `${ver}-b${bld}` : ''),
+          channel: chanLabel,
+          buildTime: buildTs,
+          openwrtBase: owBase,
+          kernel: kernelStr,
+          model: modelStr,
+          platformSoc: socStr,
+          arch: archStr,
+          boardName,
+          hostname: hostStr,
+          baseMac: baseMacStr,
+          uptime: sys.uptime_str || ''
+        };
         initAboutSupportLink();
 
       } catch (e) {

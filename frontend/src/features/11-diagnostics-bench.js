@@ -10,21 +10,22 @@ import { customConfirm, showToast } from './18-firmware-backup.js';
 import { copyTextToClipboard, escapeHtml } from './21-wifi-radar-webui.js';
 
 export function switchDiagMainTab(tab) {
-      const t = (tab === 'tools') ? 'tools' : (tab === 'advanced' ? 'advanced' : 'quality');
+      const t = (tab === 'tools') ? 'tools' : 'speed';
       window._diagMainTab = t;
-      const paneQ = document.getElementById('diagTabPaneQuality');
       const paneT = document.getElementById('diagTabPaneTools');
       const paneA = document.getElementById('diagTabPaneAdvanced');
-      if (paneQ) paneQ.style.display = (t === 'quality') ? 'flex' : 'none';
       if (paneT) paneT.style.display = (t === 'tools') ? 'flex' : 'none';
-      if (paneA) paneA.style.display = (t === 'advanced') ? 'flex' : 'none';
+      if (paneA) paneA.style.display = (t === 'speed') ? 'flex' : 'none';
       document.querySelectorAll('#diagMainTabs .tr-view-tab').forEach(btn => {
         const active = btn.getAttribute('data-diag-main-tab') === t;
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-selected', active ? 'true' : 'false');
       });
       if (t !== 'tools' && S.isDiagRunning) stopDiagExecution();
-      if (t === 'advanced' && typeof loadAdvBenchStatus === 'function') loadAdvBenchStatus();
+      if (t === 'speed') {
+        _syncAdvControlUI();
+        if (typeof loadAdvBenchStatus === 'function') loadAdvBenchStatus();
+      }
       if (typeof resetSettingsScroll === 'function') resetSettingsScroll();
     }
 
@@ -92,12 +93,66 @@ export function _makeNonCompBuf(sizeBytes) {
       return buf;
     }
 
+function _getAdvScope() {
+      const v = S._advBenchScope || (() => { try { return localStorage.getItem('maxnet_adv_scope'); } catch (e) { return 'online'; } })();
+      return v === 'offline' ? 'offline' : 'online';
+    }
+
+function _getAdvSource() {
+      const v = S._advBenchSource || (() => { try { return localStorage.getItem('maxnet_gs_source'); } catch (e) { return 'router'; } })();
+      return v === 'device' ? 'device' : 'router';
+    }
+
+function _syncAdvControlUI() {
+      const scope = _getAdvScope();
+      const src = _getAdvSource();
+      const mode = S._advBenchMode === 'deep' ? 'deep' : 'standard';
+      document.querySelectorAll('#advScopeBar .adv-mode-btn').forEach(b => {
+        b.classList.toggle('is-active', b.getAttribute('data-adv-scope') === scope);
+      });
+      document.querySelectorAll('#advSourceBar .adv-mode-btn').forEach(b => {
+        b.classList.toggle('is-active', b.getAttribute('data-adv-source') === src);
+      });
+      document.querySelectorAll('#advModeBar .adv-mode-btn').forEach(b => {
+        b.classList.toggle('is-active', b.getAttribute('data-adv-mode') === mode);
+      });
+      const srcWrap = document.getElementById('advSourceWrap');
+      const tgtWrap = document.getElementById('advTargetWrap');
+      const ratingsWrap = document.getElementById('advOnlineRatingsWrap');
+      const iperfSec = document.getElementById('advIperf3Section');
+      if (srcWrap) srcWrap.style.display = scope === 'online' ? 'flex' : 'none';
+      if (tgtWrap) tgtWrap.style.display = scope === 'offline' ? 'flex' : 'none';
+      if (ratingsWrap) ratingsWrap.style.display = scope === 'online' ? 'flex' : 'none';
+      if (iperfSec) iperfSec.style.display = scope === 'offline' ? 'block' : 'none';
+      if (!S._advBenchRunning) {
+        if (scope === 'online') {
+          _setAdvTxt('advBenchTitle', src === 'device' ? 'Online Speed Test (This Device)' : 'Online Speed Test (Router)');
+          _setAdvTxt('advBenchPhase', `${src === 'device' ? 'Browser' : 'Router WAN'} · ${mode === 'deep' ? 'Deep (~18s, multi-stream)' : 'Fast (~6s)'} · Live telemetry`);
+        } else {
+          onAdvBenchTargetChange(document.getElementById('advBenchTarget')?.value || 'self');
+          _setAdvTxt('advBenchPhase', `Local LAN/Wi-Fi · ${mode === 'deep' ? 'Deep (~42s)' : 'Fast (~26s)'} · No internet needed`);
+        }
+      }
+    }
+
+export function setAdvBenchScope(scope) {
+      if (S._advBenchRunning) return;
+      S._advBenchScope = scope === 'offline' ? 'offline' : 'online';
+      try { localStorage.setItem('maxnet_adv_scope', S._advBenchScope); } catch (e) {}
+      _syncAdvControlUI();
+    }
+
+export function setAdvBenchSource(src) {
+      if (S._advBenchRunning) return;
+      S._advBenchSource = src === 'device' ? 'device' : 'router';
+      try { localStorage.setItem('maxnet_gs_source', S._advBenchSource); } catch (e) {}
+      _syncAdvControlUI();
+    }
+
 export function setAdvBenchMode(mode) {
       if (S._advBenchRunning) return;
       S._advBenchMode = mode === 'deep' ? 'deep' : 'standard';
-      document.querySelectorAll('#diagTabPaneAdvanced .adv-mode-btn').forEach(b => {
-        b.classList.toggle('is-active', b.getAttribute('data-adv-mode') === S._advBenchMode);
-      });
+      _syncAdvControlUI();
     }
 
 export function toggleAdvBenchSeries(key) {
@@ -120,7 +175,7 @@ export function _renderAdvBenchChart() {
         svg.innerHTML = `<line x1="0" y1="${padT}" x2="${W}" y2="${padT}" stroke="var(--border-sub)" stroke-dasharray="3 3"/><line x1="0" y1="${padT + plotH / 2}" x2="${W}" y2="${padT + plotH / 2}" stroke="var(--border-sub)" stroke-dasharray="3 3"/><line x1="0" y1="${H - padB}" x2="${W}" y2="${H - padB}" stroke="var(--border-sub)"/>`;
         return;
       }
-      const maxT = Math.max(1, pts[pts.length - 1].t);
+      const maxT = Math.max(0.05, pts[pts.length - 1].t);
       const xOf = (t) => (t / maxT) * W;
       const maxSpd = Math.max(10, ...pts.map(p => Math.max(p.dl || 0, p.ul || 0))) * 1.12;
       const maxPing = Math.max(20, ...pts.map(p => p.ping || 0)) * 1.15;
@@ -201,7 +256,7 @@ function _getAdvSelfLabel(serverSelfRole) {
 
 export function onAdvBenchTargetChange(val) {
       const titleEl = document.getElementById('advBenchTitle');
-      if (!titleEl) return;
+      if (!titleEl || _getAdvScope() !== 'offline') return;
       const selfLbl = S._advBenchSelfLabel || _getAdvSelfLabel();
       if (!val || val === 'self') {
         titleEl.textContent = selfLbl === 'This Node' ? 'Node ↔ Device Test' : 'Router ↔ Device Test';
@@ -223,7 +278,7 @@ export async function loadAdvBenchStatus() {
           S._advBenchSelfLabel = selfLbl;
           if (sel && Array.isArray(nj.nodes)) {
             const prev = sel.value || 'self';
-            const opts = [`<option value="self">${escapeHtml(selfLbl)} ↔ This Device</option>`];
+            const opts = [`<option value="self">${escapeHtml(selfLbl)} ↔ Device</option>`];
             nj.nodes.filter(n => n.ip && n.ip !== 'self').forEach(n => {
               const roleLbl = n.role === 'mesh_node' ? 'Mesh' : (n.role === 'router' ? 'Main Router' : 'Node');
               const bh = n.backhaul ? ` · ${n.backhaul}` : '';
@@ -289,6 +344,502 @@ export async function installAdvIperf3(btn) {
       finally { if (btn) btn.disabled = false; }
     }
 
+function _advGradeTier(s) {
+      if (s >= 85) return { label: 'Great', cls: 'is-great' };
+      if (s >= 70) return { label: 'Good', cls: 'is-good' };
+      if (s >= 50) return { label: 'Average', cls: 'is-average' };
+      if (s >= 30) return { label: 'Poor', cls: 'is-poor' };
+      return { label: 'Bad', cls: 'is-bad' };
+    }
+
+function _advSetRatingPill(id, score) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const t = _advGradeTier(score);
+      el.className = `gs-grade-pill ${t.cls}`;
+      el.textContent = t.label;
+    }
+
+function _advCalcMos(idleMs, jitterMs, lossPct) {
+      const eff = idleMs + jitterMs * 2 + 10;
+      let R = eff < 160 ? 93.2 - eff / 40 : 93.2 - (eff - 120) / 10;
+      R -= lossPct * 2.5;
+      R = Math.max(0, Math.min(100, R));
+      if (R < 0) return 1.0;
+      return Math.max(1.0, Math.min(4.5, 1 + 0.035 * R + R * (R - 60) * (100 - R) * 7e-6));
+    }
+
+function _spreadPhasePts(samples, t0, t1, buildFn) {
+      if (!samples.length) return;
+      const span = Math.max(0.05, t1 - t0);
+      if (samples.length === 1) {
+        S._advBenchSeries.push({ t: t0, dl: null, ul: null, ping: null, cpu: null, ram: null, storage: null, ...buildFn(samples[0], 0) });
+        S._advBenchSeries.push({ t: t1, dl: null, ul: null, ping: null, cpu: null, ram: null, storage: null, ...buildFn(samples[0], 0) });
+      } else {
+        samples.forEach((v, i) => {
+          const frac = i / (samples.length - 1);
+          S._advBenchSeries.push({ t: t0 + span * frac, dl: null, ul: null, ping: null, cpu: null, ram: null, storage: null, ...buildFn(v, i) });
+        });
+      }
+      S._advBenchSeries.sort((a, b) => a.t - b.t);
+      if (S._advBenchSeries.length > 260) S._advBenchSeries.splice(0, S._advBenchSeries.length - 260);
+    }
+
+async function _runUnifiedOnlineSpeedTest(btn) {
+      const src = _getAdvSource();
+      const isDeep = S._advBenchMode === 'deep';
+      const depthApi = isDeep ? 'deep' : 'fast';
+      const isDevice = src === 'device';
+      const srcLbl = isDevice ? 'This Device' : 'Router';
+      const modeLbl = isDeep ? 'Deep' : 'Fast';
+      S._advBenchRunning = true;
+      const ac = new AbortController();
+      S._advBenchAbort = ac;
+      S._advBenchXhrs = [];
+      S._advBenchSeries = [];
+      S._advBenchPhaseBands = [];
+      const prog = document.getElementById('advBenchProgFill');
+      if (btn) { btn.disabled = false; btn.textContent = 'Stop Test'; btn.classList.add('is-stop'); }
+
+      const tStart = performance.now();
+      const elapsedS = () => (performance.now() - tStart) / 1000;
+      const setProg = (p, txt) => {
+        if (prog) prog.style.width = `${Math.min(100, Math.max(0, p))}%`;
+        _setAdvTxt('advBenchPhase', txt);
+        _setAdvTxt('advBenchTimer', `${elapsedS().toFixed(1)}s`);
+      };
+      const pushPt = (obj) => {
+        S._advBenchSeries.push({ t: elapsedS(), dl: null, ul: null, ping: null, cpu: null, ram: null, storage: null, ...obj });
+        if (S._advBenchSeries.length > 260) S._advBenchSeries.shift();
+      };
+      const sleep = (ms) => new Promise((res, rej) => {
+        const tm = setTimeout(res, ms);
+        ac.signal.addEventListener('abort', () => { clearTimeout(tm); rej(new DOMException('Aborted', 'AbortError')); }, { once: true });
+      });
+
+      const cpuSamples = [], sirqSamples = [], ramSamples = [], storSamples = [];
+      let lastSys = null;
+      let telemAlive = true;
+      let phaseProgBase = 0, phaseProgMax = 0, phaseProgEstMs = 3000, phaseProgT0 = tStart;
+      const telemTimer = setInterval(async () => {
+        if (!telemAlive || ac.signal.aborted) return;
+        if (!isDevice && phaseProgMax > phaseProgBase) {
+          const frac = Math.min(0.95, (performance.now() - phaseProgT0) / Math.max(400, phaseProgEstMs));
+          if (prog) prog.style.width = `${(phaseProgBase + (phaseProgMax - phaseProgBase) * frac).toFixed(1)}%`;
+        }
+        try {
+          const r = await apiFetch('/api/bench/telemetry', { signal: ac.signal });
+          if (!r.ok) return;
+          const j = await r.json();
+          const s = j.sys || {};
+          lastSys = s;
+          if (s.cpu_pct != null) cpuSamples.push(Number(s.cpu_pct));
+          if (s.sirq_pct != null) sirqSamples.push(Number(s.sirq_pct));
+          if (s.mem_used_pct != null) ramSamples.push(Number(s.mem_used_pct));
+          if (s.storage_pct != null) storSamples.push(Number(s.storage_pct));
+          pushPt({ cpu: Number(s.cpu_pct || 0), ram: Number(s.mem_used_pct || 0), storage: Number(s.storage_pct || 0) });
+          _setAdvTxt('advBenchCpu', `${Number(s.cpu_pct || 0).toFixed(1)}/${Number(s.sirq_pct || 0).toFixed(1)}%`);
+          if (s.temp_c) _setAdvTxt('advBenchTempSub', `Temp: ${Math.round(s.temp_c)}°C`);
+          if (s.mem_total_kb) {
+            _setAdvTxt('advBenchRam', `${Number(s.mem_used_pct || 0).toFixed(1)}%`);
+            _setAdvTxt('advBenchSlabSub', `${Math.round((s.mem_avail_kb || 0) / 1024)}M free · ${Math.round((s.slab_kb || 0) / 1024)}M`);
+          }
+          if (s.storage_total_mb) _setAdvTxt('advBenchStorage', `${Number(s.storage_pct || 0).toFixed(1)}%`);
+          if (s.load1 != null) _setAdvTxt('advBenchLoad', `Load: ${Number(s.load1).toFixed(2)} / ${Number(s.load5 || 0).toFixed(2)}`);
+          _setAdvTxt('advBenchTimer', `${elapsedS().toFixed(1)}s`);
+          _renderAdvBenchChart();
+        } catch (_e) {}
+      }, 600);
+
+      let dlTicker = null;
+      let ulTicker = null;
+      let dlFailed = false;
+      let ulFailed = false;
+      try {
+        try { await apiFetch('/api/bench/telemetry', { signal: ac.signal }); } catch (_e) {}
+        const postPhase = async (payload) => {
+          const r = await apiFetch('/cgi-bin/gaming?action=test_phase', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ...payload, depth: depthApi }), signal: ac.signal
+          });
+          const j = await r.json();
+          if (!r.ok || !j || j.status !== 'ok') throw new Error((j && j.message) || 'Phase failed');
+          return j;
+        };
+
+        // ---- PHASE 1: Idle RTT + RFC 3550 Jitter + Loss ----
+        const idleBand = { t0: 0, t1: null, lbl: 'IDLE', fill: '#f59e0b' };
+        S._advBenchPhaseBands.push(idleBand);
+        phaseProgBase = 8; phaseProgMax = 26; phaseProgEstMs = isDeep ? 10500 : 4500; phaseProgT0 = performance.now();
+        setProg(8, `${srcLbl} · ${modeLbl} — Phase 1/3: Measuring idle ping, jitter & loss...`);
+        let host = 'speed.cloudflare.com';
+        let pingHost = '1.1.1.1';
+        let idleRtts = [], idleLossPct = 0, rfcJ = 0, idleSt = _advStats([]);
+        if (isDevice) {
+          // Warm DNS/TLS connection once so cold handshake does not skew idle ping/jitter.
+          try {
+            const wr = await fetch(`https://speed.cloudflare.com/__down?bytes=0&_w=${Date.now()}`, { cache: 'no-store', signal: ac.signal });
+            await wr.arrayBuffer();
+          } catch (e) {
+            if (ac.signal.aborted) throw e;
+          }
+          const cnt = isDeep ? 12 : 6;
+          for (let i = 0; i < cnt; i++) {
+            if (ac.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+            const pt0 = performance.now();
+            try {
+              const pr = await fetch(`https://speed.cloudflare.com/__down?bytes=0&_i=${Date.now()}_${i}`, { cache: 'no-store', signal: ac.signal });
+              await pr.arrayBuffer();
+              const ms = performance.now() - pt0;
+              idleRtts.push(ms);
+              if (idleRtts.length > 1) rfcJ += (Math.abs(ms - idleRtts[idleRtts.length - 2]) - rfcJ) / 16;
+              pushPt({ ping: ms });
+              _setAdvTxt('advBenchPing', `${ms.toFixed(1)} ms`);
+              _renderAdvBenchChart();
+            } catch (e) {
+              if (ac.signal.aborted) throw e;
+            }
+            setProg(8 + Math.round(((i + 1) / cnt) * 16), `${srcLbl} · ${modeLbl} — Ping probe ${i + 1}/${cnt}...`);
+            if (i + 1 < cnt) await sleep(120);
+          }
+          if (!idleRtts.length) throw new Error('Browser blocked or offline for Cloudflare speed test (try Router mode)');
+          idleSt = _advStats(idleRtts);
+          idleLossPct = Math.round(((cnt - idleRtts.length) / cnt) * 1000) / 10;
+        } else {
+          const pIdle = await postPhase({ phase: 'idle' });
+          pingHost = pIdle.host || '1.1.1.1';
+          host = pingHost;
+          const ipg = pIdle.ping || {};
+          idleRtts = (ipg.samples || []).map(Number).filter(Number.isFinite);
+          idleBand.t1 = Math.max(0.1, elapsedS());
+          _spreadPhasePts(idleRtts, idleBand.t0, idleBand.t1, (v) => ({ ping: v }));
+          idleSt = idleRtts.length ? _advStats(idleRtts) : { min: Number(ipg.min_ms || 0), avg: Number(ipg.avg_ms || 0), max: Number(ipg.max_ms || 0), p50: Number(ipg.p50_ms || 0), p90: Number(ipg.p95_ms || 0), p99: Number(ipg.max_ms || 0), cv: 0, n: Number(ipg.count || 0) };
+          rfcJ = Number(ipg.rfc3550_jitter_ms || 0);
+          idleLossPct = Number(ipg.loss_pct || 0);
+          _renderAdvBenchChart();
+        }
+        idleBand.t1 = Math.max(idleBand.t0 + 0.05, elapsedS());
+        _setAdvTxt('advBenchPing', `${idleSt.p50.toFixed(1)} ms`);
+        _setAdvTxt('advBenchPingSub', `${idleSt.min.toFixed(1)} / ${idleSt.avg.toFixed(1)} / ${idleSt.max.toFixed(1)}`);
+        _setAdvTxt('advBenchJitter', `${rfcJ.toFixed(2)} ms`);
+        _setAdvTxt('advBenchLossSub', `Loss: ${idleLossPct.toFixed(1)}%`);
+
+        // ---- PHASE 2: Download + Loaded Ping ----
+        const dlBand = { t0: elapsedS(), t1: null, lbl: 'DOWNLOAD', fill: '#10b981' };
+        S._advBenchPhaseBands.push(dlBand);
+        phaseProgBase = 28; phaseProgMax = 61; phaseProgEstMs = isDeep ? 7800 : 3800; phaseProgT0 = performance.now();
+        setProg(28, `${srcLbl} · ${modeLbl} — Phase 2/3: Download + loaded ping...`);
+        const dlBuckets = [], dlLoadedRtts = [];
+        let dlFinalMbps = 0;
+        let dlTotalBytes = 0;
+        if (isDevice) {
+          const streams = isDeep ? 3 : 1;
+          let reqBytes = isDeep ? 50000000 : 25000000;
+          const maxMs = isDeep ? 7500 : 3500;
+          const dlAc = new AbortController();
+          const onAbort = () => dlAc.abort();
+          ac.signal.addEventListener('abort', onAbort, { once: true });
+          const dlT0 = performance.now();
+          const endAt = dlT0 + maxMs;
+          let totalB = 0, bucketT = dlT0, bucketB = 0, active = true;
+          const stopTm = setTimeout(() => dlAc.abort(), maxMs);
+          dlTicker = setInterval(() => {
+            const now = performance.now(), dt = now - bucketT;
+            if (dt < 200) return;
+            const mbps = ((totalB - bucketB) * 8) / (dt * 1000);
+            bucketT = now; bucketB = totalB;
+            if (mbps > 0 && now - dlT0 >= 500) dlBuckets.push(mbps);
+            pushPt({ dl: mbps });
+            _setAdvTxt('advBenchDl', mbps.toFixed(1));
+            setProg(28 + Math.round(Math.min(1, (now - dlT0) / maxMs) * 32), `${srcLbl} · ${modeLbl} — Download ${(totalB / 1048576).toFixed(1)} MB...`);
+            _renderAdvBenchChart();
+          }, 220);
+          const pingLoop = (async () => {
+            for (let i = 0; i < (isDeep ? 10 : 5) && active && !dlAc.signal.aborted; i++) {
+              const pt0 = performance.now();
+              try {
+                const pr = await fetch(`https://speed.cloudflare.com/__down?bytes=0&_dl=${Date.now()}_${i}`, { cache: 'no-store', signal: dlAc.signal });
+                await pr.arrayBuffer();
+                const ms = performance.now() - pt0;
+                dlLoadedRtts.push(ms);
+                pushPt({ ping: ms });
+              } catch (_e) { break; }
+              await new Promise(res => setTimeout(res, 520));
+            }
+          })();
+          await Promise.all(Array.from({ length: streams }, async (_, idx) => {
+            let tries = 0;
+            let sz = reqBytes;
+            while (performance.now() < endAt && !dlAc.signal.aborted && tries < 10) {
+              tries++;
+              try {
+                const r = await fetch(`https://speed.cloudflare.com/__down?bytes=${sz}&_s=${idx}_${tries}_${Date.now()}`, { cache: 'no-store', signal: dlAc.signal });
+                if (!r.ok || !r.body) {
+                  if (tries === 1 && sz > 10000000) { sz = 10000000; continue; }
+                  break;
+                }
+                const rd = r.body.getReader();
+                while (performance.now() < endAt && !dlAc.signal.aborted) {
+                  const { done, value } = await rd.read();
+                  if (done) break;
+                  if (value) totalB += value.byteLength;
+                }
+                try { rd.cancel(); } catch (_e) {}
+              } catch (_e) { break; }
+            }
+          }));
+          active = false;
+          clearTimeout(stopTm);
+          clearInterval(dlTicker);
+          ac.signal.removeEventListener('abort', onAbort);
+          await pingLoop.catch(() => {});
+          if (ac.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          dlTotalBytes = totalB;
+          dlFinalMbps = totalB > 0 ? (totalB * 8) / (Math.max(0.1, (performance.now() - dlT0) / 1000) * 1e6) : 0;
+          dlFailed = totalB <= 1024;
+        } else {
+          const pDl = await postPhase({ phase: 'dl', host: pingHost });
+          dlTotalBytes = Number(pDl.bytes || 0);
+          dlFinalMbps = Number(pDl.download_mbps || 0);
+          dlFailed = pDl.dl_ok === false || dlTotalBytes <= 1024 || dlFinalMbps <= 0;
+          if (pDl.source_url) host = pDl.source_url;
+          const dlSamps = ((pDl.loaded_ping && pDl.loaded_ping.samples) || []).map(Number).filter(Number.isFinite);
+          dlBand.t1 = Math.max(dlBand.t0 + 0.05, elapsedS());
+          if (dlSamps.length) {
+            dlSamps.forEach(v => dlLoadedRtts.push(v));
+            _spreadPhasePts(dlSamps, dlBand.t0, dlBand.t1, (v) => ({ dl: dlFinalMbps, ping: v }));
+          } else {
+            _spreadPhasePts([dlFinalMbps], dlBand.t0, dlBand.t1, (v) => ({ dl: v }));
+          }
+          dlBuckets.push(dlFinalMbps);
+          _renderAdvBenchChart();
+        }
+        dlBand.t1 = Math.max(dlBand.t0 + 0.05, elapsedS());
+        const dlSt = _advStats(dlBuckets.length ? dlBuckets : [dlFinalMbps]);
+        const dlP90 = dlBuckets.length >= 3 ? dlSt.p90 : dlFinalMbps;
+        _setAdvTxt('advBenchDl', dlFailed ? 'Failed' : `${dlP90.toFixed(1)} Mbps`);
+        _setAdvTxt('advBenchDlSub', dlFailed ? '0 B · Blocked/Timeout' : `${dlSt.min.toFixed(0)} / ${dlSt.avg.toFixed(0)} / ${dlSt.max.toFixed(0)}`);
+
+        // ---- PHASE 3: Upload + Loaded Ping ----
+        const ulBand = { t0: elapsedS(), t1: null, lbl: 'UPLOAD', fill: '#0ea5e9' };
+        S._advBenchPhaseBands.push(ulBand);
+        phaseProgBase = 64; phaseProgMax = 96; phaseProgEstMs = isDeep ? 7800 : 3800; phaseProgT0 = performance.now();
+        setProg(64, `${srcLbl} · ${modeLbl} — Phase 3/3: Upload + loaded ping...`);
+        const ulBuckets = [], ulLoadedRtts = [];
+        let ulFinalMbps = 0;
+        let ulTotalBytes = 0;
+        if (isDevice) {
+          const streams = isDeep ? 2 : 1;
+          const chunkSize = isDeep ? 2097152 : 1048576;
+          const maxMs = isDeep ? 7500 : 3500;
+          const payload = _makeNonCompBuf(chunkSize);
+          const ulBlob = new Blob([payload], { type: 'application/octet-stream' });
+          const ulAc = new AbortController();
+          const onAbort = () => {
+            ulAc.abort();
+            for (const x of S._advBenchXhrs) { try { x.abort(); } catch (_e) {} }
+            S._advBenchXhrs = [];
+          };
+          ac.signal.addEventListener('abort', onAbort, { once: true });
+          const ulT0 = performance.now();
+          const endAt = ulT0 + maxMs;
+          let totalB = 0, bucketT = ulT0, bucketB = 0, active = true;
+          const stopTm = setTimeout(onAbort, maxMs + 150);
+          ulTicker = setInterval(() => {
+            const now = performance.now(), dt = now - bucketT;
+            if (dt < 200) return;
+            const mbps = ((totalB - bucketB) * 8) / (dt * 1000);
+            bucketT = now; bucketB = totalB;
+            if (mbps > 0 && now - ulT0 >= 500) ulBuckets.push(mbps);
+            pushPt({ ul: mbps });
+            _setAdvTxt('advBenchUl', mbps.toFixed(1));
+            setProg(64 + Math.round(Math.min(1, (now - ulT0) / maxMs) * 32), `${srcLbl} · ${modeLbl} — Upload ${(totalB / 1048576).toFixed(1)} MB...`);
+            _renderAdvBenchChart();
+          }, 220);
+          const pingLoop = (async () => {
+            for (let i = 0; i < (isDeep ? 10 : 5) && active && !ulAc.signal.aborted; i++) {
+              const pt0 = performance.now();
+              try {
+                const pr = await fetch(`https://speed.cloudflare.com/__down?bytes=0&_ul=${Date.now()}_${i}`, { cache: 'no-store', signal: ulAc.signal });
+                await pr.arrayBuffer();
+                const ms = performance.now() - pt0;
+                ulLoadedRtts.push(ms);
+                pushPt({ ping: ms });
+              } catch (_e) { break; }
+              await new Promise(res => setTimeout(res, 520));
+            }
+          })();
+          const sendOneCfUl = (idx) => new Promise((resolve) => {
+            if (ulAc.signal.aborted || performance.now() >= endAt) return resolve(false);
+            const xhr = new XMLHttpRequest();
+            S._advBenchXhrs.push(xhr);
+            let lastLoaded = 0;
+            xhr.open('POST', `https://speed.cloudflare.com/__up?_s=${idx}_${Date.now()}`, true);
+            xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+            xhr.upload.onprogress = (ev) => {
+              if (ev.loaded > lastLoaded) {
+                totalB += (ev.loaded - lastLoaded);
+                lastLoaded = ev.loaded;
+              }
+            };
+            const finish = (ok) => {
+              const k = S._advBenchXhrs.indexOf(xhr);
+              if (k >= 0) S._advBenchXhrs.splice(k, 1);
+              resolve(ok);
+            };
+            xhr.onload = () => finish(xhr.status >= 200 && xhr.status < 300);
+            xhr.onerror = () => finish(false);
+            xhr.onabort = () => finish(false);
+            xhr.send(ulBlob);
+          });
+          await Promise.all(Array.from({ length: streams }, async (_, idx) => {
+            while (performance.now() < endAt && !ulAc.signal.aborted) {
+              const ok = await sendOneCfUl(idx);
+              if (!ok) break;
+            }
+          }));
+          active = false;
+          clearTimeout(stopTm);
+          clearInterval(ulTicker);
+          ac.signal.removeEventListener('abort', onAbort);
+          await pingLoop.catch(() => {});
+          if (ac.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          ulTotalBytes = totalB;
+          ulFinalMbps = totalB > 0 ? (totalB * 8) / (Math.max(0.1, (performance.now() - ulT0) / 1000) * 1e6) : 0;
+          ulFailed = totalB <= 1024;
+        } else {
+          const pUl = await postPhase({ phase: 'ul', host: pingHost });
+          ulTotalBytes = Number(pUl.bytes || 0);
+          ulFinalMbps = Number(pUl.upload_mbps || 0);
+          ulFailed = pUl.ul_ok === false || ulTotalBytes <= 1024 || ulFinalMbps <= 0;
+          const ulSamps = ((pUl.loaded_ping && pUl.loaded_ping.samples) || []).map(Number).filter(Number.isFinite);
+          ulBand.t1 = Math.max(ulBand.t0 + 0.05, elapsedS());
+          if (ulSamps.length) {
+            ulSamps.forEach(v => ulLoadedRtts.push(v));
+            _spreadPhasePts(ulSamps, ulBand.t0, ulBand.t1, (v) => ({ ul: ulFinalMbps, ping: v }));
+          } else {
+            _spreadPhasePts([ulFinalMbps], ulBand.t0, ulBand.t1, (v) => ({ ul: v }));
+          }
+          ulBuckets.push(ulFinalMbps);
+          _renderAdvBenchChart();
+        }
+        phaseProgBase = 0; phaseProgMax = 0;
+        ulBand.t1 = Math.max(ulBand.t0 + 0.05, elapsedS());
+        const ulSt = _advStats(ulBuckets.length ? ulBuckets : [ulFinalMbps]);
+        const ulP90 = ulBuckets.length >= 3 ? ulSt.p90 : ulFinalMbps;
+        _setAdvTxt('advBenchUl', ulFailed ? 'Failed' : `${ulP90.toFixed(1)} Mbps`);
+        _setAdvTxt('advBenchUlSub', ulFailed ? '0 B · Blocked/Timeout' : `${ulSt.min.toFixed(0)} / ${ulSt.avg.toFixed(0)} / ${ulSt.max.toFixed(0)}`);
+
+        const dlDeltas = dlLoadedRtts.map(v => Math.max(0, v - idleSt.p50));
+        const ulDeltas = ulLoadedRtts.map(v => Math.max(0, v - idleSt.p50));
+        const dlDSt = _advStats(dlDeltas.length ? dlDeltas : [0]);
+        const ulDSt = _advStats(ulDeltas.length ? ulDeltas : [0]);
+        const combinedLoaded = [...dlLoadedRtts, ...ulLoadedRtts];
+        const loadedMed = combinedLoaded.length ? _advStats(combinedLoaded).p50 : idleSt.p50;
+        const bloatMed = Math.max(dlDSt.p50, ulDSt.p50);
+        const bloatGrade = _advBloatGrade(bloatMed);
+        const rpm = loadedMed > 0 ? Math.round(60000 / loadedMed) : 0;
+        const mos = _advCalcMos(idleSt.p50, rfcJ, idleLossPct);
+        const cpuSt = _advStats(cpuSamples), sirqSt = _advStats(sirqSamples), ramSt = _advStats(ramSamples), storSt = _advStats(storSamples);
+        const clamp = (x) => Math.max(0, Math.min(100, Math.round(x)));
+        const gSc = clamp(100 - Math.max(0, idleSt.p50 - 25) * 0.45 - Math.max(0, rfcJ - 3) * 2.2 - idleLossPct * 12 - Math.max(0, bloatMed - 10) * 0.35);
+        const cSc = clamp(100 - Math.max(0, rfcJ - 5) * 2.5 - idleLossPct * 10 - Math.max(0, idleSt.p50 - 60) * 0.35 - Math.max(0, bloatMed - 15) * 0.3 - (dlP90 < 2 ? 25 : 0) - (ulP90 < 1.5 ? 25 : (ulP90 < 3 ? 10 : 0)));
+        const vcSc = clamp(100 - Math.max(0, rfcJ - 6) * 2.2 - idleLossPct * 14 - Math.max(0, idleSt.p50 - 80) * 0.35 - Math.max(0, bloatMed - 20) * 0.25 - (dlP90 < 0.3 ? 40 : 0) - (ulP90 < 0.3 ? 40 : 0));
+        const lSc = clamp(100 - (ulP90 < 2 ? 55 : ulP90 < 4 ? 32 : ulP90 < 6 ? 16 : ulP90 < 10 ? 6 : 0) - Math.max(0, rfcJ - 5) * 2.0 - idleLossPct * 14 - Math.max(0, ulDSt.p50 - 15) * 0.35 - (dlP90 < 3 ? 15 : 0));
+        const vSc = clamp(100 - (dlP90 < 2 ? 70 : dlP90 < 5 ? 45 : dlP90 < 12 ? 22 : dlP90 < 25 ? 8 : 0) - idleLossPct * 6 - (dlDSt.p50 > 50 ? 10 : 0));
+        const overallScore = clamp(gSc * 0.24 + lSc * 0.19 + vSc * 0.19 + cSc * 0.19 + vcSc * 0.19);
+        _advSetRatingPill('gsGradeGaming', gSc);
+        _advSetRatingPill('gsGradeLive', lSc);
+        _advSetRatingPill('gsGradeVideo', vSc);
+        _advSetRatingPill('gsGradeVideoCalls', cSc);
+        _advSetRatingPill('gsGradeVoiceCalls', vcSc);
+
+        _setAdvTxt('advBenchScore', String(overallScore));
+        _setAdvTxt('advBenchGradeLbl', `GRADE ${bloatGrade.grade}`);
+        _setAdvTxt('advBenchScoreMmm', `MOS ${mos.toFixed(2)} · ${rpm} RPM`);
+        _setAdvTxt('advBenchBloat', `${bloatGrade.grade} · +${bloatMed.toFixed(0)}ms`);
+        _setAdvTxt('advBenchBloatSub', `DL +${dlDSt.p50.toFixed(0)} / UL +${ulDSt.p50.toFixed(0)} · ${rpm} RPM`);
+        if (cpuSamples.length) _setAdvTxt('advBenchCpu', `${cpuSt.avg.toFixed(1)}/${sirqSt.avg.toFixed(1)}%`);
+        if (lastSys) {
+          _setAdvTxt('advBenchRam', `${ramSt.avg.toFixed(1)}%`);
+          _setAdvTxt('advBenchSlabSub', `${Math.round((lastSys.mem_avail_kb || 0) / 1024)}M free · ${Math.round((lastSys.slab_kb || 0) / 1024)}M`);
+          _setAdvTxt('advBenchStorage', `${storSt.avg.toFixed(1)}%`);
+        }
+
+        _renderAdvBenchTable([
+          ['Download (Mbps)', dlSt.min.toFixed(1), dlSt.avg.toFixed(1), dlSt.max.toFixed(1)],
+          ['Upload (Mbps)', ulSt.min.toFixed(1), ulSt.avg.toFixed(1), ulSt.max.toFixed(1)],
+          ['Idle Ping (ms)', idleSt.min.toFixed(1), idleSt.avg.toFixed(1), idleSt.max.toFixed(1)],
+          ['Jitter RFC3550 (ms)', rfcJ.toFixed(2), rfcJ.toFixed(2), rfcJ.toFixed(2)],
+          ['DL Loaded Δ (ms)', dlDSt.min.toFixed(1), dlDSt.avg.toFixed(1), dlDSt.max.toFixed(1)],
+          ['UL Loaded Δ (ms)', ulDSt.min.toFixed(1), ulDSt.avg.toFixed(1), ulDSt.max.toFixed(1)],
+          ['MOS / RPM', mos.toFixed(2), String(rpm), bloatGrade.grade],
+          ['CPU Load (%)', cpuSamples.length ? cpuSt.min.toFixed(1) : '--', cpuSamples.length ? cpuSt.avg.toFixed(1) : '--', cpuSamples.length ? cpuSt.max.toFixed(1) : '--'],
+          ['RAM Used (%)', ramSamples.length ? ramSt.min.toFixed(1) : '--', ramSamples.length ? ramSt.avg.toFixed(1) : '--', ramSamples.length ? ramSt.max.toFixed(1) : '--'],
+          ['Storage Used (%)', storSamples.length ? storSt.min.toFixed(1) : '--', storSamples.length ? storSt.avg.toFixed(1) : '--', storSamples.length ? storSt.max.toFixed(1) : '--']
+        ]);
+
+        if (!isDevice && !dlFailed && !ulFailed) {
+          postPhase({
+            phase: 'save',
+            result: {
+              status: 'ok', ts: Math.floor(Date.now() / 1000), host, source: src, depth: depthApi,
+              idle_ms: idleSt.p50, min_ms: idleSt.min, avg_ms: idleSt.avg, max_ms: idleSt.max, p95_ms: idleSt.p90,
+              jitter_ms: rfcJ, loss_pct: idleLossPct, loaded_ms: loadedMed,
+              bufferbloat_ms: bloatMed, dl_bufferbloat_ms: dlDSt.p50, ul_bufferbloat_ms: ulDSt.p50,
+              download_mbps: Number(dlP90.toFixed(2)), upload_mbps: Number(ulP90.toFixed(2)),
+              rpm, mos: Number(mos.toFixed(2)),
+              overall: { score: overallScore, grade: _advGradeTier(overallScore).label },
+              gaming: { score: gSc, grade: _advGradeTier(gSc).label },
+              live_streaming: { score: lSc, grade: _advGradeTier(lSc).label },
+              video_streaming: { score: vSc, grade: _advGradeTier(vSc).label },
+              video_calls: { score: cSc, grade: _advGradeTier(cSc).label },
+              voice_calls: { score: vcSc, grade: _advGradeTier(vcSc).label }
+            }
+          }).catch(() => {});
+        }
+
+        try {
+          const hist = _loadAdvBenchHistory();
+          const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          hist.unshift({ ts: nowStr, mode: `Online · ${isDevice ? 'Dev' : 'Rtr'} · ${modeLbl}`, dl: dlP90, ul: ulP90, grade: bloatGrade.grade, score: overallScore });
+          localStorage.setItem(S._ADV_HIST_KEY, JSON.stringify(hist.slice(0, 5)));
+          _renderAdvBenchHistory();
+        } catch (_e) {}
+
+        _renderAdvBenchChart();
+        if (dlFailed || ulFailed) {
+          const parts = [];
+          if (dlFailed) parts.push('Download');
+          if (ulFailed) parts.push('Upload');
+          const msg = `${parts.join(' & ')} test returned 0 bytes (${srcLbl} · ${modeLbl})`;
+          setProg(100, msg);
+          showToast(msg, 'warning');
+        } else {
+          setProg(100, `Done (${srcLbl} · ${modeLbl}) via ${host} · ↓${dlP90.toFixed(1)} ↑${ulP90.toFixed(1)} Mbps · MOS ${mos.toFixed(2)}`);
+          showToast(`Speed Test (${srcLbl} · ${modeLbl}): ${overallScore}/100 (Bloat ${bloatGrade.grade})`, 'success');
+        }
+      } catch (e) {
+        if (e && e.name === 'AbortError') {
+          setProg(0, 'Speed test stopped by user.');
+          showToast('Speed test stopped', 'info');
+        } else {
+          setProg(0, 'Speed test failed: ' + (e && e.message ? e.message : String(e)));
+          showToast('Speed test error: ' + (e && e.message ? e.message : String(e)), 'error');
+        }
+      } finally {
+        telemAlive = false;
+        clearInterval(telemTimer);
+        if (dlTicker) clearInterval(dlTicker);
+        if (ulTicker) clearInterval(ulTicker);
+        for (const x of S._advBenchXhrs) { try { x.abort(); } catch (_e) {} }
+        S._advBenchXhrs = [];
+        S._advBenchAbort = null;
+        S._advBenchRunning = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'Run Again'; btn.classList.remove('is-stop'); }
+      }
+    }
+
 export async function runAdvancedLocalBench(btn) {
       btn = btn || document.getElementById('btnRunAdvBench');
       if (S._advBenchRunning) {
@@ -296,6 +847,9 @@ export async function runAdvancedLocalBench(btn) {
         for (const x of S._advBenchXhrs) { try { x.abort(); } catch (e) {} }
         S._advBenchXhrs = [];
         return;
+      }
+      if (_getAdvScope() === 'online') {
+        return _runUnifiedOnlineSpeedTest(btn);
       }
       const selTarget = document.getElementById('advBenchTarget')?.value || 'self';
       if (selTarget !== 'self') {
@@ -332,7 +886,7 @@ export async function runAdvancedLocalBench(btn) {
           _setAdvTxt('advBenchLossSub', `Loss: ${Number(j.loss_pct || 0).toFixed(1)}%`);
           _setAdvTxt('advBenchBloat', `${j.bloat_grade || '--'} · +${Number(j.bloat_med_ms || 0).toFixed(1)} ms`);
           _setAdvTxt('advBenchBloatSub', `DL +${Number(dd.p50 || 0).toFixed(1)} / UL +${Number(ud.p50 || 0).toFixed(1)} · ${j.rpm || 0} RPM`);
-          _setAdvTxt('advBenchCpu', `${Number(sa.cpu_pct || 0).toFixed(1)}% / ${Number(sa.sirq_pct || 0).toFixed(1)}%`);
+          _setAdvTxt('advBenchCpu', `${Number(sa.cpu_pct || 0).toFixed(1)}/${Number(sa.sirq_pct || 0).toFixed(1)}%`);
           _setAdvTxt('advBenchTempSub', `Temp: ${Math.round(Number(sa.temp_c || 0))}°C`);
           _setAdvTxt('advBenchRam', `${Number(sa.mem_used_pct || 0).toFixed(1)}%`);
           _setAdvTxt('advBenchSlabSub', `${Math.round((sa.mem_avail_kb || 0) / 1024)}M free · ${Math.round((sa.slab_kb || 0) / 1024)}M`);
@@ -401,7 +955,7 @@ export async function runAdvancedLocalBench(btn) {
           if (s.mem_used_pct != null) ramSamples.push(Number(s.mem_used_pct));
           if (s.storage_pct != null) storSamples.push(Number(s.storage_pct));
           pushPt({ cpu: Number(s.cpu_pct || 0), ram: Number(s.mem_used_pct || 0), storage: Number(s.storage_pct || 0) });
-          _setAdvTxt('advBenchCpu', `${Number(s.cpu_pct || 0).toFixed(1)}% / ${Number(s.sirq_pct || 0).toFixed(1)}%`);
+          _setAdvTxt('advBenchCpu', `${Number(s.cpu_pct || 0).toFixed(1)}/${Number(s.sirq_pct || 0).toFixed(1)}%`);
           if (s.temp_c) _setAdvTxt('advBenchTempSub', `Temp: ${Math.round(s.temp_c)}°C`);
           if (s.mem_total_kb) {
             _setAdvTxt('advBenchRam', `${Number(s.mem_used_pct || 0).toFixed(1)}%`);
@@ -431,7 +985,7 @@ export async function runAdvancedLocalBench(btn) {
         try { await apiFetch('/api/bench/telemetry', { signal: ac.signal }); } catch (e) {}
 
         // ---- PHASE 1: Warmup & Idle RTT + RFC 3550 Jitter ----
-        const idleBand = { t0: elapsedS(), t1: null, lbl: 'IDLE', fill: '#f59e0b' };
+        const idleBand = { t0: 0, t1: null, lbl: 'IDLE', fill: '#f59e0b' };
         S._advBenchPhaseBands.push(idleBand);
         setProg(4, `Phase 1/4: Warming TLS/ARP (${cfg.warmup} probes)...`);
         for (let i = 0; i < cfg.warmup; i++) {
@@ -644,8 +1198,8 @@ export async function runAdvancedLocalBench(btn) {
         const combinedLoadedRtt = [...dlLoadedRtts, ...ulLoadedRtts];
         const loadedMedRtt = combinedLoadedRtt.length ? _advStats(combinedLoadedRtt).p50 : idleSt.p50;
         const rpm = loadedMedRtt > 0 ? Math.round(60000 / loadedMedRtt) : 0;
-        const bloatMed = (dlDSt.p50 + ulDSt.p50) / 2;
-        const bloatGrade = _advBloatGrade(Math.max(dlDSt.p50, ulDSt.p50));
+        const bloatMed = Math.max(dlDSt.p50, ulDSt.p50);
+        const bloatGrade = _advBloatGrade(bloatMed);
 
         const cpuSt = _advStats(cpuSamples);
         const sirqSt = _advStats(sirqSamples);
@@ -672,9 +1226,9 @@ export async function runAdvancedLocalBench(btn) {
         _setAdvTxt('advBenchScore', String(overallScore));
         _setAdvTxt('advBenchGradeLbl', `GRADE ${bloatGrade.grade}`);
         _setAdvTxt('advBenchScoreMmm', `Score: ${scMin} / ${overallScore} / ${scMax}`);
-        _setAdvTxt('advBenchBloat', `${bloatGrade.grade} · +${bloatMed.toFixed(1)} ms`);
+        _setAdvTxt('advBenchBloat', `${bloatGrade.grade} · +${bloatMed.toFixed(0)}ms`);
         _setAdvTxt('advBenchBloatSub', `DL +${dlDSt.p50.toFixed(0)} / UL +${ulDSt.p50.toFixed(0)} · ${rpm} RPM`);
-        _setAdvTxt('advBenchCpu', `${cpuSt.avg.toFixed(1)}% / ${sirqSt.avg.toFixed(1)}%`);
+        _setAdvTxt('advBenchCpu', `${cpuSt.avg.toFixed(1)}/${sirqSt.avg.toFixed(1)}%`);
         if (lastSys) {
           _setAdvTxt('advBenchRam', `${ramSt.avg.toFixed(1)}%`);
           _setAdvTxt('advBenchSlabSub', `${Math.round((lastSys.mem_avail_kb || 0) / 1024)}M free · ${Math.round((lastSys.slab_kb || 0) / 1024)}M`);
@@ -699,7 +1253,7 @@ export async function runAdvancedLocalBench(btn) {
         try {
           const hist = _loadAdvBenchHistory();
           const nowStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-          hist.unshift({ ts: nowStr, mode: isDeep ? 'Deep' : 'Std', dl: dlSt.p90, ul: ulSt.p90, grade: bloatGrade.grade, score: overallScore });
+          hist.unshift({ ts: nowStr, mode: `Offline · ${isDeep ? 'Deep' : 'Fast'}`, dl: dlSt.p90, ul: ulSt.p90, grade: bloatGrade.grade, score: overallScore });
           localStorage.setItem(S._ADV_HIST_KEY, JSON.stringify(hist.slice(0, 5)));
           _renderAdvBenchHistory();
         } catch (e) {}
@@ -1851,7 +2405,7 @@ export function initDiagnosticsBench() {
           } catch (e) {}
         }
       });
-  S._supportFormExpanded = false;
+  S._supportFormExpanded = true;
   S._supportReportPrefetchInflight = null;
   window.confirmOpenPortUrl = confirmOpenPortUrl;
 }

@@ -170,11 +170,14 @@ start_service() {
 
     PORT=$(jq -r '.port // 5000' "$CONF_FILE" 2>/dev/null)
     case "$PORT" in ''|*[!0-9]*) PORT=5000 ;; esac
+    _ssh_port=$(uci -q get dropbear.main.Port 2>/dev/null || uci -q get dropbear.@dropbear[0].Port 2>/dev/null || echo 22)
+    case "$_ssh_port" in ''|*[!0-9]*) _ssh_port=22 ;; esac
     BACKEND_PORT=$((PORT + 1))
-    while [ "$BACKEND_PORT" -eq 80 ] || [ "$BACKEND_PORT" -eq 443 ] || [ "$BACKEND_PORT" -eq 7681 ] || [ "$BACKEND_PORT" -eq 7682 ] || [ "$BACKEND_PORT" -eq 8080 ]; do
+    while [ "$BACKEND_PORT" -eq 80 ] || [ "$BACKEND_PORT" -eq 443 ] || [ "$BACKEND_PORT" -eq 7681 ] || [ "$BACKEND_PORT" -eq 7682 ] || [ "$BACKEND_PORT" -eq 8080 ] || [ "$BACKEND_PORT" -eq 15600 ] || [ "$BACKEND_PORT" -eq "$_ssh_port" ]; do
         BACKEND_PORT=$((BACKEND_PORT + 10))
     done
     [ "$BACKEND_PORT" -gt 65535 ] && BACKEND_PORT=18501
+    [ "$BACKEND_PORT" -eq "$_ssh_port" ] && BACKEND_PORT=18511
     ALLOW_UPLOAD=$(jq -r 'if .allow_upload == false then false else true end' "$CONF_FILE" 2>/dev/null)
     ALLOW_DELETE=$(jq -r 'if .allow_delete == false then false else true end' "$CONF_FILE" 2>/dev/null)
     USER=$(jq -r '.user // empty' "$CONF_FILE" 2>/dev/null)

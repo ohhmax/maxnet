@@ -36,12 +36,19 @@ start_service() {
     (
         [ -r /usr/lib/maxnet/net_helpers.sh ] && . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
         [ -r /usr/lib/maxnet/tailscale_funnel.sh ] && . /usr/lib/maxnet/tailscale_funnel.sh 2>/dev/null || true
+        command -v curl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || exit 0
+        # Non-blocking async wait with progressive backoff (2s x 20 = 40s, then 5s x 16 = 80s -> 120s total)
         _i=0
-        while [ "$_i" -lt 25 ]; do
+        _sleep_s=2
+        while [ "$_i" -lt 36 ]; do
             [ "$(cat /tmp/ts_waiter.tok 2>/dev/null || true)" = "$_wait_tok" ] || exit 0
             if [ -S /var/run/tailscale/tailscaled.sock ]; then
                 _ts_json=$(curl -s --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null || true)
                 if printf '%s' "$_ts_json" | jq -e '.BackendState == "Running" and .Self.Online == true' >/dev/null 2>&1; then
+                    if command -v flock >/dev/null 2>&1; then
+                        exec 9>/tmp/tailscale_wan_hotplug.lock
+                        flock -n 9 || exit 0
+                    fi
                     type apply_saved_tailscale_prefs >/dev/null 2>&1 && apply_saved_tailscale_prefs >/dev/null 2>&1 || true
                     type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes >/dev/null 2>&1 || true
                     if type ts_funnel_read_conf >/dev/null 2>&1; then
@@ -55,7 +62,8 @@ start_service() {
                     exit 0
                 fi
             fi
-            sleep 2
+            [ "$_i" -ge 20 ] && _sleep_s=5
+            sleep "$_sleep_s"
             _i=$((_i + 1))
         done
         [ "$(cat /tmp/ts_waiter.tok 2>/dev/null || true)" = "$_wait_tok" ] || exit 0

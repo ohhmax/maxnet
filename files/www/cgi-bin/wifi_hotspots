@@ -15,10 +15,42 @@ printf '%s\r\n' 'Content-Type: application/json' 'Cache-Control: no-cache, no-st
 [ "${REQUEST_METHOD:-GET}" = "OPTIONS" ] && exit 0
 
 CONF_FILE="/etc/maxnet_wifi_hotspots.json"
+LOCK_STORE_FILE="/tmp/maxnet_wifi_hotspots.lock"
+FAIL_COUNTS_FILE="/tmp/maxnet_hotspot_fail_counts"
 MAX_PROFILES=10
 FAILOVER_BIN="/usr/bin/maxnet_hotspot_failover.sh"
 
+acquire_store_lock() {
+    local _i=0
+    exec 7>"$LOCK_STORE_FILE" || return 1
+    while ! flock -n 7 2>/dev/null; do
+        _i=$((_i + 1))
+        if [ "$_i" -ge 10 ]; then
+            exec 7>&- 2>/dev/null || true
+            return 1
+        fi
+        sleep 1
+    done
+    return 0
+}
+
+release_store_lock() {
+    exec 7>&- 2>/dev/null || true
+}
+
+clear_profile_fail_count() {
+    local pid="$1"
+    [ -n "$pid" ] && [ -r "$FAIL_COUNTS_FILE" ] || return 0
+    _ID="$pid" awk -F'\037' -v OFS='\037' '
+        $1 == ENVIRON["_ID"] { next }
+        NF >= 3 { print }
+    ' "$FAIL_COUNTS_FILE" > "${FAIL_COUNTS_FILE}.tmp.$$" 2>/dev/null \
+        && mv -f "${FAIL_COUNTS_FILE}.tmp.$$" "$FAIL_COUNTS_FILE" 2>/dev/null \
+        || rm -f "${FAIL_COUNTS_FILE}.tmp.$$" 2>/dev/null
+}
+
 json_error() {
+    release_store_lock
     jq -cn --arg message "$1" '{status:"error",message:$message}'
     exit 0
 }
@@ -125,7 +157,7 @@ get_active_sta_info() {
 }
 
 scan_visible_ssids() {
-    # Outputs lines: <ssid>|<freq_mhz>|<signal_dbm>
+    # Outputs lines: <ssid>\037<freq_mhz>\037<signal_dbm>
     local seen_phys=" " scan_devs="" phy_dir phy chosen dev wdev raw="" out=""
     command -v iw >/dev/null 2>&1 || return 0
     for phy_dir in /sys/class/ieee80211/phy*; do
@@ -171,7 +203,7 @@ ${out}"
                     g=$0; sub(/^.*Signal:[ \t]*/, "", g); sig=int(g)
                     if (essid != "") {
                         f = (ch >= 36) ? 5180 : 2412
-                        printf "%s|%d|%d\n", essid, f, sig
+                        printf "%s\037%d\037%d\n", essid, f, sig
                         essid=""
                     }
                 }
@@ -181,7 +213,7 @@ ${out}"
 
     [ -n "$raw" ] && printf '%s\n' "$raw" | awk '
         /^BSS / {
-            if (ssid != "" && freq > 0) printf "%s|%d|%d\n", ssid, freq, sig
+            if (ssid != "" && freq > 0) printf "%s\037%d\037%d\n", ssid, freq, sig
             ssid=""; freq=0; sig=-100
         }
         /freq:/ { freq = int($2) }
@@ -191,7 +223,7 @@ ${out}"
             if (s != "" && s != "\\x00") ssid = s
         }
         END {
-            if (ssid != "" && freq > 0) printf "%s|%d|%d\n", ssid, freq, sig
+            if (ssid != "" && freq > 0) printf "%s\037%d\037%d\n", ssid, freq, sig
         }
     '
 }
@@ -199,10 +231,14 @@ ${out}"
 auto_sync_current_sta() {
     # Automatically saves the currently connected Repeater/WISP Wi-Fi if not already stored
     [ -n "${ACTIVE_SSID:-}" ] && [ "${ACTIVE_CONNECTED:-false}" = "true" ] || return 0
+    acquire_store_lock || return 0
     local store exists cur_key cur_enc cur_dev cur_scan cur_band cur_hid now new_id updated cur_cnt
     store=$(read_store)
     exists=$(printf '%s' "$store" | jq -r --arg s "$ACTIVE_SSID" '[.profiles[]? | select(.ssid == $s)] | length')
-    [ "${exists:-0}" -gt 0 ] 2>/dev/null && return 0
+    if [ "${exists:-0}" -gt 0 ] 2>/dev/null; then
+        release_store_lock
+        return 0
+    fi
 
     cur_key=$(uci -q get wireless.wwan.key 2>/dev/null || echo "")
     cur_enc=$(uci -q get wireless.wwan.encryption 2>/dev/null || echo "psk2")
@@ -225,7 +261,10 @@ auto_sync_current_sta() {
     case "$now" in ''|*[!0-9]*) now=0 ;; esac
     new_id="hs_${now}_$$"
     cur_cnt=$(printf '%s' "$store" | jq -r '.profiles | length')
-    [ "${cur_cnt:-0}" -ge "$MAX_PROFILES" ] 2>/dev/null && return 0
+    if [ "${cur_cnt:-0}" -ge "$MAX_PROFILES" ] 2>/dev/null; then
+        release_store_lock
+        return 0
+    fi
     updated=$(printf '%s' "$store" | jq -c \
         --arg id "$new_id" \
         --arg ssid "$ACTIVE_SSID" \
@@ -247,6 +286,7 @@ auto_sync_current_sta() {
             last_connected: $now
         }])')
     write_store "$updated" >/dev/null 2>&1 || true
+    release_store_lock
 }
 
 emit_list() {
@@ -311,9 +351,11 @@ case "$ACTION" in
 
     set_auto_switch)
         EN=$(printf '%s' "$BODY" | jq -r 'if .enabled == false or .enabled == 0 or .enabled == "0" then "false" else "true" end')
+        acquire_store_lock || json_error "Hotspot store busy, try again"
         STORE=$(read_store)
         UPDATED=$(printf '%s' "$STORE" | jq -c --argjson en "$EN" '.auto_switch = $en')
         write_store "$UPDATED" || json_error "Failed to save auto-switch setting"
+        release_store_lock
         emit_list
         ;;
 
@@ -382,13 +424,25 @@ case "$ACTION" in
             fi
         fi
 
+        acquire_store_lock || json_error "Hotspot store busy, try again"
         STORE=$(read_store)
-        EXISTING_IDX=$(printf '%s' "$STORE" | jq -r --arg id "$REQ_ID" --arg ssid "$SSID" '
-            .profiles | to_entries | map(
-                select(($id != "" and .value.id == $id) or (.value.ssid == $ssid))
-            ) | if length > 0 then .[0].key else -1 end
-        ')
+        if [ -n "$REQ_ID" ]; then
+            EXISTING_IDX=$(printf '%s' "$STORE" | jq -r --arg id "$REQ_ID" '
+                .profiles | to_entries | map(select(.value.id == $id)) | if length > 0 then .[0].key else -1 end
+            ')
+            DUP_IDX=$(printf '%s' "$STORE" | jq -r --arg id "$REQ_ID" --arg ssid "$SSID" '
+                .profiles | to_entries | map(select(.value.id != $id and .value.ssid == $ssid)) | if length > 0 then .[0].key else -1 end
+            ')
+            if [ "$DUP_IDX" != "-1" ]; then
+                json_error "Another saved hotspot already uses the SSID \"${SSID}\""
+            fi
+        else
+            EXISTING_IDX=$(printf '%s' "$STORE" | jq -r --arg ssid "$SSID" '
+                .profiles | to_entries | map(select(.value.ssid == $ssid)) | if length > 0 then .[0].key else -1 end
+            ')
+        fi
 
+        SAVED_ID=""
         if [ "$EXISTING_IDX" = "-1" ]; then
             CUR_COUNT=$(printf '%s' "$STORE" | jq -r '.profiles | length')
             [ "${CUR_COUNT:-0}" -lt "$MAX_PROFILES" ] || json_error "Maximum $MAX_PROFILES saved hotspots reached. Delete one first."
@@ -396,6 +450,7 @@ case "$ACTION" in
                 json_error "Password is required for secured Wi-Fi hotspots"
             fi
             NEW_ID="hs_$(date +%s 2>/dev/null || echo 0)_$$"
+            SAVED_ID="$NEW_ID"
             UPDATED=$(printf '%s' "$STORE" | jq -c \
                 --arg id "$NEW_ID" \
                 --arg ssid "$SSID" \
@@ -428,6 +483,11 @@ case "$ACTION" in
                     static_dns: $s_dns
                 }])')
         else
+            OLD_KEY=$(printf '%s' "$STORE" | jq -r --argjson idx "$EXISTING_IDX" '.profiles[$idx].key // ""')
+            SAVED_ID=$(printf '%s' "$STORE" | jq -r --argjson idx "$EXISTING_IDX" '.profiles[$idx].id // ""')
+            if [ "$ENC" != "none" ] && [ -z "$KEY" ] && [ -z "$OLD_KEY" ]; then
+                json_error "Password is required when enabling encryption (${ENC})"
+            fi
             UPDATED=$(printf '%s' "$STORE" | jq -c \
                 --argjson idx "$EXISTING_IDX" \
                 --arg ssid "$SSID" \
@@ -461,6 +521,8 @@ case "$ACTION" in
         fi
 
         write_store "$UPDATED" || json_error "Failed to save hotspot profile"
+        [ -n "$SAVED_ID" ] && clear_profile_fail_count "$SAVED_ID"
+        release_store_lock
 
         # If editing the currently active repeater SSID's credentials, update wwan and repeater_mirror APs too
         CUR_WWAN_SSID=$(uci -q get wireless.wwan.ssid 2>/dev/null || echo "")
@@ -529,17 +591,20 @@ case "$ACTION" in
         CUR_ENC=$(normalize_hotspot_enc "$CUR_ENC")
         [ "$CUR_ENC" = "none" ] && CUR_KEY=""
 
+        acquire_store_lock || json_error "Hotspot store busy, try again"
         STORE=$(read_store)
         EXISTING_IDX=$(printf '%s' "$STORE" | jq -r --arg ssid "$CUR_SSID" '
             .profiles | to_entries | map(select(.value.ssid == $ssid)) | if length > 0 then .[0].key else -1 end
         ')
         NOW=$(date +%s 2>/dev/null || echo 0)
         case "$NOW" in ''|*[!0-9]*) NOW=0 ;; esac
+        SAVED_ID=""
 
         if [ "$EXISTING_IDX" = "-1" ]; then
             CUR_COUNT=$(printf '%s' "$STORE" | jq -r '.profiles | length')
             [ "${CUR_COUNT:-0}" -lt "$MAX_PROFILES" ] || json_error "Maximum $MAX_PROFILES saved hotspots reached. Delete one first."
             NEW_ID="hs_${NOW}_$$"
+            SAVED_ID="$NEW_ID"
             UPDATED=$(printf '%s' "$STORE" | jq -c \
                 --arg id "$NEW_ID" \
                 --arg ssid "$CUR_SSID" \
@@ -562,6 +627,7 @@ case "$ACTION" in
                     last_connected: $now
                 }])')
         else
+            SAVED_ID=$(printf '%s' "$STORE" | jq -r --argjson idx "$EXISTING_IDX" '.profiles[$idx].id // ""')
             UPDATED=$(printf '%s' "$STORE" | jq -c \
                 --argjson idx "$EXISTING_IDX" \
                 --arg key "$CUR_KEY" \
@@ -579,6 +645,8 @@ case "$ACTION" in
                 })')
         fi
         write_store "$UPDATED" || json_error "Failed to save current hotspot"
+        [ -n "$SAVED_ID" ] && clear_profile_fail_count "$SAVED_ID"
+        release_store_lock
         emit_list
         ;;
 
@@ -586,11 +654,13 @@ case "$ACTION" in
         REQ_ID=$(printf '%s' "$BODY" | jq -r '.id // ""')
         EN=$(printf '%s' "$BODY" | jq -r 'if .enabled == false or .enabled == 0 or .enabled == "0" then "false" else "true" end')
         [ -n "$REQ_ID" ] || json_error "Missing hotspot id"
+        acquire_store_lock || json_error "Hotspot store busy, try again"
         STORE=$(read_store)
         UPDATED=$(printf '%s' "$STORE" | jq -c --arg id "$REQ_ID" --argjson en "$EN" '
             .profiles = (.profiles | map(if .id == $id then .enabled = $en else . end))
         ')
         write_store "$UPDATED" || json_error "Failed to update hotspot"
+        release_store_lock
         emit_list
         ;;
 
@@ -599,6 +669,7 @@ case "$ACTION" in
         DIR=$(printf '%s' "$BODY" | jq -r '.dir // ""')
         [ -n "$REQ_ID" ] || json_error "Missing hotspot id"
         case "$DIR" in up|down) ;; *) json_error "Invalid move direction" ;; esac
+        acquire_store_lock || json_error "Hotspot store busy, try again"
         STORE=$(read_store)
         UPDATED=$(printf '%s' "$STORE" | jq -c --arg id "$REQ_ID" --arg dir "$DIR" '
             (.profiles | sort_by(.priority // 999)) as $list |
@@ -615,12 +686,14 @@ case "$ACTION" in
             end
         ')
         write_store "$UPDATED" || json_error "Failed to reorder hotspot"
+        release_store_lock
         emit_list
         ;;
 
     delete)
         REQ_ID=$(printf '%s' "$BODY" | jq -r '.id // ""')
         [ -n "$REQ_ID" ] || json_error "Missing hotspot id"
+        acquire_store_lock || json_error "Hotspot store busy, try again"
         STORE=$(read_store)
         UPDATED=$(printf '%s' "$STORE" | jq -c --arg id "$REQ_ID" '
             .profiles = (
@@ -630,6 +703,8 @@ case "$ACTION" in
             )
         ')
         write_store "$UPDATED" || json_error "Failed to delete hotspot"
+        clear_profile_fail_count "$REQ_ID"
+        release_store_lock
         emit_list
         ;;
 
@@ -651,24 +726,28 @@ case "$ACTION" in
         SCAN_SIG=""
         if [ "$FORCE" != "1" ] && [ "$TARGET_HIDDEN" != "1" ]; then
             SCAN_OUT=$(scan_visible_ssids)
-            MATCH_LINE=$(printf '%s\n' "$SCAN_OUT" | awk -F'|' -v t="$TARGET_SSID" '
-                $1 == t {
+            MATCH_LINE=$(printf '%s\n' "$SCAN_OUT" | _T="$TARGET_SSID" awk -F'\037' '
+                $1 == ENVIRON["_T"] {
                     if (best_sig == "" || int($3) > int(best_sig)) {
                         best_sig = $3
                         best_freq = $2
                     }
                 }
-                END { if (best_sig != "") printf "%s|%s\n", best_freq, best_sig }
+                END { if (best_sig != "") printf "%s\037%s\n", best_freq, best_sig }
             ')
             if [ -z "$MATCH_LINE" ]; then
                 jq -cn --arg ssid "$TARGET_SSID" '{status:"error",code:"not_in_range",message:("\"" + $ssid + "\" is not available right now. Turn on its hotspot and try again.")}'
                 exit 0
             fi
-            SCAN_FREQ=$(printf '%s' "$MATCH_LINE" | cut -d'|' -f1)
-            SCAN_SIG=$(printf '%s' "$MATCH_LINE" | cut -d'|' -f2)
+            SCAN_FREQ=$(printf '%s' "$MATCH_LINE" | awk -F'\037' '{print $1}')
+            SCAN_SIG=$(printf '%s' "$MATCH_LINE" | awk -F'\037' '{print $2}')
         fi
 
         rm -f /tmp/maxnet_manual_disconnect 2>/dev/null || true
+        _HS_NOW_TS=$(date +%s 2>/dev/null || echo 1)
+        _HS_PEND_TOK="${_HS_NOW_TS}_$$"
+        printf '%s\n' "$_HS_NOW_TS" > /tmp/maxnet_wifi_connect_ts 2>/dev/null || true
+        printf '%s\n' "$_HS_PEND_TOK" > /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
         (
             for _fd in 3 4 5 6 7 8 9; do eval "exec ${_fd}>&-" 2>/dev/null || true; done
             "$FAILOVER_BIN" --connect "$REQ_ID" "${SCAN_FREQ:-0}" "$TARGET_MODE" >/dev/null 2>&1

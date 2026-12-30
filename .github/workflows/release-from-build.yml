@@ -262,10 +262,21 @@ jobs:
                   raise SystemExit(f"ERROR: Signature verification failed for {fn}")
           print(f"Signature verification passed for {len(files)} asset(s)")
           PY
+          cat <<'EOF' > /tmp/release_notes.md
+          > [!CAUTION]
+          > **TESTER BUILD ONLY**
+          > Untested firmware. May not work on your router. Non-testers: DO NOT FLASH.
+
+          > [!TIP]
+          > **Want a stable release?**
+          > Download tested firmware: [MAXNET](https://ohhmax.github.io/maxnet/)
+          EOF
+          printf '\nSigned release published from verified build run %s (%s).\n' "${SOURCE_RUN_ID}" "${TARGET_SHA}" >> /tmp/release_notes.md
+
           if ! gh release create "$TAG_NAME" custom/release_files/* \
             --repo "$REPO" \
             --title "$RELEASE_TITLE" \
-            --notes "Signed release published from verified build run ${SOURCE_RUN_ID} (${TARGET_SHA})."; then
+            --notes-file /tmp/release_notes.md; then
             echo "=== DIAGNOSTIC RELEASE POST ==="
             curl -sS -D - -o /tmp/rel_err.json -X POST \
               -H "Accept: application/vnd.github+json" \

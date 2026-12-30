@@ -19,18 +19,66 @@ esac
 
 if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
     . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
-    type sync_encrypted_dns_fw >/dev/null 2>&1 && sync_encrypted_dns_fw >/dev/null 2>&1 || true
 fi
 
+_edns_lock="/tmp/maxnet_edns_hotplug.flock"
+_edns_use_flock=0
+if command -v flock >/dev/null 2>&1; then
+    if exec 9>"$_edns_lock"; then
+        _li=0
+        while ! flock -n 9 2>/dev/null; do
+            _li=$((_li + 1))
+            if [ "$_li" -ge 10 ]; then
+                exec 9>&- 2>/dev/null || true
+                exit 0
+            fi
+            sleep 1
+        done
+        _edns_use_flock=1
+    fi
+fi
+
+_edns_mode="off"
 if [ -s /etc/maxnet_encrypted_dns.json ] && command -v jq >/dev/null 2>&1; then
     _edns_mode=$(jq -r '.mode // "off"' /etc/maxnet_encrypted_dns.json 2>/dev/null || echo "off")
-    if [ "$_edns_mode" = "dot" ] && [ -x /etc/init.d/stubby ]; then
-        /etc/init.d/stubby restart >/dev/null 2>&1 || /etc/init.d/stubby start >/dev/null 2>&1 || true
-    elif [ "$_edns_mode" = "doh" ] && [ -x /etc/init.d/https-dns-proxy ]; then
-        if pgrep -x https-dns-proxy >/dev/null 2>&1 || /etc/init.d/https-dns-proxy enabled >/dev/null 2>&1; then
-            /etc/init.d/https-dns-proxy restart >/dev/null 2>&1 || /etc/init.d/https-dns-proxy start >/dev/null 2>&1 || true
-        fi
+fi
+
+_edns_port=""
+_edns_svc=""
+_edns_bin=""
+case "$_edns_mode" in
+    dot) _edns_port="5453"; _edns_svc="stubby"; _edns_bin="stubby" ;;
+    doh) _edns_port="5053"; _edns_svc="https-dns-proxy"; _edns_bin="https-dns-proxy" ;;
+esac
+
+_is_secondary=0
+case "$INTERFACE" in
+    wan6|wan_lan6|wan_usb6|wan_usb[1-5]|wwan6) _is_secondary=1 ;;
+esac
+
+if [ -n "$_edns_bin" ] && command -v "$_edns_bin" >/dev/null 2>&1 && [ -x "/etc/init.d/$_edns_svc" ]; then
+    if [ "$_is_secondary" -eq 1 ] && type is_edns_port_listening >/dev/null 2>&1 && is_edns_port_listening "$_edns_port"; then
+        :
+    else
+        "/etc/init.d/$_edns_svc" restart >/dev/null 2>&1 || "/etc/init.d/$_edns_svc" start >/dev/null 2>&1 || true
     fi
+fi
+
+if [ -n "$_edns_port" ] && type is_edns_port_listening >/dev/null 2>&1; then
+    _poll=0
+    while [ "$_poll" -lt 5 ]; do
+        is_edns_port_listening "$_edns_port" && break
+        sleep 1
+        _poll=$((_poll + 1))
+    done
+fi
+
+type ensure_encrypted_dns_safe >/dev/null 2>&1 && ensure_encrypted_dns_safe 0 >/dev/null 2>&1 || true
+type sync_encrypted_dns_fw >/dev/null 2>&1 && sync_encrypted_dns_fw >/dev/null 2>&1 || true
+
+if [ "$_edns_use_flock" -eq 1 ]; then
+    flock -u 9 2>/dev/null || true
+    exec 9>&- 2>/dev/null || true
 fi
 
 exit 0

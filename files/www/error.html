@@ -1,20 +1,20 @@
 <!DOCTYPE html>
+<!-- MAXNET Router OS — error | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>MAXNET // GATEWAY STATUS</title>
+  <title>MAXNET</title>
   <script>
     (function() {
       try {
         var mode = localStorage.getItem('maxnet_theme_mode') || localStorage.getItem('maxnet_theme');
         var theme = 'dark';
-        if (mode === 'day' || mode === 'light') {
-          theme = 'light';
-        } else if (mode === 'auto') {
-          theme = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
-        }
+        if (mode === 'day' || mode === 'light') theme = 'light';
+        else if (mode === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) theme = 'light';
         document.documentElement.setAttribute('data-theme', theme);
+        var acc = localStorage.getItem('maxnet_accent') || 'orange';
+        document.documentElement.setAttribute('data-accent', acc);
       } catch (e) {}
     })();
   </script>
@@ -22,259 +22,175 @@
     :root {
       --bg: #080808;
       --card: #111113;
-      --card-inner: #161618;
-      --border-main: rgba(255, 255, 255, 0.08);
-      --border-sub: rgba(255, 255, 255, 0.04);
-      --border-active: rgba(255, 255, 255, 0.16);
-      --text-main: #ffffff;
-      --text-muted: #a1a1aa;
-      --text-dim: #71717a;
-      --badge-bg: rgba(255, 255, 255, 0.06);
-      --badge-border: rgba(255, 255, 255, 0.12);
-      --font-family: -apple-system, BlinkMacSystemFont, "Plus Jakarta Sans", "Inter", "Segoe UI", Roboto, sans-serif;
-      --font-mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, Monaco, monospace;
+      --card-inner: #18181b;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --dim: #71717a;
+      --accent: #f97316;
+      --accent-soft: rgba(249, 115, 22, 0.12);
+      --accent-border: rgba(249, 115, 22, 0.34);
+      --accent-fg: #0b1120;
+      --font: -apple-system, BlinkMacSystemFont, "Plus Jakarta Sans", "Inter", "Segoe UI", Roboto, sans-serif;
+      --mono: ui-monospace, "JetBrains Mono", SFMono-Regular, Menlo, Monaco, monospace;
     }
-
-    [data-theme="light"] {
+    html[data-theme="light"] {
       --bg: #f4f4f5;
       --card: #ffffff;
       --card-inner: #f4f4f5;
-      --border-main: #e4e4e7;
-      --border-sub: #f4f4f5;
-      --border-active: #d4d4d8;
-      --text-main: #09090b;
-      --text-muted: #52525b;
-      --text-dim: #71717a;
-      --badge-bg: rgba(0, 0, 0, 0.04);
-      --badge-border: #e4e4e7;
+      --border: #e4e4e7;
+      --text: #09090b;
+      --muted: #52525b;
+      --dim: #71717a;
     }
-
+    html[data-accent="emerald"] { --accent: #10b981; --accent-soft: rgba(16,185,129,.12); --accent-border: rgba(16,185,129,.34); }
+    html[data-accent="sky"]     { --accent: #38bdf8; --accent-soft: rgba(56,189,248,.12); --accent-border: rgba(56,189,248,.34); }
+    html[data-accent="violet"]  { --accent: #a855f7; --accent-soft: rgba(168,85,247,.12); --accent-border: rgba(168,85,247,.34); }
+    html[data-accent="rose"]    { --accent: #f43f5e; --accent-soft: rgba(244,63,94,.12);  --accent-border: rgba(244,63,94,.34); }
+    html[data-accent="slate"]   { --accent: #94a3b8; --accent-soft: rgba(148,163,184,.12); --accent-border: rgba(148,163,184,.34); }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
-      background-color: var(--bg);
-      color: var(--text-main);
-      font-family: var(--font-family);
       min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
       padding: 20px;
-      transition: background-color 0.2s ease, color 0.2s ease;
+      -webkit-font-smoothing: antialiased;
     }
-
-    .error-card {
-      background: var(--card);
-      border: 1px solid var(--border-main);
-      border-radius: 12px;
-      max-width: 460px;
+    .card {
       width: 100%;
-      padding: 28px 24px;
+      max-width: 380px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 30px 24px 24px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
-      box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3);
+      align-items: center;
+      text-align: center;
+      gap: 12px;
+      box-shadow: 0 18px 40px -22px rgba(0, 0, 0, 0.45);
     }
-
-    .header-bar {
+    .brand {
+      width: 52px;
+      height: 52px;
+      border-radius: 15px;
       display: flex;
       align-items: center;
-      justify-content: space-between;
+      justify-content: center;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+      margin-bottom: 2px;
     }
-
-    .status-badge {
-      font-family: var(--font-mono);
-      font-size: 10.5px;
-      font-weight: 700;
-      letter-spacing: 0.5px;
-      text-transform: uppercase;
-      padding: 4px 9px;
-      border-radius: 5px;
-      background: var(--badge-bg);
-      border: 1px solid var(--badge-border);
-      color: var(--text-main);
-    }
-
-    .sys-mark {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      font-weight: 700;
-      color: var(--text-dim);
-      letter-spacing: 0.5px;
-    }
-
-    .title-block {
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-
-    .error-title {
-      font-size: 17px;
+    .brand svg { width: 28px; height: 28px; }
+    .code {
+      font-family: var(--mono);
+      font-size: 42px;
       font-weight: 800;
-      letter-spacing: -0.2px;
-      color: var(--text-main);
+      line-height: 1;
+      letter-spacing: -0.04em;
+      color: var(--text);
     }
-
-    .error-desc {
+    .title {
+      font-size: 16px;
+      font-weight: 750;
+      letter-spacing: -0.01em;
+    }
+    .desc {
       font-size: 12.5px;
-      color: var(--text-muted);
       line-height: 1.5;
+      color: var(--muted);
+      max-width: 290px;
     }
-
-    .details-box {
-      background: var(--card-inner);
-      border: 1px solid var(--border-sub);
-      border-radius: 8px;
-      padding: 12px 14px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      font-family: var(--font-mono);
+    .path-pill {
+      max-width: 100%;
+      font-family: var(--mono);
       font-size: 11px;
-    }
-
-    .detail-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-    }
-
-    .detail-label {
-      color: var(--text-dim);
-      font-weight: 600;
-      font-size: 10.5px;
-      text-transform: uppercase;
-    }
-
-    .detail-val {
-      color: var(--text-main);
-      font-weight: 600;
+      color: var(--dim);
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 12px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: 260px;
     }
-
     .actions {
       display: flex;
       gap: 8px;
-      margin-top: 4px;
+      width: 100%;
+      margin-top: 6px;
     }
-
     .btn {
       flex: 1;
+      height: 40px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card-inner);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 12.5px;
+      font-weight: 700;
+      text-decoration: none;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
-      padding: 10px 16px;
-      font-family: var(--font-family);
-      font-size: 12px;
-      font-weight: 700;
-      border-radius: 7px;
-      text-decoration: none;
+      gap: 6px;
       cursor: pointer;
-      border: 1px solid var(--border-main);
-      background: var(--card-inner);
-      color: var(--text-main);
-      transition: all 0.15s ease;
+      transition: opacity 0.15s ease, transform 0.12s ease;
     }
-
-    .btn:hover {
-      border-color: var(--border-active);
-      background: var(--border-sub);
-    }
-
+    .btn:active { transform: scale(0.98); }
     .btn-primary {
-      background: var(--text-main);
-      color: var(--bg);
-      border-color: var(--text-main);
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-fg);
     }
-
-    .btn-primary:hover {
-      opacity: 0.9;
-    }
-
-    .footer-note {
-      font-family: var(--font-mono);
+    .btn-primary:hover { opacity: 0.92; }
+    .foot {
+      margin-top: 14px;
+      font-family: var(--mono);
       font-size: 10px;
-      color: var(--text-dim);
-      text-align: center;
-      margin-top: 10px;
+      letter-spacing: 0.08em;
+      color: var(--dim);
     }
   </style>
 </head>
 <body>
-  <div class="error-card">
-    <div class="header-bar">
-      <span class="status-badge" id="statusBadge">403 FORBIDDEN</span>
-      <span class="sys-mark">MAXNET GATEWAY</span>
+  <main class="card">
+    <div class="brand" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 12.55a11 11 0 0 1 14.08 0"/>
+        <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>
+        <rect x="3" y="18" width="18" height="4" rx="1.5"/>
+        <circle cx="12" cy="19.9" r="0.6" fill="currentColor" stroke="none"/>
+      </svg>
     </div>
-
-    <div class="title-block">
-      <h1 class="error-title" id="errorTitle">Access Restricted</h1>
-      <p class="error-desc" id="errorDesc">
-        Direct directory listing and unauthenticated endpoint execution are forbidden by gateway security policy.
-      </p>
-    </div>
-
-    <div class="details-box">
-      <div class="detail-row">
-        <span class="detail-label">Endpoint</span>
-        <span class="detail-val" id="detailPath">/</span>
-      </div>
-      <div class="detail-row">
-        <span class="detail-label">Gateway Host</span>
-        <span class="detail-val" id="detailHost">10.0.0.1</span>
-      </div>
-      <div class="detail-row">
-        <span class="detail-label">Client Address</span>
-        <span class="detail-val" id="detailClient">--</span>
-      </div>
-      <div class="detail-row">
-        <span class="detail-label">Timestamp</span>
-        <span class="detail-val" id="detailTime">--</span>
-      </div>
-    </div>
-
+    <div class="code" id="errCode">404</div>
+    <h1 class="title" id="errTitle">Page not found</h1>
+    <p class="desc" id="errDesc">This page does not exist on your router.</p>
+    <div class="path-pill" id="errPath">/</div>
     <div class="actions">
-      <a href="/" class="btn btn-primary">
-        <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.2;"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-        Return to Dashboard
-      </a>
-      <button type="button" class="btn" onclick="location.reload()">
-        <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.2;"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-        Retry
-      </button>
+      <a href="/" class="btn btn-primary">Dashboard</a>
+      <button type="button" class="btn" onclick="history.length>1?history.back():location.reload()">Go Back</button>
     </div>
-  </div>
-
-  <div class="footer-note">
-    MAXNET Cybernetic Gateway OS &bull; Secure Embedded Architecture
-  </div>
-
+  </main>
+  <div class="foot">MAXNET ROUTER OS</div>
   <script>
     (function() {
-      var path = window.location.pathname || '/';
-      var host = window.location.host || '10.0.0.1';
-      document.getElementById('detailPath').textContent = path;
-      document.getElementById('detailHost').textContent = host;
-      document.getElementById('detailTime').textContent = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
-
-      var badge = document.getElementById('statusBadge');
-      var title = document.getElementById('errorTitle');
-      var desc = document.getElementById('errorDesc');
-
-      if (path.indexOf('/cgi-bin/') === 0 || path === '/cgi-bin') {
-        badge.textContent = '403 FORBIDDEN';
-        title.textContent = 'Gateway Access Restricted';
-        desc.textContent = 'Direct directory browsing is disabled. Authenticated session token is required to execute gateway CGIs.';
+      var p = window.location.pathname || '/';
+      document.getElementById('errPath').textContent = p;
+      if (p === '/cgi-bin' || p === '/cgi-bin/' || p === '/cgi-bin/index.html') {
+        document.title = 'MAXNET · 403';
+        document.getElementById('errCode').textContent = '403';
+        document.getElementById('errTitle').textContent = 'Access restricted';
+        document.getElementById('errDesc').textContent = 'Direct access to /cgi-bin/ is disabled. Open the dashboard to continue.';
       } else {
-        badge.textContent = '404 NOT FOUND';
-        title.textContent = 'Resource Not Found';
-        desc.textContent = 'The requested endpoint does not exist on this gateway node or has been removed.';
+        document.title = 'MAXNET · 404';
       }
     })();
   </script>

@@ -512,6 +512,7 @@ func (m *daypartManager) handlePortalLogin(w http.ResponseWriter, r *http.Reques
 		http.Redirect(w, r, "/portal?err=rate", http.StatusSeeOther)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil {
 		http.Redirect(w, r, "/portal?err=invalid", http.StatusSeeOther)
 		return
@@ -600,6 +601,10 @@ func (m *daypartManager) handlePortalGreetingAck(w http.ResponseWriter, r *http.
 }
 
 func (m *daypartManager) handlePortalLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	srcIP := clientHostOnly(r.RemoteAddr)
 	m.mu.Lock()
 	devKey := m.portalDevKeyLocked(srcIP, "")
@@ -860,7 +865,7 @@ func renderPortalWelcomeDoneHTML(devName, greeting string) string {
       <div class="greet-box">%s</div>
       <p class="sub"><b>%s</b> now has internet access.</p>
     </section>
-    <a class="btn btn-ghost" href="/portal/logout">Sign Out</a>
+    <form method="post" action="/portal/logout"><button type="submit" class="btn btn-ghost">Sign Out</button></form>
     %s
   </main>
 </body>
@@ -894,7 +899,7 @@ func renderPortalConnectedHTML(devName string) string {
       <h1>Internet Ready</h1>
       <p class="sub"><b>%s</b> is connected to MAXNET Wi-Fi.</p>
     </section>
-    <a class="btn btn-ghost" href="/portal/logout">Sign Out</a>
+    <form method="post" action="/portal/logout"><button type="submit" class="btn btn-ghost">Sign Out</button></form>
     %s
   </main>
 </body>

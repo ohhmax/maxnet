@@ -32,9 +32,9 @@ calc_effective_sessions() {
 }
 
 write_pppoe_options() {
-    local dns1="$1" dns2="$2" netmask="$3"
-    case "$dns1" in ''|*[!0-9.]*) dns1="172.24.0.1" ;; esac
-    case "$dns2" in ''|*[!0-9.]*) dns2="1.1.1.1" ;; esac
+    local dns1="$1" dns2="$2" netmask="$3" use_proxyarp="${4:-0}"
+    case "$dns1" in ''|*[!0-9.]*) dns1="1.1.1.1" ;; esac
+    case "$dns2" in ''|*[!0-9.]*) dns2="8.8.8.8" ;; esac
     case "$netmask" in ''|*[!0-9.]*) netmask="255.255.0.0" ;; esac
     mkdir -p /etc/ppp
     cat << EOF > "$OPTIONS_FILE"
@@ -55,25 +55,28 @@ nodeflate
 noccp
 default-asyncmap
 ktune
-proxyarp
 EOF
+    if [ "$use_proxyarp" = "1" ]; then
+        printf 'proxyarp\n' >> "$OPTIONS_FILE"
+    fi
 }
 
 start_service() {
     [ -f "$CONF_SERVER" ] || return 0
     command -v pppoe-server >/dev/null 2>&1 || [ -x /usr/sbin/pppoe-server ] || return 0
 
-    local enabled l_ip netmask p_start p_end dns1 dns2 max_sess serv_name eff_sess ifaces dev cmd_ifaces="" cfg_raw
+    local enabled l_ip netmask p_start p_end dns1 dns2 max_sess serv_name proxy_arp eff_sess ifaces dev cmd_ifaces="" has_bridge=0 use_proxyarp=0 cfg_raw
     cfg_raw=$(jq -r '
         (.server_enabled // false | tostring),
         (.server_ip // "172.24.0.1"),
         (.netmask // "255.255.0.0"),
         (.pool_start // "172.24.0.10"),
         (.pool_end // "172.24.1.254"),
-        (.dns1 // "172.24.0.1"),
-        (.dns2 // "1.1.1.1"),
+        (if (.dns1 // "") != "" then .dns1 else "1.1.1.1" end),
+        (if (.dns2 // "") != "" then .dns2 else "8.8.8.8" end),
         (.max_sessions // 128 | tostring),
         (.service_name // "MAXNET"),
+        (if (.proxy_arp == true or .proxyarp == true) then "true" else "false" end),
         (if (.listen_ifaces | type) == "array" and (.listen_ifaces | length) > 0 then (.listen_ifaces | join(" ")) else (.listen_iface // "br-lan") end)
     ' "$CONF_SERVER" 2>/dev/null || true)
     {
@@ -82,10 +85,11 @@ start_service() {
         IFS= read -r netmask || netmask="255.255.0.0"
         IFS= read -r p_start || p_start="172.24.0.10"
         IFS= read -r p_end || p_end="172.24.1.254"
-        IFS= read -r dns1 || dns1="172.24.0.1"
-        IFS= read -r dns2 || dns2="1.1.1.1"
+        IFS= read -r dns1 || dns1="1.1.1.1"
+        IFS= read -r dns2 || dns2="8.8.8.8"
         IFS= read -r max_sess || max_sess="128"
         IFS= read -r serv_name || serv_name="MAXNET"
+        IFS= read -r proxy_arp || proxy_arp="false"
         IFS= read -r ifaces || ifaces="br-lan"
     } <<EOF
 $cfg_raw
@@ -102,13 +106,19 @@ EOF
     for dev in $ifaces; do
         case "$dev" in ''|-*|lo|*[!a-zA-Z0-9._-]*) continue ;; esac
         [ -d "/sys/class/net/$dev" ] || continue
+        [ -d "/sys/class/net/$dev/bridge" ] && has_bridge=1
         ip link set dev "$dev" up >/dev/null 2>&1 || true
         cmd_ifaces="$cmd_ifaces -I $dev"
     done
-    [ -n "$cmd_ifaces" ] || cmd_ifaces=" -I br-lan"
+    if [ -z "$cmd_ifaces" ]; then
+        cmd_ifaces=" -I br-lan"
+        has_bridge=1
+    fi
+    # Enable proxyarp only when explicitly requested on non-bridge interface(s)
+    [ "$proxy_arp" = "true" ] && [ "$has_bridge" -eq 0 ] && use_proxyarp=1
 
     eff_sess=$(calc_effective_sessions "$p_start" "$p_end" "$max_sess")
-    write_pppoe_options "$dns1" "$dns2" "$netmask"
+    write_pppoe_options "$dns1" "$dns2" "$netmask" "$use_proxyarp"
 
     [ -x /usr/lib/maxnet/fw4_pppoe_server.sh ] && /usr/lib/maxnet/fw4_pppoe_server.sh >/dev/null 2>&1 || true
 

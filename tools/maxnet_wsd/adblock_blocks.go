@@ -518,6 +518,10 @@ func (m *adblockManager) fetchRemoteLists() {
 		if len(doms) > 0 {
 			now := time.Now()
 			m.mu.Lock()
+			if !m.cfg.Enabled {
+				m.mu.Unlock()
+				break
+			}
 			if m.remoteCacheAt == nil {
 				m.remoteCacheAt = make(map[string]time.Time)
 			}
@@ -531,6 +535,13 @@ func (m *adblockManager) fetchRemoteLists() {
 
 	m.mu.Lock()
 	m.cfg.LastUpdated = time.Now().Unix()
+	if !m.cfg.Enabled {
+		m.cfg.UpdateStatus = "Ad blocker disabled"
+		m.saveLocked()
+		m.mu.Unlock()
+		_ = m.apply()
+		return
+	}
 	if fetchedAny > 0 {
 		m.cfg.UpdateStatus = fmt.Sprintf("Synced %d remote rules", fetchedAny)
 		m.saveRemoteCacheLocked()
@@ -884,7 +895,7 @@ func (m *deviceBlockManager) syncNftNow(forceDelete bool) {
 	var sb strings.Builder
 	sb.WriteString("add table inet " + deviceBlockNftTable + "\n")
 	sb.WriteString("flush table inet " + deviceBlockNftTable + "\n")
-	sb.WriteString("add chain inet " + deviceBlockNftTable + " forward { type filter hook forward priority filter - 5; policy accept; }\n")
+	sb.WriteString("add chain inet " + deviceBlockNftTable + " forward { type filter hook forward priority filter - 8; policy accept; }\n")
 
 	ruleLines := 0
 	m.mu.RLock()

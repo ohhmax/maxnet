@@ -358,7 +358,7 @@ export async function fetchHwGesturesConfig() {
         setIn('hwGpioBlueInput', gm.led_blue_gpio);
         window._hwGpioVbusActiveLow = (gm.vbus_active_low === true);
         const vHint = document.getElementById('hwGpioVbusHint');
-        if (vHint) vHint.textContent = dg.vbus_gpio ? `Detected: GPIO ${dg.vbus_gpio} (${dg.vbus_source || 'auto'})` : 'Auto-detect (no hardware VBUS GPIO found)';
+        if (vHint) vHint.textContent = dg.vbus_gpio ? `Detected: GPIO ${dg.vbus_gpio} (${dg.vbus_source || 'auto'})` : 'Auto: xHCI Port Power (optional custom GPIO override)';
         const rHint = document.getElementById('hwGpioRedHint');
         if (rHint) rHint.textContent = dg.led_red_path ? `Detected: ${dg.led_red_path}` : 'Not detected';
         const gHint = document.getElementById('hwGpioGreenHint');

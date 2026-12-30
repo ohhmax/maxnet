@@ -82,7 +82,10 @@ export function renderUsbDevicesFlow(devs) {
           const batt = (d.battery_pct !== null && d.battery_pct !== undefined) ? `${d.battery_pct}%` : (isAdbUnauth ? 'Unauthorized' : (d.adb_enabled ? '--' : 'No ADB'));
           const battTemp = d.battery_temp_c ? ` (${d.battery_temp_c}°C)` : '';
           const isWan = d.is_wan !== false;
-          const spd = d.speed_mbps ? `${d.speed_mbps} Mbps` : '480 Mbps';
+          const realLinkSpd = Number(d.link_speed_mbps || 0);
+          const spd = realLinkSpd > 0
+            ? (realLinkSpd >= 1000 ? `${+(realLinkSpd / 1000).toFixed(2)} Gbps` : `${Math.round(realLinkSpd)} Mbps`)
+            : (d.standard || 'USB');
           subInfo = `Tethering (${escapeHtml(d.net_interface || 'usb' + idx)}) &middot; ${escapeHtml(net)} (${escapeHtml(oper)}) &middot; ${escapeHtml(ip)} &middot; Batt: ${escapeHtml(batt)}${escapeHtml(battTemp)} &middot; ${escapeHtml(spd)}`;
           
           const badgeText = isWan ? 'ACTIVE WAN' : (isAdbUnauth ? 'UNAUTHORIZED' : (d.adb_enabled ? 'STANDBY' : 'NO INTERNET'));

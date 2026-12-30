@@ -19,27 +19,35 @@ FW_VER=$(sed -n 's/^VERSION=//p' /etc/maxnet_version 2>/dev/null | head -n 1 | t
 [ -z "$FW_VER" ] && FW_VER="3.7.71"
 
 SOC_NAME=$(type get_maxnet_soc_name >/dev/null 2>&1 && get_maxnet_soc_name || echo "ARM64 SoC")
-SOC_CODE=$(type get_maxnet_soc_code >/dev/null 2>&1 && get_maxnet_soc_code || echo "X")
 MAC4=$(type get_maxnet_mac4 >/dev/null 2>&1 && get_maxnet_mac4 || echo "")
 OP_MODE=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
 
-BOOT_ID=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null | tr -d ' \r\n' || echo "")
+MODEL_RAW=$(cat /tmp/sysinfo/model 2>/dev/null || tr -d '\0' </proc/device-tree/model 2>/dev/null || echo "")
+MODEL_RAW=$(printf '%s' "$MODEL_RAW" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+MODEL=$(printf '%s' "$MODEL_RAW" | grep -Eoi '(JIDU|JCOW|JCR)[0-9A-Za-z-]+' | head -n 1 | tr 'a-z' 'A-Z')
+[ -z "$MODEL" ] && MODEL=$(printf '%s' "$MODEL_RAW" | sed 's/^[Jj]io[[:space:]_-]*//')
+[ -z "$MODEL" ] && MODEL=$(tr -d '\r\n' </tmp/sysinfo/board_name 2>/dev/null || echo "Unknown")
+
 UPTIME_SEC=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
 case "$UPTIME_SEC" in ''|*[!0-9]*) UPTIME_SEC=0 ;; esac
 
 if command -v jq >/dev/null 2>&1; then
   jq -cn \
-    --arg hostname "$HOSTNAME" \
+    --arg brand "MAXNET" \
     --arg firmware "$FW_VER" \
+    --arg model "$MODEL" \
     --arg soc "$SOC_NAME" \
-    --arg soc_code "$SOC_CODE" \
+    --arg hostname "$HOSTNAME" \
     --arg mac4 "$MAC4" \
     --arg role "$OP_MODE" \
-    --arg boot_id "$BOOT_ID" \
     --argjson uptime_seconds "$UPTIME_SEC" \
-    '{status:"ok",hostname:$hostname,firmware:$firmware,soc:$soc,soc_code:$soc_code,mac4:$mac4,role:$role,brand:"MAXNET",boot_id:$boot_id,uptime_seconds:$uptime_seconds}'
+    '{brand:$brand,firmware:$firmware,model:$model,soc:$soc,hostname:$hostname,mac4:$mac4,role:$role,uptime_seconds:$uptime_seconds}'
 else
-  ESC_H=$(printf '%s' "$HOSTNAME" | tr -d '"\\')
   ESC_F=$(printf '%s' "$FW_VER" | tr -d '"\\')
-  printf '{"status":"ok","hostname":"%s","firmware":"%s","soc":"%s","soc_code":"%s","mac4":"%s","role":"%s","brand":"MAXNET","boot_id":"%s","uptime_seconds":%s}\n' "$ESC_H" "$ESC_F" "$SOC_NAME" "$SOC_CODE" "$MAC4" "$OP_MODE" "$BOOT_ID" "$UPTIME_SEC"
+  ESC_M=$(printf '%s' "$MODEL" | tr -d '"\\')
+  ESC_S=$(printf '%s' "$SOC_NAME" | tr -d '"\\')
+  ESC_H=$(printf '%s' "$HOSTNAME" | tr -d '"\\')
+  ESC_MAC=$(printf '%s' "$MAC4" | tr -d '"\\')
+  ESC_R=$(printf '%s' "$OP_MODE" | tr -d '"\\')
+  printf '{"brand":"MAXNET","firmware":"%s","model":"%s","soc":"%s","hostname":"%s","mac4":"%s","role":"%s","uptime_seconds":%s}\n' "$ESC_F" "$ESC_M" "$ESC_S" "$ESC_H" "$ESC_MAC" "$ESC_R" "$UPTIME_SEC"
 fi

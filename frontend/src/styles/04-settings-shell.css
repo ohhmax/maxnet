@@ -1772,20 +1772,21 @@
       width: 330px;
       max-width: calc(100vw - 24px);
       padding: 12px 14px;
-      background: rgba(17, 19, 26, 0.96);
-      border: 1px solid var(--border-main, rgba(255, 255, 255, 0.16));
-      backdrop-filter: none;
-      -webkit-backdrop-filter: none;
-      color: var(--text-main, #ffffff);
+      background: rgba(13, 17, 25, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      backdrop-filter: blur(18px) saturate(150%);
+      -webkit-backdrop-filter: blur(18px) saturate(150%);
+      color: var(--text-main, #f8fafc);
       font-family: var(--font-mono, monospace);
-      border-radius: 12px;
-      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.06);
+      font-variant-numeric: tabular-nums;
+      border-radius: 14px;
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.64), inset 0 1px 0 rgba(255, 255, 255, 0.09);
       pointer-events: auto;
       z-index: 99999;
       opacity: 0;
       visibility: hidden;
-      transform: translateY(6px);
-      transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s ease;
+      transform: translateY(6px) scale(0.985);
+      transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1), transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.16s ease, background-color 0.22s ease, border-color 0.22s ease;
       box-sizing: border-box;
       white-space: normal;
       overflow: hidden;
@@ -1793,13 +1794,75 @@
     .topo-tooltip.visible {
       opacity: 1;
       visibility: visible;
-      transform: translateY(0);
+      transform: translateY(0) scale(1);
+    }
+    .topo-tooltip.is-port-tooltip {
+      width: 236px;
+      padding: 10px 12px;
+      pointer-events: none;
+      border-radius: 12px;
+      font-family: var(--font-family, system-ui, sans-serif);
+    }
+    .topo-pt-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 7px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+    }
+    [data-theme="light"] .topo-pt-head {
+      border-bottom-color: rgba(15, 23, 42, 0.09);
+    }
+    .topo-pt-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .topo-pt-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .topo-pt-badge {
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 2px 6px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      font-family: var(--font-mono, monospace);
+    }
+    .topo-pt-grid {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 3px 10px;
+      font-size: 10.5px;
+      line-height: 1.45;
+    }
+    .topo-pt-lbl {
+      color: var(--text-dim, #94a3b8);
+      font-weight: 500;
+    }
+    .topo-pt-val {
+      text-align: right;
+      font-family: var(--font-mono, monospace);
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     [data-theme="light"] .topo-tooltip {
-      background: rgba(255, 255, 255, 0.98) !important;
-      border-color: #cbd5e1 !important;
-      color: #09090b !important;
-      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.15), 0 0 0 1px rgba(0, 0, 0, 0.05) !important;
+      background: rgba(255, 255, 255, 0.90) !important;
+      border-color: rgba(15, 23, 42, 0.11) !important;
+      color: #0f172a !important;
+      box-shadow: 0 18px 42px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.95) !important;
     }
 
     /* TOPOLOGY TOP BAR (CLEAN TRANSPARENT FIXED HEADER, ZERO BACKDROP, NEVER DISAPPEARS) */
@@ -1992,28 +2055,29 @@
     }
     .data-pulse {
       stroke: var(--logo-cutout, var(--bg));
-      stroke-width: 3.5;
+      stroke-width: 3;
       stroke-linecap: round;
       stroke-linejoin: round;
       fill: none;
       stroke-dasharray: 44 260;
-      stroke-dashoffset: 0;
-      opacity: 0.65;
-      animation: fiber-flow 3.2s ease-in-out infinite;
-      transition: stroke 0.3s ease;
+      stroke-dashoffset: 304;
+      animation: fiber-flow 3s infinite cubic-bezier(0.4, 0, 0.2, 1);
+      transition: stroke 0.35s ease;
     }
-    .wifi-dot { animation: pulse-wave 2.6s infinite ease-in-out 0s; }
-    .wifi-arc-1 { animation: pulse-wave 2.6s infinite ease-in-out 0.2s; }
-    .wifi-arc-2 { animation: pulse-wave 2.6s infinite ease-in-out 0.4s; }
-    .wifi-arc-3 { animation: pulse-wave 2.6s infinite ease-in-out 0.6s; }
+    .wifi-dot { animation: pulse-wave 2.4s infinite ease-in-out 0s; }
+    .wifi-arc-1 { animation: pulse-wave 2.4s infinite ease-in-out 0.2s; }
+    .wifi-arc-2 { animation: pulse-wave 2.4s infinite ease-in-out 0.4s; }
+    .wifi-arc-3 { animation: pulse-wave 2.4s infinite ease-in-out 0.6s; }
 
     @keyframes pulse-wave {
-      0%, 100% { opacity: 0.25; }
+      0%, 100% { opacity: 0.2; }
       45% { opacity: 1; }
     }
     @keyframes fiber-flow {
-      0%, 100% { opacity: 0.2; }
-      50% { opacity: 0.9; }
+      0% { stroke-dashoffset: 304; opacity: 0; }
+      15% { opacity: 0.9; }
+      80% { opacity: 0.9; }
+      100% { stroke-dashoffset: 0; opacity: 0; }
     }
     .led-1 { animation: router-blink 1.5s infinite alternate 0.1s; }
     .led-2 { animation: router-blink 1.5s infinite alternate 0.4s; }
@@ -2021,11 +2085,11 @@
     .led-pwr { animation: router-breathe 2.2s infinite ease-in-out; }
 
     @keyframes router-blink {
-      0% { opacity: 0.25; }
+      0% { opacity: 0.28; }
       100% { opacity: 1; }
     }
     @keyframes router-breathe {
-      0%, 100% { opacity: 0.5; }
+      0%, 100% { opacity: 0.6; }
       50% { opacity: 1; }
     }
 
@@ -2040,6 +2104,114 @@
     }
     [data-theme="light"] .topo-brand-logo .data-pulse {
       stroke: var(--bg);
+    }
+
+    /* ABOUT PAGE FLAGSHIP HERO (GROUPED CARD, ORIGINAL MONOCHROME ANIMATED LOGO, NO CAPSULES) */
+    .mn-about-hero {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 32px 18px 24px;
+    }
+    .mn-about-logo-wrap {
+      position: relative;
+      width: 184px;
+      height: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-bottom: 16px;
+    }
+    .mn-about-logo-svg {
+      position: relative;
+      width: 176px;
+      height: auto;
+      z-index: 1;
+    }
+    .mn-about-logo-svg .cutout-fill {
+      fill: var(--card-bg);
+    }
+    .mn-about-logo-svg .data-pulse {
+      stroke: var(--card-bg);
+    }
+    .mn-about-title {
+      font-size: 19px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      line-height: 1.2;
+      color: var(--text-main);
+    }
+    .mn-about-version {
+      margin-top: 5px;
+      font-size: 12.5px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: 0.02em;
+      color: var(--text-muted);
+    }
+    .mn-about-meta {
+      margin-top: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-muted);
+      letter-spacing: 0.02em;
+      font-variant-numeric: tabular-nums;
+    }
+    .mn-about-meta-chan {
+      text-transform: uppercase;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .mn-about-meta-dot {
+      opacity: 0.45;
+    }
+    .mn-about-copy-btn {
+      margin-top: 14px;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: color 0.2s ease, opacity 0.2s ease;
+    }
+    .mn-about-copy-btn:hover {
+      color: var(--text-main);
+    }
+    .mn-about-copy-btn svg {
+      width: 14px;
+      height: 14px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .maxnet-router-mark .wifi-dot,
+      .maxnet-router-mark .wifi-arc-1,
+      .maxnet-router-mark .wifi-arc-2,
+      .maxnet-router-mark .wifi-arc-3,
+      .maxnet-router-mark .data-pulse,
+      .maxnet-router-mark .led-1,
+      .maxnet-router-mark .led-2,
+      .maxnet-router-mark .led-3,
+      .maxnet-router-mark .led-pwr {
+        animation: none !important;
+      }
     }
 
     /* ==================== LOGIN SCREEN CYBERNETIC DOT GRID ==================== */
@@ -2484,24 +2656,44 @@
     .topo-pulse-dot {
       animation: none;
     }
-    @keyframes topoBeadFlow {
-      0% { offset-distance: 0%; opacity: 0; }
-      8% { opacity: 1; }
-      92% { opacity: 1; }
-      100% { offset-distance: 100%; opacity: 0; }
+    @keyframes topoFlowWave {
+      from { stroke-dashoffset: var(--sd-from, 0); }
+      to { stroke-dashoffset: var(--sd-to, -240); }
     }
-    .topo-flow-bead {
-      offset-rotate: 0deg;
-      will-change: offset-distance, opacity;
-      animation: topoBeadFlow calc(var(--topo-anim-dur, 1.85s) * 1.25) linear infinite;
+    @keyframes topoWanPulseRing {
+      0% { transform: scale(1); opacity: 0.72; }
+      75% { transform: scale(2.8); opacity: 0; }
+      100% { transform: scale(2.8); opacity: 0; }
+    }
+    .topo-wan-pulse-ring {
+      transform-box: fill-box;
+      transform-origin: center center;
+      animation: topoWanPulseRing 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
       pointer-events: none;
     }
-    .topo-flow-bead-rev {
-      offset-rotate: 0deg;
-      will-change: offset-distance, opacity;
-      animation: topoBeadFlow calc(var(--topo-anim-dur, 1.85s) * 1.5) linear infinite reverse;
+    #usbBwSvg path.base {
+      transition: stroke-width 0.35s ease;
+    }
+    .topo-flow-wave {
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      will-change: stroke-dashoffset;
+      animation: topoFlowWave calc(var(--edge-dur, var(--topo-anim-dur, 1.9s)) * 1.25) linear infinite;
       pointer-events: none;
     }
+    .topo-flow-wave-rev {
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      will-change: stroke-dashoffset;
+      animation: topoFlowWave calc(var(--edge-dur, var(--topo-anim-dur, 1.9s)) * 1.55) linear infinite reverse;
+      pointer-events: none;
+    }
+    #usbBwSvg[data-anim-mode="off"] .topo-flow-wave,
+    #usbBwSvg[data-anim-mode="off"] .topo-flow-wave-rev,
+    #usbBwSvg[data-anim-mode="glow"] .topo-flow-wave,
+    #usbBwSvg[data-anim-mode="glow"] .topo-flow-wave-rev,
     #usbBwSvg[data-anim-mode="off"] .topo-flow-bead,
     #usbBwSvg[data-anim-mode="off"] .topo-flow-bead-rev,
     #usbBwSvg[data-anim-mode="glow"] .topo-flow-bead,
@@ -2596,6 +2788,7 @@
       .topo-wifi-arc-1,
       .topo-wifi-arc-2,
       .topo-wifi-arc-3,
+      .topo-wan-pulse-ring,
       .topo-flow-dash,
       .topo-flow-dash-rev,
       .topo-map-arc-dash,
@@ -2634,6 +2827,9 @@
     }
     #topoEdgesLayer {
       pointer-events: none;
+    }
+    #topoEdgeBaseLayer .topo-edge-hit {
+      pointer-events: stroke;
     }
     #topoLabelsLayer {
       pointer-events: none;

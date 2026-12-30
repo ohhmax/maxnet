@@ -1164,8 +1164,8 @@ select option {
   .topo-manual-device-fields { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* Clean topology links - remove cable floating pill boxes */
-.topo-edge-speed-pill {
+/* Clean topology links - hide cable floating pill boxes unless enabled by prefs */
+#usbBwSvg[data-show-speeds="0"] .topo-edge-speed-pill:not([data-pill-kind="latency"]) {
   display: none !important;
 }
 

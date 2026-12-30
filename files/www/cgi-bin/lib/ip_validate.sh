@@ -164,6 +164,19 @@ normalize_dns_list() {
     _raw="$1"
     _allow_v6="${2:-1}"
     _clean=$(printf '%s' "$_raw" | tr ',' ' ' | tr '\t\r\n' '   ')
+    _lan_ips=""
+    if type get_runtime_lan_ip >/dev/null 2>&1; then
+        _lan_ips="$(get_runtime_lan_ip 2>/dev/null || true)"
+    fi
+    if command -v uci >/dev/null 2>&1; then
+        _u_lip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || true)
+        [ -n "$_u_lip" ] && _lan_ips="${_lan_ips} ${_u_lip}"
+    fi
+    if command -v ip >/dev/null 2>&1; then
+        _b_lips=$(ip -o addr show dev br-lan 2>/dev/null | awk '{split($4,a,"/"); print tolower(a[1])}' | tr '\n' ' ' || true)
+        [ -n "$_b_lips" ] && _lan_ips="${_lan_ips} ${_b_lips}"
+    fi
+    _lan_ips=$(printf '%s' "$_lan_ips" | tr 'A-F' 'a-f')
     _out=""
     _cnt=0
     for _srv in $_clean; do
@@ -177,6 +190,15 @@ normalize_dns_list() {
         else
             return 1
         fi
+        _srv_low=$(printf '%s' "$_srv" | tr 'A-F' 'a-f')
+        case "$_srv_low" in
+            127.*|0.0.0.0|::1|::|0:0:0:0:0:0:0:1|0:0:0:0:0:0:0:0|0000:0000:0000:0000:0000:0000:0000:0001|0000:0000:0000:0000:0000:0000:0000:0000|::ffff:127.*)
+                return 1
+                ;;
+        esac
+        case " $_lan_ips " in
+            *" $_srv_low "*) return 1 ;;
+        esac
         case " $_out " in
             *" $_srv "*) ;;
             *) _out="${_out:+$_out }$_srv" ;;

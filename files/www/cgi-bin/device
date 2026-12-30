@@ -157,6 +157,47 @@ get_active_ssh_port() {
     printf '%s' "$sp"
 }
 
+sync_ssh_bruteforce_guard() {
+    local enable="${1:-false}" cur_ssh_port bf_secs _bs uci_dirty=0
+    cur_ssh_port=$(get_active_ssh_port)
+    # Dedupe and remove legacy no-op ACCEPT Anti-Bruteforce-SSH UCI rules
+    bf_secs=$(uci -q show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.=]*\)\.name='Anti-Bruteforce-SSH'$/\1/p" | awk '{a[NR]=$0} END{for(i=NR;i>=1;i--) print a[i]}')
+    for _bs in $bf_secs; do
+        uci -q delete "firewall.${_bs}" 2>/dev/null || true
+        uci_dirty=1
+    done
+    [ "$uci_dirty" -eq 1 ] && uci commit firewall 2>/dev/null || true
+    command -v nft >/dev/null 2>&1 || return 0
+    if [ "$enable" = "true" ]; then
+        nft -f - >/dev/null 2>&1 <<EOF_SSHG
+add table inet maxnet_ssh_guard
+flush table inet maxnet_ssh_guard
+table inet maxnet_ssh_guard {
+	set ssh_ratelimit_v4 {
+		type ipv4_addr
+		size 65535
+		flags dynamic,timeout
+		timeout 5m
+	}
+	set ssh_ratelimit_v6 {
+		type ipv6_addr
+		size 65535
+		flags dynamic,timeout
+		timeout 5m
+	}
+	chain input {
+		type filter hook input priority filter - 8; policy accept;
+		iifname "lo" accept
+		tcp dport ${cur_ssh_port} ct state new add @ssh_ratelimit_v4 { ip saddr limit rate over 5/minute burst 10 packets } counter reject with tcp reset
+		tcp dport ${cur_ssh_port} ct state new add @ssh_ratelimit_v6 { ip6 saddr limit rate over 5/minute burst 10 packets } counter reject with tcp reset
+	}
+}
+EOF_SSHG
+    else
+        nft delete table inet maxnet_ssh_guard >/dev/null 2>&1 || true
+    fi
+}
+
 inspect_live_ssh_state() {
     local ssh_port hp mode rt_ip rt_hex bind_ips="" any_listen=0 ok_listen=0 mismatch=0
     ssh_port=$(get_active_ssh_port)
@@ -310,7 +351,7 @@ emit_dufs_state_json() {
             auth_url_v6="$url_v6"
         fi
     fi
-    local funnel_url="" funnel_active=false ts_ip="" cf_url="" cf_target="" storage_ipv6_allow=true
+    local funnel_url="" funnel_active=false ts_ip="" cf_url="" cf_target="" storage_ipv6_allow=false
     if [ -S /var/run/tailscale/tailscaled.sock ]; then
         ts_ip=$(curl -s --max-time 1 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null | jq -r '.Self.TailscaleIPs[0] // ""' 2>/dev/null || echo "")
     fi
@@ -333,7 +374,7 @@ emit_dufs_state_json() {
             fi
         fi
     fi
-    [ "$(uci -q get firewall.maxnet_storage_v6.enabled || echo 1)" = "0" ] && storage_ipv6_allow=false
+    [ "$(uci -q get firewall.maxnet_storage_v6.enabled 2>/dev/null || echo 0)" = "1" ] && storage_ipv6_allow=true
     local host_addrs="[]"
     host_addrs=$( { ip -o -4 addr show scope global 2>/dev/null; ip -o -6 addr show scope global 2>/dev/null; } | awk '{ if ($3 == "inet" || $3 == "inet6") { split($4, a, "/"); if (a[1] !~ /^fe80:/ && $0 !~ /deprecated/) print $2 "|" $3 "|" $4 "|" a[1]; } }' | jq -Rsc 'split("\n") | map(select(length>0) | split("|") | {iface:.[0], family:(if .[1]=="inet6" then "ipv6" else "ipv4" end), cidr:.[2], ip:.[3]})' 2>/dev/null || echo '[]' )
     jq -cn \
@@ -571,6 +612,9 @@ if [ "$ACTION" = "security_set" ]; then
             uci commit dropbear 2>/dev/null
             /etc/init.d/dropbear enable >/dev/null 2>&1 || true
             /etc/init.d/dropbear restart >/dev/null 2>&1
+            if [ "$(jq -r 'if .brute_force == true then "true" else "false" end' "$SEC_FILE" 2>/dev/null || echo false)" = "true" ] && [ -z "$BRUTE_F" ]; then
+                sync_ssh_bruteforce_guard true
+            fi
         else
             for db_sec in $DB_SECS; do
                 uci -q set "dropbear.${db_sec}.enable=0"
@@ -588,9 +632,18 @@ if [ "$ACTION" = "security_set" ]; then
     fi
 
     if [ -n "$WAN_PING" ]; then
-        PING_RULE_IDX=$(uci show firewall | grep 'Allow-Ping' | cut -d. -f2 2>/dev/null | head -n1)
+        PING_RULE_IDX=$(uci -q show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.=]*\)\.name='Allow-Ping'$/\1/p" | head -n 1)
+        PING6_RULE_IDX=$(uci -q show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.=]*\)\.name='Allow-ICMPv6-Ping'$/\1/p" | head -n 1)
+        _pw_dirty=0
         if [ -n "$PING_RULE_IDX" ]; then
             [ "$WAN_PING" = "true" ] && uci set "firewall.${PING_RULE_IDX}.target=DROP" 2>/dev/null || uci set "firewall.${PING_RULE_IDX}.target=ACCEPT" 2>/dev/null
+            _pw_dirty=1
+        fi
+        if [ -n "$PING6_RULE_IDX" ]; then
+            [ "$WAN_PING" = "true" ] && uci set "firewall.${PING6_RULE_IDX}.target=DROP" 2>/dev/null || uci set "firewall.${PING6_RULE_IDX}.target=ACCEPT" 2>/dev/null
+            _pw_dirty=1
+        fi
+        if [ "$_pw_dirty" -eq 1 ]; then
             uci commit firewall 2>/dev/null
             /etc/init.d/firewall reload >/dev/null 2>&1
         fi
@@ -598,27 +651,11 @@ if [ "$ACTION" = "security_set" ]; then
 
     if [ -n "$BRUTE_F" ]; then
         if [ "$BRUTE_F" = "true" ]; then
-            if ! uci show firewall | grep -q 'Anti-Bruteforce-SSH'; then
-                CUR_SSH_PORT=$(get_active_ssh_port)
-                uci add firewall rule >/dev/null
-                uci set firewall.@rule[-1].name='Anti-Bruteforce-SSH'
-                uci set firewall.@rule[-1].src='lan'
-                uci set firewall.@rule[-1].proto='tcp'
-                uci set firewall.@rule[-1].dest_port="$CUR_SSH_PORT"
-                uci set firewall.@rule[-1].limit='5/minute'
-                uci set firewall.@rule[-1].limit_burst='10'
-                uci set firewall.@rule[-1].target='ACCEPT'
-                uci commit firewall
-                /etc/init.d/firewall reload >/dev/null 2>&1
-            fi
+            sync_ssh_bruteforce_guard true
         else
-            BF_IDX=$(uci show firewall | grep 'Anti-Bruteforce-SSH' | cut -d. -f2 2>/dev/null | head -n1)
-            if [ -n "$BF_IDX" ]; then
-                uci delete "firewall.${BF_IDX}" 2>/dev/null
-                uci commit firewall
-                /etc/init.d/firewall reload >/dev/null 2>&1
-            fi
+            sync_ssh_bruteforce_guard false
         fi
+        /etc/init.d/firewall reload >/dev/null 2>&1 || true
     fi
 
     HTTPS_ROLLBACK=""
@@ -690,11 +727,17 @@ emit_firewall_state_json() {
     ping_r=$(fw_find_rule_by_name "Allow-Ping")
     [ -n "$ping_r" ] && [ "$(uci -q get "firewall.${ping_r}.target" 2>/dev/null)" = "DROP" ] && wan_ping=true || wan_ping=false
 
-    bf_r=$(fw_find_rule_by_name "Anti-Bruteforce-SSH")
-    if [ -n "$bf_r" ] && [ "$(uci -q get "firewall.${bf_r}.enabled" 2>/dev/null || echo 1)" != "0" ]; then
-        brute_en=true
+    if command -v nft >/dev/null 2>&1; then
+        nft list table inet maxnet_ssh_guard >/dev/null 2>&1 && brute_en=true || brute_en=false
     else
-        brute_en=false
+        bf_r=$(fw_find_rule_by_name "Anti-Bruteforce-SSH")
+        if [ -n "$bf_r" ] && [ "$(uci -q get "firewall.${bf_r}.enabled" 2>/dev/null || echo 1)" != "0" ]; then
+            brute_en=true
+        elif [ "$(jq -r 'if .brute_force == true then "true" else "false" end' /etc/maxnet_security.json 2>/dev/null || echo false)" = "true" ]; then
+            brute_en=true
+        else
+            brute_en=false
+        fi
     fi
 
     masq6_v=$(uci -q get "firewall.${wz}.masq6" 2>/dev/null || echo 0)
@@ -823,6 +866,10 @@ if [ "$ACTION" = "firewall_set" ]; then
         if [ -n "$PING_R" ]; then
             [ "$PING_VAL" = "true" ] && uci -q set "firewall.${PING_R}.target=DROP" || uci -q set "firewall.${PING_R}.target=ACCEPT"
         fi
+        PING6_R=$(fw_find_rule_by_name "Allow-ICMPv6-Ping")
+        if [ -n "$PING6_R" ]; then
+            [ "$PING_VAL" = "true" ] && uci -q set "firewall.${PING6_R}.target=DROP" || uci -q set "firewall.${PING6_R}.target=ACCEPT"
+        fi
         _uold=$(umask); umask 077
         jq --argjson v "$([ "$PING_VAL" = "true" ] && echo true || echo false)" '. + {wan_ping_drop:$v}' "$SEC_FILE" > "${SEC_FILE}.tmp.$$" 2>/dev/null && chmod 600 "${SEC_FILE}.tmp.$$" 2>/dev/null && mv -f "${SEC_FILE}.tmp.$$" "$SEC_FILE" || rm -f "${SEC_FILE}.tmp.$$"
         umask "$_uold"
@@ -830,20 +877,9 @@ if [ "$ACTION" = "firewall_set" ]; then
 
     if [ -n "$BF_VAL" ]; then
         if [ "$BF_VAL" = "true" ]; then
-            if [ -z "$(fw_find_rule_by_name "Anti-Bruteforce-SSH")" ]; then
-                CUR_SSH_PORT=$(get_active_ssh_port)
-                uci add firewall rule >/dev/null
-                uci set firewall.@rule[-1].name='Anti-Bruteforce-SSH'
-                uci set firewall.@rule[-1].src='lan'
-                uci set firewall.@rule[-1].proto='tcp'
-                uci set firewall.@rule[-1].dest_port="$CUR_SSH_PORT"
-                uci set firewall.@rule[-1].limit='5/minute'
-                uci set firewall.@rule[-1].limit_burst='10'
-                uci set firewall.@rule[-1].target='ACCEPT'
-            fi
+            sync_ssh_bruteforce_guard true
         else
-            BF_R=$(fw_find_rule_by_name "Anti-Bruteforce-SSH")
-            [ -n "$BF_R" ] && uci -q delete "firewall.${BF_R}"
+            sync_ssh_bruteforce_guard false
         fi
         _uold=$(umask); umask 077
         jq --argjson v "$([ "$BF_VAL" = "true" ] && echo true || echo false)" '. + {brute_force:$v}' "$SEC_FILE" > "${SEC_FILE}.tmp.$$" 2>/dev/null && chmod 600 "${SEC_FILE}.tmp.$$" 2>/dev/null && mv -f "${SEC_FILE}.tmp.$$" "$SEC_FILE" || rm -f "${SEC_FILE}.tmp.$$"
@@ -941,7 +977,7 @@ if [ "$ACTION" = "dufs_probe" ]; then
     ipv6_ok=false
     ipv6_reason="No global IPv6"
     if [ -n "$rt_ip6" ]; then
-        fw6=$(uci -q get firewall.maxnet_storage_v6.enabled || echo "1")
+        fw6=$(uci -q get firewall.maxnet_storage_v6.enabled 2>/dev/null || echo "0")
         if [ "$dufs_up" != "true" ]; then
             ipv6_reason="Service stopped"
         elif [ "$fw6" = "0" ]; then
@@ -1019,8 +1055,12 @@ if [ "$ACTION" = "dufs_set" ]; then
                 echo '{"status":"error","message":"Port must be a valid number (1024-65535)"}'; exit 0 ;;
         esac
         CUR_SSH_PORT=$(get_active_ssh_port)
-        if [ "$REQ_PORT" -lt 1024 ] || [ "$REQ_PORT" -gt 65535 ] || [ "$REQ_PORT" -eq "$CUR_SSH_PORT" ] || [ "$REQ_PORT" -eq 7681 ] || [ "$REQ_PORT" -eq 7682 ] || [ "$REQ_PORT" -eq 8080 ] || [ "$REQ_PORT" -eq 15600 ]; then
-            echo '{"status":"error","message":"Choose a Storage Port between 1024-65535 (excluding reserved router ports 7681, 7682, 8080, 15600, and SSH port)"}'; exit 0
+        case "$REQ_PORT" in
+            5037|5053|5354|5453|7681|7682|7683|8080|8099|10808|10809|15600|"$CUR_SSH_PORT")
+                echo '{"status":"error","message":"Choose a Storage Port between 1024-65535 (excluding reserved router ports 5037, 5053, 5354, 5453, 7681-7683, 8080, 8099, 10808, 10809, 15600, and SSH port)"}'; exit 0 ;;
+        esac
+        if [ "$REQ_PORT" -lt 1024 ] || [ "$REQ_PORT" -gt 65535 ]; then
+            echo '{"status":"error","message":"Choose a Storage Port between 1024-65535 (excluding reserved router ports 5037, 5053, 5354, 5453, 7681-7683, 8080, 8099, 10808, 10809, 15600, and SSH port)"}'; exit 0
         fi
     fi
     PATCH_DATA=$(echo "$POST_DATA" | jq '
@@ -1115,6 +1155,24 @@ if [ "$ACTION" = "dufs_set" ]; then
             echo '{"status":"error","message":"Password is required to protect Personal Cloud & Samba"}'
             exit 0
         fi
+        _np_cr=$(printf '\r')
+        _np_nl=$(printf '\nX'); _np_nl="${_np_nl%X}"
+        case "$NEW_P" in
+            *"$_np_cr"*|*"$_np_nl"*)
+                echo '{"status":"error","message":"Password cannot contain newline characters"}'
+                exit 0
+                ;;
+        esac
+        case "$NEW_P" in
+            *"'"*)
+                case "$NEW_P" in
+                    *'"'*|*'\'*)
+                        echo '{"status":"error","message":"Password cannot mix single quotes with double quotes or backslashes"}'
+                        exit 0
+                        ;;
+                esac
+                ;;
+        esac
         type sync_storage_credentials >/dev/null 2>&1 && sync_storage_credentials "$NEW_U" "$NEW_P" 1 1 || {
             NEW_QT=$(head -c 16 /dev/urandom 2>/dev/null | hexdump -v -e '/1 "%02x"' 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-')
             dufs_write_conf jq --arg u "$NEW_U" --arg p "$NEW_P" --arg qt "$NEW_QT" '. + {"user":$u,"pass":$p,"quick_token":$qt,"has_auth":true,"allow_open":false}' "$CONF_FILE"

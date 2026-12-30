@@ -17,10 +17,59 @@ printf '%s\n' 'Content-Type: application/json' 'Cache-Control: no-cache, no-stor
 CONF_FILE="/etc/maxnet_encrypted_dns.json"
 DOH_PORT="5053"
 DOT_PORT="5453"
+. /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 
 json_error() {
     jq -cn --arg message "$1" '{status:"error",message:$message}'
     exit 0
+}
+
+_run_bounded() {
+    local _sec="$1"
+    shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$_sec" "$@"
+    else
+        "$@"
+    fi
+}
+
+_atomic_write_file() {
+    local _dst="$1" _mode="${2:-644}" _tmp="${1}.tmp.$$"
+    cat > "$_tmp" 2>/dev/null || { rm -f "$_tmp" 2>/dev/null; return 1; }
+    chmod "$_mode" "$_tmp" 2>/dev/null || true
+    mv -f "$_tmp" "$_dst" 2>/dev/null || { rm -f "$_tmp" 2>/dev/null; return 1; }
+    return 0
+}
+
+_edns_port_listening() {
+    local _p="$1" _hex _f
+    if type is_edns_port_listening >/dev/null 2>&1; then
+        is_edns_port_listening "$_p"
+        return $?
+    fi
+    case "$_p" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    _hex=$(printf '%04X' "$_p" 2>/dev/null) || return 1
+    set --
+    for _f in /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6; do
+        [ -r "$_f" ] && set -- "$@" "$_f"
+    done
+    [ "$#" -gt 0 ] || return 1
+    awk -v hp="$_hex" '
+        FNR > 1 {
+            n = split($2, a, ":")
+            if (toupper(a[n]) == hp) {
+                if (FILENAME ~ /udp/) {
+                    if ($4 == "07") { found = 1; exit }
+                } else {
+                    if ($4 == "0A") { found = 1; exit }
+                }
+            }
+        }
+        END { exit(found ? 0 : 1) }
+    ' "$@" 2>/dev/null
 }
 
 is_installed_doh() {
@@ -32,11 +81,11 @@ is_installed_dot() {
 }
 
 is_running_doh() {
-    pgrep -x https-dns-proxy >/dev/null 2>&1
+    pgrep -x https-dns-proxy >/dev/null 2>&1 && _edns_port_listening "$DOH_PORT"
 }
 
 is_running_dot() {
-    pgrep -x stubby >/dev/null 2>&1
+    pgrep -x stubby >/dev/null 2>&1 && _edns_port_listening "$DOT_PORT"
 }
 
 _is_single_line() {
@@ -52,9 +101,31 @@ _is_single_line() {
 valid_ip_list() {
     _is_single_line "$1" || return 1
     _parts=$(printf '%s' "$1" | tr ',' ' ')
+    _lan_ips=""
+    if type get_runtime_lan_ip >/dev/null 2>&1; then
+        _lan_ips="$(get_runtime_lan_ip 2>/dev/null || true)"
+    fi
+    if command -v uci >/dev/null 2>&1; then
+        _u_lip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk '{print $1}' | cut -d/ -f1 || true)
+        [ -n "$_u_lip" ] && _lan_ips="${_lan_ips} ${_u_lip}"
+    fi
+    if command -v ip >/dev/null 2>&1; then
+        _b_lips=$(ip -o addr show dev br-lan 2>/dev/null | awk '{split($4,a,"/"); print tolower(a[1])}' | tr '\n' ' ' || true)
+        [ -n "$_b_lips" ] && _lan_ips="${_lan_ips} ${_b_lips}"
+    fi
+    _lan_ips=$(printf '%s' "$_lan_ips" | tr 'A-F' 'a-f')
     _cnt=0
     for _tok in $_parts; do
         _cnt=$((_cnt + 1))
+        _tok_low=$(printf '%s' "$_tok" | tr 'A-F' 'a-f')
+        case "$_tok_low" in
+            127.*|0.*|::1|::|0:0:0:0:0:0:0:1|0:0:0:0:0:0:0:0|0000:0000:0000:0000:0000:0000:0000:0001|0000:0000:0000:0000:0000:0000:0000:0000|::ffff:127.*)
+                return 1
+                ;;
+        esac
+        case " $_lan_ips " in
+            *" $_tok_low "*) return 1 ;;
+        esac
         if printf '%s' "$_tok" | grep -Eq '^((25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})$'; then
             continue
         elif printf '%s' "$_tok" | grep -Eq '^[0-9a-fA-F:]+$' && printf '%s' "$_tok" | grep -q ':' && ! printf '%s' "$_tok" | grep -q ':::'; then
@@ -122,7 +193,7 @@ resolve_preset() {
     P_LABEL="Cloudflare"
     P_DOH_URL="https://cloudflare-dns.com/dns-query"
     P_DOT_HOST="cloudflare-dns.com"
-    P_IPS="1.1.1.1,1.0.0.1"
+    P_IPS="1.1.1.1,1.0.0.1,2606:4700:4700::1111,2606:4700:4700::1001"
     case "$prov" in
         cloudflare)
             ;;
@@ -130,19 +201,19 @@ resolve_preset() {
             P_LABEL="Cloudflare Security"
             P_DOH_URL="https://security.cloudflare-dns.com/dns-query"
             P_DOT_HOST="security.cloudflare-dns.com"
-            P_IPS="1.1.1.2,1.0.0.2"
+            P_IPS="1.1.1.2,1.0.0.2,2606:4700:4700::1112,2606:4700:4700::1002"
             ;;
         quad9)
             P_LABEL="Quad9 Security"
             P_DOH_URL="https://dns.quad9.net/dns-query"
             P_DOT_HOST="dns.quad9.net"
-            P_IPS="9.9.9.9,149.112.112.112"
+            P_IPS="9.9.9.9,149.112.112.112,2620:fe::fe,2620:fe::9"
             ;;
         google)
             P_LABEL="Google DNS"
             P_DOH_URL="https://dns.google/dns-query"
             P_DOT_HOST="dns.google"
-            P_IPS="8.8.8.8,8.8.4.4"
+            P_IPS="8.8.8.8,8.8.4.4,2001:4860:4860::8888,2001:4860:4860::8844"
             ;;
         adguard)
             P_LABEL="AdGuard DNS"
@@ -167,8 +238,9 @@ resolve_preset() {
 
 set_dns_hijack_rule() {
     local enable="$1"
+    # Always drop legacy IPv4-only UCI redirect when nftables maxnet_dns_guard handles IPv4+IPv6 cleanly
     uci -q delete firewall.maxnet_dns_hijack 2>/dev/null || true
-    if [ "$enable" = "1" ]; then
+    if [ "$enable" = "1" ] && ! command -v nft >/dev/null 2>&1; then
         uci set firewall.maxnet_dns_hijack=redirect
         uci set firewall.maxnet_dns_hijack.name='MaxNet-Force-Encrypted-DNS'
         uci set firewall.maxnet_dns_hijack.src='lan'
@@ -180,11 +252,66 @@ set_dns_hijack_rule() {
     uci commit firewall 2>/dev/null || true
 }
 
+_save_ipv4only_pins() {
+    local _s
+    while IFS= read -r _s; do
+        _s="${_s#\'}"; _s="${_s%\'}"
+        case "$_s" in
+            /ipv4only.arpa/*) printf '%s\n' "$_s" ;;
+        esac
+    done <<EOF_PINS
+$(uci -d '
+' -q get dhcp.@dnsmasq[0].server 2>/dev/null)
+EOF_PINS
+}
+
+_restore_ipv4only_pins() {
+    local _pins="$1" _s
+    [ -n "$_pins" ] || return 0
+    while IFS= read -r _s; do
+        [ -n "$_s" ] && uci -q add_list "dhcp.@dnsmasq[0].server=${_s}" 2>/dev/null || true
+    done <<EOF_RPINS
+$_pins
+EOF_RPINS
+}
+
+_scrub_edns_dnsmasq() {
+    local _srv
+    for _srv in $(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | tr '\n' ' '); do
+        case "$_srv" in
+            127.0.0.1#5053|127.0.0.1#5054|127.0.0.1#5453|'[::1]#5053'|'[::1]#5054'|'[::1]#5453'|'::1#5053'|'::1#5054'|'::1#5453')
+                uci -q del_list dhcp.@dnsmasq[0].server="$_srv" 2>/dev/null || true
+                ;;
+        esac
+    done
+    uci -q delete dhcp.@dnsmasq[0].doh_server 2>/dev/null || true
+    uci -q delete dhcp.@dnsmasq[0].doh_backup_server 2>/dev/null || true
+    uci -q set dhcp.@dnsmasq[0].doh_backup_noresolv='-1' 2>/dev/null || true
+    uci -q set dhcp.@dnsmasq[0].strictorder='0' 2>/dev/null || true
+    uci commit dhcp 2>/dev/null || true
+}
+
+_filter_plain_dns_list() {
+    local _tok _out=""
+    for _tok in $1; do
+        case "$_tok" in
+            127.0.0.1#5053|127.0.0.1#5054|127.0.0.1#5453|'[::1]#5053'|'[::1]#5054'|'[::1]#5453'|'::1#5053'|'::1#5054'|'::1#5453')
+                continue
+                ;;
+            *)
+                [ -n "$_tok" ] && _out="${_out:+$_out }$_tok"
+                ;;
+        esac
+    done
+    printf '%s' "$_out"
+}
+
 apply_plain_dns_restore() {
     . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
     local cur_lan_dns cur_wan_dns cur_dns cur_strict="0"
-    cur_lan_dns=$(uci -q get network.lan.dns 2>/dev/null | tr '\n' ' ' | xargs 2>/dev/null || true)
-    cur_wan_dns=$(uci -q get network.wan.dns 2>/dev/null | tr '\n' ' ' | xargs 2>/dev/null || true)
+    _scrub_edns_dnsmasq
+    cur_lan_dns=$(_filter_plain_dns_list "$(uci -q get network.lan.dns 2>/dev/null | tr '\n' ' ')")
+    cur_wan_dns=$(_filter_plain_dns_list "$(uci -q get network.wan.dns 2>/dev/null | tr '\n' ' ')")
     cur_dns="${cur_lan_dns:-$cur_wan_dns}"
     [ -n "$cur_dns" ] && [ "$(uci -q get network.wan.peerdns 2>/dev/null || echo 1)" = "0" ] && cur_strict="1"
     if type sync_dnsmasq_upstream_mode >/dev/null 2>&1; then
@@ -226,7 +353,8 @@ emit_status() {
 
     resolve_preset "$prov" "$nid" "$c_url" "$c_host" "$c_ips"
 
-    local dnsmasq_srv
+    local dnsmasq_srv fallback_active="false"
+    [ -f /tmp/maxnet_edns_fallback_active ] && fallback_active="true"
     dnsmasq_srv=$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null | tr '\n' ' ' | xargs 2>/dev/null || echo "")
 
     jq -cn \
@@ -239,6 +367,7 @@ emit_status() {
         --arg custom_ips "$c_ips" \
         --argjson force_dns "$force" \
         --argjson fallback_plain "$fallback" \
+        --argjson fallback_active "$fallback_active" \
         --argjson doh_installed "$doh_inst" \
         --argjson dot_installed "$dot_inst" \
         --argjson doh_running "$doh_run" \
@@ -260,6 +389,7 @@ emit_status() {
             custom_ips: $custom_ips,
             force_dns: $force_dns,
             fallback_plain: $fallback_plain,
+            fallback_active: $fallback_active,
             doh_installed: $doh_installed,
             dot_installed: $dot_installed,
             doh_running: $doh_running,
@@ -312,20 +442,27 @@ case "$ACTION" in
             dot) PKG="stubby" ;;
             *) json_error "Invalid engine (use doh or dot)" ;;
         esac
+        LOCK_DIR="/tmp/maxnet_edns_install.lock"
+        if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+            json_error "Another encrypted DNS engine installation is already in progress."
+        fi
+        trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM HUP
         if command -v apk >/dev/null 2>&1; then
-            OUT=$(apk add "$PKG" 2>&1) || {
+            OUT=$(_run_bounded 120 apk add "$PKG" 2>&1) || {
                 SHORT=$(printf '%s' "$OUT" | tail -n 5 | tr '\n' ' ')
                 json_error "Install $PKG failed: $SHORT"
             }
         elif command -v opkg >/dev/null 2>&1; then
-            opkg update >/dev/null 2>&1 || true
-            OUT=$(opkg install "$PKG" 2>&1) || {
+            _run_bounded 60 opkg update >/dev/null 2>&1 || true
+            OUT=$(_run_bounded 120 opkg install "$PKG" 2>&1) || {
                 SHORT=$(printf '%s' "$OUT" | tail -n 5 | tr '\n' ' ')
                 json_error "Install $PKG failed: $SHORT"
             }
         else
             json_error "No package manager (apk/opkg) found"
         fi
+        rmdir "$LOCK_DIR" 2>/dev/null || true
+        trap - EXIT INT TERM HUP
         emit_status
         ;;
 
@@ -415,6 +552,7 @@ case "$ACTION" in
         if [ "$MODE" = "off" ]; then
             [ -x /etc/init.d/https-dns-proxy ] && { /etc/init.d/https-dns-proxy stop >/dev/null 2>&1 || true; /etc/init.d/https-dns-proxy disable >/dev/null 2>&1 || true; }
             [ -x /etc/init.d/stubby ] && { /etc/init.d/stubby stop >/dev/null 2>&1 || true; /etc/init.d/stubby disable >/dev/null 2>&1 || true; }
+            rm -f /tmp/maxnet_edns_fallback_active 2>/dev/null || true
             set_dns_hijack_rule "0"
             . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
             type sync_encrypted_dns_fw >/dev/null 2>&1 && sync_encrypted_dns_fw
@@ -430,7 +568,7 @@ case "$ACTION" in
         if [ "$MODE" = "doh" ]; then
             [ -x /etc/init.d/stubby ] && { /etc/init.d/stubby stop >/dev/null 2>&1 || true; /etc/init.d/stubby disable >/dev/null 2>&1 || true; }
             BOOT_IPS="${P_IPS:-1.1.1.1,8.8.8.8}"
-            cat > /etc/config/https-dns-proxy <<EOF_DOH
+            _atomic_write_file /etc/config/https-dns-proxy 644 <<EOF_DOH || json_error "Failed to write /etc/config/https-dns-proxy"
 config main 'config'
 	option dnsmasq_config_update '-'
 	option force_dns '0'
@@ -445,6 +583,7 @@ config https-dns-proxy
 EOF_DOH
             /etc/init.d/https-dns-proxy enable >/dev/null 2>&1 || true
             /etc/init.d/https-dns-proxy restart >/dev/null 2>&1 || true
+            TARGET_PORT="$DOH_PORT"
             TARGET_SRV="127.0.0.1#${DOH_PORT}"
         else
             [ -x /etc/init.d/https-dns-proxy ] && { /etc/init.d/https-dns-proxy stop >/dev/null 2>&1 || true; /etc/init.d/https-dns-proxy disable >/dev/null 2>&1 || true; }
@@ -470,8 +609,8 @@ EOF_DOH
                     printf '  - address_data: %s\n    tls_auth_name: "%s"\n' "$sip" "$P_DOT_HOST"
                 done
                 IFS="$OLD_IFS"
-            } > /etc/stubby/stubby.yml
-            cat > /etc/config/stubby <<EOF_DOT
+            } | _atomic_write_file /etc/stubby/stubby.yml 644 || json_error "Failed to write /etc/stubby/stubby.yml"
+            _atomic_write_file /etc/config/stubby 644 <<EOF_DOT || json_error "Failed to write /etc/config/stubby"
 config stubby 'global'
 	option manual '1'
 	option trigger 'wan'
@@ -480,17 +619,72 @@ config stubby 'global'
 EOF_DOT
             /etc/init.d/stubby enable >/dev/null 2>&1 || true
             /etc/init.d/stubby restart >/dev/null 2>&1 || true
+            TARGET_PORT="$DOT_PORT"
             TARGET_SRV="127.0.0.1#${DOT_PORT}"
         fi
 
-        # Route dnsmasq through local encrypted DNS listener (keeps Adblock 100% compatible!)
+        # Verify local encrypted DNS listener actually binds before switching dnsmasq / hijack rules
+        _edns_bound=0
+        _edns_wi=0
+        while [ "$_edns_wi" -le 3 ]; do
+            if _edns_port_listening "$TARGET_PORT"; then
+                _edns_bound=1
+                break
+            fi
+            [ "$_edns_wi" -lt 3 ] && sleep 1
+            _edns_wi=$((_edns_wi + 1))
+        done
+        if [ "$_edns_bound" -ne 1 ]; then
+            if [ "$MODE" = "doh" ]; then
+                [ -x /etc/init.d/https-dns-proxy ] && { /etc/init.d/https-dns-proxy stop >/dev/null 2>&1 || true; /etc/init.d/https-dns-proxy disable >/dev/null 2>&1 || true; }
+            else
+                [ -x /etc/init.d/stubby ] && { /etc/init.d/stubby stop >/dev/null 2>&1 || true; /etc/init.d/stubby disable >/dev/null 2>&1 || true; }
+            fi
+            . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+            if type ensure_encrypted_dns_safe >/dev/null 2>&1; then
+                ensure_encrypted_dns_safe 0 >/dev/null 2>&1 || true
+            else
+                set_dns_hijack_rule "0"
+                command -v nft >/dev/null 2>&1 && nft delete table inet maxnet_dns_guard >/dev/null 2>&1 || true
+                touch /tmp/maxnet_edns_fallback_active 2>/dev/null || true
+                _edns_pins=$(_save_ipv4only_pins)
+                _scrub_edns_dnsmasq
+                _fb_lan=$(_filter_plain_dns_list "$(uci -q get network.lan.dns 2>/dev/null | tr '\n' ' ')")
+                _fb_wan=$(_filter_plain_dns_list "$(uci -q get network.wan.dns 2>/dev/null | tr '\n' ' ')")
+                _fb_dns="${_fb_lan:-$_fb_wan}"
+                uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+                for _fb_s in $_fb_dns; do
+                    case "$_fb_s" in
+                        ""|/ipv4only.arpa/*) continue ;;
+                        *) uci -q add_list dhcp.@dnsmasq[0].server="$_fb_s" 2>/dev/null || true ;;
+                    esac
+                done
+                _restore_ipv4only_pins "$_edns_pins"
+                uci -q set dhcp.@dnsmasq[0].allservers='0' 2>/dev/null || true
+                uci -q set dhcp.@dnsmasq[0].strictorder='0' 2>/dev/null || true
+                uci -q set dhcp.@dnsmasq[0].noresolv='0' 2>/dev/null || true
+                uci commit dhcp 2>/dev/null || true
+                /etc/init.d/firewall reload >/dev/null 2>&1 || true
+                /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+            fi
+            json_error "Encrypted DNS engine (${MODE}) failed to listen on 127.0.0.1:${TARGET_PORT}. Rolled back to plain DNS."
+        fi
+
+        rm -f /tmp/maxnet_edns_fallback_active 2>/dev/null || true
+
+        # Route dnsmasq through local encrypted DNS listener while preserving /ipv4only.arpa/ DNS64 pins
+        _edns_pins=$(_save_ipv4only_pins)
+        _scrub_edns_dnsmasq
         uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
         uci -q add_list dhcp.@dnsmasq[0].server="$TARGET_SRV"
+        _restore_ipv4only_pins "$_edns_pins"
         uci -q set dhcp.@dnsmasq[0].allservers='0'
         if [ "$FALLBACK" = "true" ]; then
             uci -q set dhcp.@dnsmasq[0].noresolv='0'
+            uci -q set dhcp.@dnsmasq[0].strictorder='1'
         else
             uci -q set dhcp.@dnsmasq[0].noresolv='1'
+            uci -q set dhcp.@dnsmasq[0].strictorder='0'
         fi
         uci commit dhcp 2>/dev/null || true
 

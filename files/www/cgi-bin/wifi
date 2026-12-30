@@ -1268,10 +1268,10 @@ if [ "$ACTION" = "set" ] || [ "$REQUEST_METHOD" = "POST" ]; then
                     _ENC5=$(printf '%s' "$PREV_SSID_5G" | jq -sRr @uri 2>/dev/null || true)
                     [ -n "$_ENC5" ] && _SYNC_QS="${_SYNC_QS}&old_ssid_5g=${_ENC5}"
                 fi
-                curl -sS --max-time 6 -X POST "http://127.0.0.1:7682/mesh/local/sync_all?${_SYNC_QS}" >/dev/null 2>&1 || true
+                curl -sS --max-time 12 -X POST "http://127.0.0.1:7682/mesh/local/sync_all?${_SYNC_QS}" >/dev/null 2>&1 || true
             fi
             sleep 1
-            wifi reload 2>/dev/null || wifi down 2>/dev/null || true
+            wifi reload 2>/dev/null || true
         ) </dev/null >/dev/null 2>&1 &
         if [ "$NEW_5G_SIG" != "$PREV_5G_SIG" ]; then
             schedule_5g_post_apply_verify

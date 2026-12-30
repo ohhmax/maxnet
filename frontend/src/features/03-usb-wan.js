@@ -71,7 +71,10 @@ export function fmtUptimeShort(sec) {
       return `${Math.floor(sec)}s`;
     }
 
-export async function loadUsbWanConfig() {
+export async function loadUsbWanConfig(opts = {}) {
+      const silent = !!(opts && opts.silent);
+      if (silent && S._usbWanWatchBusy) return;
+      if (silent) S._usbWanWatchBusy = true;
       try {
         const res = await apiFetch('/cgi-bin/usb_wan?action=status', { cache: 'no-store', noDedup: true });
         if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -81,7 +84,8 @@ export async function loadUsbWanConfig() {
         const rec = data.recovery_state || {};
 
         let devList = Array.isArray(data.devices) ? data.devices.slice() : [];
-        if (devList.filter(d => d && d.present).length === 0 && window._lastDataCache) {
+        // Only fall back to dashboard cache when CGI response lacks a devices array (avoid resurrecting unplugged devices)
+        if (!Array.isArray(data.devices) && window._lastDataCache) {
           const cacheDevs = Array.isArray(window._lastDataCache.usb_devices) ? window._lastDataCache.usb_devices : [];
           const netModems = cacheDevs.filter(u => u && !u.has_storage && u.device_type !== 'storage' && u.device_type !== 'pendrive' && u.device_type !== 'ssd');
           if (netModems.length > 0) {
@@ -93,7 +97,7 @@ export async function loadUsbWanConfig() {
               weight: 100,
               metric: 100 + idx * 10,
               speed: u.standard || (u.speed_mbps >= 5000 ? 'USB 3.0' : 'USB 2.0'),
-              link_speed_mbps: Number(u.speed_mbps || 0),
+              link_speed_mbps: Number(u.link_speed_mbps || 0),
               present: true,
               status: 'connected'
             }));
@@ -112,6 +116,38 @@ export async function loadUsbWanConfig() {
               status: 'connected'
             }];
           }
+        }
+        // Detect real-time USB device attach / detach transitions
+        const nextPresenceMap = {};
+        devList.forEach(d => {
+          if (!d || !d.id) return;
+          nextPresenceMap[d.id] = {
+            present: !!d.present,
+            label: d.interface || d.id,
+            proto: (d.protocol && d.protocol !== 'Disconnected') ? d.protocol : ''
+          };
+        });
+        let presenceChanged = false;
+        if (S._usbWanPrevPresenceMap && typeof showToast === 'function') {
+          const prevMap = S._usbWanPrevPresenceMap;
+          const allIds = new Set([...Object.keys(prevMap), ...Object.keys(nextPresenceMap)]);
+          allIds.forEach(id => {
+            const was = !!(prevMap[id] && prevMap[id].present);
+            const now = !!(nextPresenceMap[id] && nextPresenceMap[id].present);
+            if (!was && now) {
+              presenceChanged = true;
+              const info = nextPresenceMap[id];
+              showToast(`USB device connected: ${info.label}${info.proto ? ' (' + info.proto + ')' : ''}`, 'success');
+            } else if (was && !now) {
+              presenceChanged = true;
+              const label = (nextPresenceMap[id] && nextPresenceMap[id].label) || (prevMap[id] && prevMap[id].label) || id;
+              showToast(`USB device disconnected: ${label}`, 'warning');
+            }
+          });
+        }
+        S._usbWanPrevPresenceMap = nextPresenceMap;
+        if (presenceChanged && typeof window.loadUsbVbusStatus === 'function') {
+          window.loadUsbVbusStatus();
         }
         // Persist normalized device list so detail view & back navigation never revert to offline!
         S._cachedUsbWanData.devices = devList;
@@ -205,10 +241,36 @@ export async function loadUsbWanConfig() {
         if (typeof updateUsbWanOverviewCard === 'function') {
           updateUsbWanOverviewCard(primaryDev, devList, runProtoLabel);
         }
-        renderUsbWanDevices(devList);
+        const activeInSettings = (() => {
+          const setCont = document.getElementById('usbWanDeviceSettingsContainer');
+          return !!(setCont && document.activeElement && setCont.contains(document.activeElement));
+        })();
+        renderUsbWanDevices(devList, { skipSettingsRender: silent && (!!window._expandedUsbDevId || activeInSettings) });
       } catch (e) {
-        console.warn('loadUsbWanConfig error:', e);
+        if (!silent) console.warn('loadUsbWanConfig error:', e);
+      } finally {
+        if (silent) S._usbWanWatchBusy = false;
       }
+    }
+
+export function startUsbWanLiveWatch() {
+      stopUsbWanLiveWatch();
+      S._usbWanWatchTimer = setInterval(() => {
+        if (window._currentSettingPage !== 'acc-usb-wan') {
+          stopUsbWanLiveWatch();
+          return;
+        }
+        if (document.hidden) return;
+        loadUsbWanConfig({ silent: true });
+      }, 2500);
+    }
+
+export function stopUsbWanLiveWatch() {
+      if (S._usbWanWatchTimer) {
+        clearInterval(S._usbWanWatchTimer);
+        S._usbWanWatchTimer = null;
+      }
+      S._usbWanWatchBusy = false;
     }
 
 export function setUsbProtoSelectorExpanded(expanded) {
@@ -489,17 +551,12 @@ export function formatUsbLinkSpeed(dev) {
       if (!dev) return { primary: '--', sub: 'Offline' };
       const ls = Number(dev.link_speed_mbps || 0);
       const busRaw = String(dev.speed || '');
-      const busMatch = busRaw.match(/(\d+)\s*Mbps/i);
-      const busMbps = busMatch ? Number(busMatch[1]) : 0;
-      const busTag = busRaw.replace(/\s*\([^)]*\)/g, '').trim() || 'USB Link';
+      const busTag = busRaw.replace(/\s*\([^)]*\)/g, '').trim() || 'USB';
       const fmtRate = (m) => (m >= 1000 ? `${+(m / 1000).toFixed(2)} Gbps` : `${Math.round(m)} Mbps`);
       if (ls > 0) {
-        return { primary: fmtRate(ls), sub: busMbps > 0 ? `${busTag} • ${fmtRate(busMbps)} bus` : busTag };
+        return { primary: fmtRate(ls), sub: busTag };
       }
-      if (busMbps > 0) {
-        return { primary: fmtRate(busMbps), sub: busTag };
-      }
-      return { primary: busRaw || 'USB', sub: 'Link Up' };
+      return { primary: busTag, sub: 'Link Up' };
     }
 
 export function applyUsbLivePingUI(ms, online) {
@@ -754,9 +811,10 @@ export async function executeConfirmedUsbRecovery() {
       }
     }
 
-export function renderUsbWanDevices(devices) {
+export function renderUsbWanDevices(devices, opts = {}) {
+      const skipSettingsRender = !!(opts && opts.skipSettingsRender);
       const cont = document.getElementById('usbWanDeviceListContainer');
-      const setCont = document.getElementById('usbWanDeviceSettingsContainer');
+      const setCont = skipSettingsRender ? null : document.getElementById('usbWanDeviceSettingsContainer');
       const physicalDevs = (devices || []).filter(d => d && d.present);
 
       if (physicalDevs.length === 0) {
@@ -966,6 +1024,9 @@ export function initUsbWan() {
   window._pendingUsbRecovery = null;
   S._usbLivePingTimer = null;
   S._usbLivePingBusy = false;
+  S._usbWanWatchTimer = null;
+  S._usbWanWatchBusy = false;
+  S._usbWanPrevPresenceMap = null;
   S.USB_RECOVERY_META = {
         renew_dhcp: { title: 'Renew DHCP Lease?', desc: 'Requests a fresh IPv4 lease without resetting the USB link. Internet may pause for 1–2 seconds.', btn: 'Confirm', tone: '#10b981' },
         restart_iface: { title: 'Restart Network Interface?', desc: 'Cycles netifd wan_usb and IPv6 relay cleanly. Active connections will reconnect.', btn: 'Confirm', tone: '#38bdf8' },

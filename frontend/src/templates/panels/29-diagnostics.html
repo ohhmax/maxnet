@@ -17,125 +17,169 @@
             <div class="settings-card-body">
 
               <div class="tr-sticky-tabs-wrap">
-                <div class="tr-view-tabs tr-view-tabs-3" id="diagMainTabs" role="tablist">
-                  <button type="button" role="tab" aria-selected="true" class="tr-view-tab is-active" data-diag-main-tab="quality" onclick="switchDiagMainTab('quality')">Quality Test</button>
+                <div class="tr-view-tabs tr-view-tabs-2" id="diagMainTabs" role="tablist">
+                  <button type="button" role="tab" aria-selected="true" class="tr-view-tab is-active" data-diag-main-tab="speed" onclick="switchDiagMainTab('speed')">Speed Test</button>
                   <button type="button" role="tab" aria-selected="false" class="tr-view-tab" data-diag-main-tab="tools" onclick="switchDiagMainTab('tools')">Network Tools</button>
-                  <button type="button" role="tab" aria-selected="false" class="tr-view-tab" data-diag-main-tab="advanced" onclick="switchDiagMainTab('advanced')">Advanced</button>
                 </div>
               </div>
 
-              <!-- TAB 1: NETWORK QUALITY TEST -->
-              <div id="diagTabPaneQuality" style="display:flex; flex-direction:column;">
-                <div class="mn-hub-section net-grp-section gs-grp-section">
-                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Network Quality Test</div></div>
+              <!-- TAB 1: UNIFIED SPEED TEST (ONLINE REAL INTERNET + OFFLINE ROUTER BENCHMARK) -->
+              <div id="diagTabPaneAdvanced" style="display:flex; flex-direction:column; gap:10px;">
+                <div class="mn-hub-section net-grp-section adv-live-cockpit">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Speed Test</div></div>
+                  <div class="mn-surface-group adv-bench-card">
+                    <div class="adv-bench-hero">
+                      <div class="adv-bench-score-ring">
+                        <b id="advBenchScore">--</b>
+                        <span id="advBenchGradeLbl">SCORE</span>
+                      </div>
+                      <div style="flex:1; min-width:120px;">
+                        <b style="font-size:13px; display:block;" id="advBenchTitle">Online Speed Test (Router)</b>
+                        <span class="setting-label-sub" id="advBenchPhase">Real internet speed · Loaded ping · Live telemetry</span>
+                        <div class="adv-bench-meta-row">
+                          <span class="adv-meta-pill" id="advBenchScoreMmm">Score: -- / -- / --</span>
+                          <span class="adv-meta-pill" id="advBenchTimer">0.0s</span>
+                        </div>
+                      </div>
+                      <button type="button" class="mh-btn adv-bench-run-btn" id="btnRunAdvBench" onclick="runAdvancedLocalBench(this)">Run Test</button>
+                    </div>
+
+                    <div class="adv-ctrl-deck">
+                      <div class="gs-opt-group">
+                        <span class="gs-opt-lbl">Test Type</span>
+                        <div class="adv-bench-mode-bar" id="advScopeBar" role="radiogroup" aria-label="Speed Test Type">
+                          <button type="button" class="adv-mode-btn is-active" data-adv-scope="online" onclick="setAdvBenchScope('online')">Online</button>
+                          <button type="button" class="adv-mode-btn" data-adv-scope="offline" onclick="setAdvBenchScope('offline')">Offline</button>
+                        </div>
+                      </div>
+                      <div class="gs-opts-row">
+                        <div class="gs-opt-group" id="advSourceWrap">
+                          <span class="gs-opt-lbl">Test From</span>
+                          <div class="adv-bench-mode-bar" id="advSourceBar" role="radiogroup" aria-label="Online Test Source">
+                            <button type="button" class="adv-mode-btn is-active" data-adv-source="router" onclick="setAdvBenchSource('router')">Router</button>
+                            <button type="button" class="adv-mode-btn" data-adv-source="device" onclick="setAdvBenchSource('device')">This Device</button>
+                          </div>
+                        </div>
+                        <div class="gs-opt-group" id="advTargetWrap" style="display:none;">
+                          <span class="gs-opt-lbl">Target</span>
+                          <select id="advBenchTarget" class="mn-kern-select adv-target-select" onchange="onAdvBenchTargetChange(this.value)" aria-label="Benchmark Target">
+                            <option value="self" id="advBenchSelfOpt">This Router ↔ Device</option>
+                          </select>
+                        </div>
+                        <div class="gs-opt-group">
+                          <span class="gs-opt-lbl">Mode</span>
+                          <div class="adv-bench-mode-bar" id="advModeBar" role="radiogroup" aria-label="Test Depth">
+                            <button type="button" class="adv-mode-btn is-active" data-adv-mode="standard" onclick="setAdvBenchMode('standard')">Fast</button>
+                            <button type="button" class="adv-mode-btn" data-adv-mode="deep" onclick="setAdvBenchMode('deep')">Deep</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="adv-bench-progress"><div class="adv-bench-progress-fill" id="advBenchProgFill" style="width:0%;"></div></div>
+
+                    <div class="adv-bench-grid">
+                      <div class="adv-bench-tile"><span class="adv-lbl">DOWNLOAD</span><b id="advBenchDl">--</b><span class="adv-sub" id="advBenchDlSub">min / avg / max</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">UPLOAD</span><b id="advBenchUl">--</b><span class="adv-sub" id="advBenchUlSub">min / avg / max</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">PING (P50)</span><b id="advBenchPing">--</b><span class="adv-sub" id="advBenchPingSub">min / avg / max</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">JITTER</span><b id="advBenchJitter">--</b><span class="adv-sub" id="advBenchLossSub">Δ -- · Loss: --%</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">BLOAT</span><b id="advBenchBloat">--</b><span class="adv-sub" id="advBenchBloatSub">DL / UL Δ · RPM</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">CPU / SIRQ</span><b id="advBenchCpu">--</b><span class="adv-sub" id="advBenchTempSub">Temp: --°C</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">RAM</span><b id="advBenchRam">--</b><span class="adv-sub" id="advBenchSlabSub">Slab: -- MB</span></div>
+                      <div class="adv-bench-tile"><span class="adv-lbl">STORAGE</span><b id="advBenchStorage">--</b><span class="adv-sub" id="advBenchLoad">Load: -- / --</span></div>
+                    </div>
+
+                    <div class="adv-bench-legend" id="advBenchLegend">
+                      <button type="button" class="adv-leg-chip is-on" data-series="dl" onclick="toggleAdvBenchSeries('dl')"><i style="background:#10b981;"></i>DL</button>
+                      <button type="button" class="adv-leg-chip is-on" data-series="ul" onclick="toggleAdvBenchSeries('ul')"><i style="background:#0ea5e9;"></i>UL</button>
+                      <button type="button" class="adv-leg-chip is-on" data-series="ping" onclick="toggleAdvBenchSeries('ping')"><i style="background:#f59e0b;"></i>Ping</button>
+                      <button type="button" class="adv-leg-chip is-on" data-series="cpu" onclick="toggleAdvBenchSeries('cpu')"><i style="background:#8b5cf6;"></i>CPU</button>
+                      <button type="button" class="adv-leg-chip is-on" data-series="ram" onclick="toggleAdvBenchSeries('ram')"><i style="background:#ec4899;"></i>RAM</button>
+                      <button type="button" class="adv-leg-chip is-on" data-series="storage" onclick="toggleAdvBenchSeries('storage')"><i style="background:#14b8a6;"></i>Storage</button>
+                    </div>
+
+                    <div class="adv-bench-spark-wrap">
+                      <svg id="advBenchSparkSvg" viewBox="0 0 380 156" preserveAspectRatio="none"></svg>
+                      <div class="adv-bench-scale" id="advBenchScale">DL/UL · Ping · CPU/RAM/Storage (live multi-series)</div>
+                    </div>
+
+                    <div class="adv-bench-table-wrap" id="advBenchStatsTableWrap">
+                      <table class="adv-bench-table">
+                        <thead>
+                          <tr><th>Metric</th><th>Min</th><th>Avg</th><th>Max</th></tr>
+                        </thead>
+                        <tbody id="advBenchStatsBody">
+                          <tr><td colspan="4" style="text-align:center; color:var(--text-dim);">Run test to populate steady-state Min / Avg / Max telemetry</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div class="gs-rating-list" id="advOnlineRatingsWrap">
+                      <div class="gs-rating-row">
+                        <span class="gs-rating-lbl">
+                          <svg viewBox="0 0 24 24" style="color:#ec4899;"><line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><path d="M17.32 5H6.68a4 4 0 0 0-3.98 3.59c-.1.8-.7 5.86-.7 7.41a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.41-1.41A2 2 0 0 1 9.83 16h4.34a2 2 0 0 1 1.42.59L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.55-.6-6.61-.7-7.41A4 4 0 0 0 17.32 5z"/></svg>
+                          Online Gaming
+                        </span>
+                        <span class="gs-grade-pill is-idle" id="gsGradeGaming">--</span>
+                      </div>
+                      <div class="gs-rating-row">
+                        <span class="gs-rating-lbl">
+                          <svg viewBox="0 0 24 24" style="color:#f59e0b;"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>
+                          Live Streaming
+                        </span>
+                        <span class="gs-grade-pill is-idle" id="gsGradeLive">--</span>
+                      </div>
+                      <div class="gs-rating-row">
+                        <span class="gs-rating-lbl">
+                          <svg viewBox="0 0 24 24" style="color:#38bdf8;"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg>
+                          Video Streaming
+                        </span>
+                        <span class="gs-grade-pill is-idle" id="gsGradeVideo">--</span>
+                      </div>
+                      <div class="gs-rating-row">
+                        <span class="gs-rating-lbl">
+                          <svg viewBox="0 0 24 24" style="color:#10b981;"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+                          Video Calls
+                        </span>
+                        <span class="gs-grade-pill is-idle" id="gsGradeVideoCalls">--</span>
+                      </div>
+                      <div class="gs-rating-row">
+                        <span class="gs-rating-lbl">
+                          <svg viewBox="0 0 24 24" style="color:#a78bfa;"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+                          Voice Calls
+                        </span>
+                        <span class="gs-grade-pill is-idle" id="gsGradeVoiceCalls">--</span>
+                      </div>
+                    </div>
+
+                    <div class="adv-bench-hist-wrap" id="advBenchHistWrap" style="display:none;">
+                      <div class="adv-bench-hist-head">
+                        <span>RECENT RUNS (CONSISTENCY)</span>
+                        <span id="advBenchHistSummary"></span>
+                      </div>
+                      <div id="advBenchHistList"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="mn-hub-section net-grp-section" id="advIperf3Section">
+                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">External Bench Tool (iperf3)</div></div>
                   <div class="mn-surface-group">
-                    <div class="gs-test-card">
-                      <div class="gs-dial-wrap">
-                        <button type="button" class="gs-round-btn is-idle" id="btnRunGamingTest" onclick="runGamingQualityTest(this)" aria-label="Run Network Quality Test">
-                          <span class="gs-round-ring" aria-hidden="true"></span>
-                          <span class="gs-round-inner">
-                            <span class="gs-overall-grade is-idle" id="gsOverallGrade">TEST</span>
-                            <span class="gs-overall-score" id="gsOverallScore">Tap to run</span>
-                          </span>
+                    <div class="setting-row-item" id="advIperf3Row">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">iperf3 Server (TCP 5201)</span>
+                        <span class="setting-label-sub" id="advIperf3Status">Checking availability...</span>
+                      </div>
+                      <div style="display:flex; align-items:center; gap:8px;">
+                        <button type="button" class="vpn-hub-install-btn" id="advIperf3InstallBtn" style="display:none;" onclick="installAdvIperf3(this)" title="Install iperf3" aria-label="Install iperf3">
+                          <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                         </button>
-                        <div class="gs-dial-hint" id="gsTestHint">Run a 6–8s test for gaming, streaming &amp; calls</div>
-                      </div>
-
-                      <div class="gs-metrics-grid" id="gsMetricsGrid">
-                        <div class="gs-metric-item">
-                          <svg class="gs-metric-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
-                          <div class="gs-metric-copy">
-                            <span class="gs-metric-lbl">Ping</span>
-                            <span class="gs-metric-val" id="gsValPing">--</span>
-                          </div>
-                        </div>
-                        <div class="gs-metric-item">
-                          <svg class="gs-metric-ico" viewBox="0 0 24 24"><polyline points="2 12 6 12 9 5 13 19 16 12 22 12"/></svg>
-                          <div class="gs-metric-copy">
-                            <span class="gs-metric-lbl">Jitter</span>
-                            <span class="gs-metric-val" id="gsValJitter">--</span>
-                          </div>
-                        </div>
-                        <div class="gs-metric-item">
-                          <svg class="gs-metric-ico" viewBox="0 0 24 24"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                          <div class="gs-metric-copy">
-                            <span class="gs-metric-lbl">Loss</span>
-                            <span class="gs-metric-val" id="gsValLoss">--</span>
-                          </div>
-                        </div>
-                        <div class="gs-metric-item">
-                          <svg class="gs-metric-ico" viewBox="0 0 24 24"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
-                          <div class="gs-metric-copy">
-                            <span class="gs-metric-lbl">Bufferbloat</span>
-                            <span class="gs-metric-val" id="gsValBB">--</span>
-                          </div>
-                        </div>
-                        <div class="gs-metric-item">
-                          <svg class="gs-metric-ico" viewBox="0 0 24 24"><path d="M12 3v14"/><polyline points="7 12 12 17 17 12"/><line x1="5" y1="21" x2="19" y2="21"/></svg>
-                          <div class="gs-metric-copy">
-                            <span class="gs-metric-lbl">Download</span>
-                            <span class="gs-metric-val" id="gsValDown">--</span>
-                          </div>
-                        </div>
-                        <div class="gs-metric-item">
-                          <svg class="gs-metric-ico" viewBox="0 0 24 24"><path d="M12 21V7"/><polyline points="7 12 12 7 17 12"/><line x1="5" y1="3" x2="19" y2="3"/></svg>
-                          <div class="gs-metric-copy">
-                            <span class="gs-metric-lbl">Upload</span>
-                            <span class="gs-metric-val" id="gsValUp">--</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div class="adv-bench-progress" style="margin:6px 0 8px;"><div class="adv-bench-progress-fill" id="gsProgFill" style="width:0%;"></div></div>
-                      <div class="adv-bench-spark-wrap gs-live-chart-wrap" id="gsLiveChartWrap">
-                        <div class="gs-live-chart-head">
-                          <span><i style="background:#10b981;"></i>DL <i style="background:#0ea5e9; margin-left:6px;"></i>UL <i style="background:#f59e0b; margin-left:6px;"></i>Ping</span>
-                          <span id="gsChartMeta" style="font-family:var(--font-mono); color:var(--text-dim);">Min/Avg/Max · RPM · MOS</span>
-                        </div>
-                        <svg id="gsLiveChartSvg" viewBox="0 0 380 112" preserveAspectRatio="none"></svg>
-                      </div>
-
-                      <div class="gs-rating-list">
-                        <div class="gs-rating-row">
-                          <span class="gs-rating-lbl">
-                            <svg viewBox="0 0 24 24" style="color:#ec4899;"><line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><path d="M17.32 5H6.68a4 4 0 0 0-3.98 3.59c-.1.8-.7 5.86-.7 7.41a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.41-1.41A2 2 0 0 1 9.83 16h4.34a2 2 0 0 1 1.42.59L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.55-.6-6.61-.7-7.41A4 4 0 0 0 17.32 5z"/></svg>
-                            Online Gaming
-                          </span>
-                          <span class="gs-grade-pill is-idle" id="gsGradeGaming">--</span>
-                        </div>
-                        <div class="gs-rating-row">
-                          <span class="gs-rating-lbl">
-                            <svg viewBox="0 0 24 24" style="color:#f59e0b;"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>
-                            Live Streaming
-                          </span>
-                          <span class="gs-grade-pill is-idle" id="gsGradeLive">--</span>
-                        </div>
-                        <div class="gs-rating-row">
-                          <span class="gs-rating-lbl">
-                            <svg viewBox="0 0 24 24" style="color:#38bdf8;"><rect x="2" y="4" width="20" height="16" rx="2"/><polygon points="10 9 15 12 10 15 10 9"/></svg>
-                            Video Streaming
-                          </span>
-                          <span class="gs-grade-pill is-idle" id="gsGradeVideo">--</span>
-                        </div>
-                        <div class="gs-rating-row">
-                          <span class="gs-rating-lbl">
-                            <svg viewBox="0 0 24 24" style="color:#10b981;"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
-                            Video Calls
-                          </span>
-                          <span class="gs-grade-pill is-idle" id="gsGradeVideoCalls">--</span>
-                        </div>
-                        <div class="gs-rating-row">
-                          <span class="gs-rating-lbl">
-                            <svg viewBox="0 0 24 24" style="color:#a78bfa;"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
-                            Voice Calls
-                          </span>
-                          <span class="gs-grade-pill is-idle" id="gsGradeVoiceCalls">--</span>
-                        </div>
+                        <button type="button" class="mh-btn btn-ghost" id="advIperf3ToggleBtn" style="display:none; font-size:11.5px; padding:6px 12px;" onclick="toggleAdvIperf3Server(this)">Start Server</button>
                       </div>
                     </div>
                   </div>
                 </div>
-              </div>
+              </div><!-- /#diagTabPaneAdvanced -->
 
               <!-- TAB 2: NETWORK TOOLS (PING / ROUTE / PORTS / WHOIS / DNS) -->
               <div id="diagTabPaneTools" style="display:none; flex-direction:column;">
@@ -440,104 +484,6 @@
               </div>
 
               </div><!-- /#diagTabPaneTools -->
-
-              <!-- TAB 3: ADVANCED PRO NETWORK-ENGINEERING BENCHMARK (NO INTERNET NEEDED) -->
-              <div id="diagTabPaneAdvanced" style="display:none; flex-direction:column; gap:10px;">
-                <div class="mn-hub-section net-grp-section adv-live-cockpit">
-                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">Engineering Link Benchmark</div></div>
-                  <div class="mn-surface-group adv-bench-card">
-                    <div class="adv-bench-hero">
-                      <div class="adv-bench-score-ring">
-                        <b id="advBenchScore">--</b>
-                        <span id="advBenchGradeLbl">SCORE</span>
-                      </div>
-                      <div style="flex:1; min-width:120px;">
-                        <b style="font-size:13px; display:block;" id="advBenchTitle">Router ↔ Device Test</b>
-                        <span class="setting-label-sub" id="advBenchPhase">Cloudflare P90 · RFC 3550 jitter · Bufferbloat</span>
-                        <div class="adv-bench-meta-row">
-                          <span class="adv-meta-pill" id="advBenchScoreMmm">Score: -- / -- / --</span>
-                          <span class="adv-meta-pill" id="advBenchTimer">0.0s</span>
-                        </div>
-                      </div>
-                      <button type="button" class="mh-btn adv-bench-run-btn" id="btnRunAdvBench" onclick="runAdvancedLocalBench(this)">Run Test</button>
-                    </div>
-
-                    <div class="adv-target-row">
-                      <select id="advBenchTarget" class="mn-kern-select adv-target-select" onchange="onAdvBenchTargetChange(this.value)" aria-label="Benchmark Target">
-                        <option value="self" id="advBenchSelfOpt">This Router ↔ This Device</option>
-                      </select>
-                      <div class="adv-bench-mode-bar" role="radiogroup" aria-label="Benchmark Duration">
-                        <button type="button" class="adv-mode-btn is-active" data-adv-mode="standard" onclick="setAdvBenchMode('standard')">Standard</button>
-                        <button type="button" class="adv-mode-btn" data-adv-mode="deep" onclick="setAdvBenchMode('deep')">Deep</button>
-                      </div>
-                    </div>
-
-                    <div class="adv-bench-progress"><div class="adv-bench-progress-fill" id="advBenchProgFill" style="width:0%;"></div></div>
-
-                    <div class="adv-bench-grid">
-                      <div class="adv-bench-tile"><span class="adv-lbl">DOWNLOAD</span><b id="advBenchDl">--</b><span class="adv-sub" id="advBenchDlSub">min / avg / max</span></div>
-                      <div class="adv-bench-tile"><span class="adv-lbl">UPLOAD</span><b id="advBenchUl">--</b><span class="adv-sub" id="advBenchUlSub">min / avg / max</span></div>
-                      <div class="adv-bench-tile"><span class="adv-lbl">PING (P50)</span><b id="advBenchPing">--</b><span class="adv-sub" id="advBenchPingSub">min / avg / max</span></div>
-                      <div class="adv-bench-tile"><span class="adv-lbl">JITTER</span><b id="advBenchJitter">--</b><span class="adv-sub" id="advBenchLossSub">Δ -- · Loss: --%</span></div>
-                      <div class="adv-bench-tile"><span class="adv-lbl">BLOAT</span><b id="advBenchBloat">--</b><span class="adv-sub" id="advBenchBloatSub">DL / UL Δ · RPM</span></div>
-                      <div class="adv-bench-tile"><span class="adv-lbl">CPU / SIRQ</span><b id="advBenchCpu">--</b><span class="adv-sub" id="advBenchTempSub">Temp: --°C</span></div>
-                      <div class="adv-bench-tile"><span class="adv-lbl">RAM</span><b id="advBenchRam">--</b><span class="adv-sub" id="advBenchSlabSub">Slab: -- MB</span></div>
-                      <div class="adv-bench-tile"><span class="adv-lbl">STORAGE</span><b id="advBenchStorage">--</b><span class="adv-sub" id="advBenchLoad">Load: -- / --</span></div>
-                    </div>
-
-                    <div class="adv-bench-legend" id="advBenchLegend">
-                      <button type="button" class="adv-leg-chip is-on" data-series="dl" onclick="toggleAdvBenchSeries('dl')"><i style="background:#10b981;"></i>DL</button>
-                      <button type="button" class="adv-leg-chip is-on" data-series="ul" onclick="toggleAdvBenchSeries('ul')"><i style="background:#0ea5e9;"></i>UL</button>
-                      <button type="button" class="adv-leg-chip is-on" data-series="ping" onclick="toggleAdvBenchSeries('ping')"><i style="background:#f59e0b;"></i>Ping</button>
-                      <button type="button" class="adv-leg-chip is-on" data-series="cpu" onclick="toggleAdvBenchSeries('cpu')"><i style="background:#8b5cf6;"></i>CPU</button>
-                      <button type="button" class="adv-leg-chip is-on" data-series="ram" onclick="toggleAdvBenchSeries('ram')"><i style="background:#ec4899;"></i>RAM</button>
-                      <button type="button" class="adv-leg-chip is-on" data-series="storage" onclick="toggleAdvBenchSeries('storage')"><i style="background:#14b8a6;"></i>Storage</button>
-                    </div>
-
-                    <div class="adv-bench-spark-wrap">
-                      <svg id="advBenchSparkSvg" viewBox="0 0 380 156" preserveAspectRatio="none"></svg>
-                      <div class="adv-bench-scale" id="advBenchScale">DL/UL · Ping · CPU/RAM/Storage (live multi-series)</div>
-                    </div>
-
-                    <div class="adv-bench-table-wrap" id="advBenchStatsTableWrap">
-                      <table class="adv-bench-table">
-                        <thead>
-                          <tr><th>Metric</th><th>Min</th><th>Avg</th><th>Max</th></tr>
-                        </thead>
-                        <tbody id="advBenchStatsBody">
-                          <tr><td colspan="4" style="text-align:center; color:var(--text-dim);">Run test to populate steady-state Min / Avg / Max telemetry</td></tr>
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div class="adv-bench-hist-wrap" id="advBenchHistWrap" style="display:none;">
-                      <div class="adv-bench-hist-head">
-                        <span>RECENT RUNS (CONSISTENCY)</span>
-                        <span id="advBenchHistSummary"></span>
-                      </div>
-                      <div id="advBenchHistList"></div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="mn-hub-section net-grp-section">
-                  <div class="mn-hub-hdr-wrap net-grp-hdr-wrap"><div class="setting-section-header">External Bench Tool (iperf3)</div></div>
-                  <div class="mn-surface-group">
-                    <div class="setting-row-item" id="advIperf3Row">
-                      <div class="setting-label-col">
-                        <span class="setting-label-bold">iperf3 Server (TCP 5201)</span>
-                        <span class="setting-label-sub" id="advIperf3Status">Checking availability...</span>
-                      </div>
-                      <div style="display:flex; align-items:center; gap:8px;">
-                        <button type="button" class="vpn-hub-install-btn" id="advIperf3InstallBtn" style="display:none;" onclick="installAdvIperf3(this)" title="Install iperf3" aria-label="Install iperf3">
-                          <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                        </button>
-                        <button type="button" class="mh-btn btn-ghost" id="advIperf3ToggleBtn" style="display:none; font-size:11.5px; padding:6px 12px;" onclick="toggleAdvIperf3Server(this)">Start Server</button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div><!-- /#diagTabPaneAdvanced -->
 
             </div>
           </div>

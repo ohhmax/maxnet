@@ -546,6 +546,7 @@ HUB_SPEED=5000
 HUB_CONN_COUNT=0
 HAS_USB_DEV=false
 USB_DEV_SPEED=0
+USB_DEV_LINK_SPEED=0
 USB_DEV_LINK="Disconnected"
 USB_DEV_MTU=0
 
@@ -660,6 +661,8 @@ USB_HUB_JSON=$(jq -n \
   '{"connected": $connected, "model": $model, "manufacturer": $mfg, "ports": $ports, "speed_mbps": $speed, "available_ports": $available_ports, "connected_count": $connected_count, "ports_list": $ports_list}')
 
 if [ "$HAS_USB_DEV" = "true" ] && [ -d /sys/class/net/usb0 ]; then
+  _usb_ls=$(cat /sys/class/net/usb0/speed 2>/dev/null | tr -cd '0-9-')
+  case "$_usb_ls" in ''|'-1'|*[!0-9]*) USB_DEV_LINK_SPEED=0 ;; *) USB_DEV_LINK_SPEED="$_usb_ls" ;; esac
   USB_DEV_MTU=$(cat /sys/class/net/usb0/mtu 2>/dev/null || echo 1500)
   ACT_USB_RX_B=$(cat /sys/class/net/usb0/statistics/rx_bytes 2>/dev/null || echo 0)
   ACT_USB_TX_B=$(cat /sys/class/net/usb0/statistics/tx_bytes 2>/dev/null || echo 0)
@@ -814,6 +817,7 @@ ROUTER_JSON=$(jq -cn \
     --argjson st_pct "${OVERLAY_PCT:-0}" \
     --argjson usb_conn "${HAS_USB_DEV:-false}" \
     --argjson usb_spd "${USB_DEV_SPEED:-0}" \
+    --argjson usb_link_spd "${USB_DEV_LINK_SPEED:-0}" \
     --arg usb_link "${USB_DEV_LINK:-Disconnected}" \
     --argjson usb_mtu "${USB_DEV_MTU:-0}" \
     --argjson usb_rx_mb "${ACT_USB_RX_MB:-0}" \
@@ -822,7 +826,7 @@ ROUTER_JSON=$(jq -cn \
     --argjson usb_tx_p "${ACT_USB_TX_P:-0}" \
     --argjson usb_rx_e "${ACT_USB_RX_E:-0}" \
     --argjson usb_tx_e "${ACT_USB_TX_E:-0}" \
-    '{hostname:$hostname,model:$model,soc_code:$soc_code,base_mac:$base_mac,mac4:$mac4,kernel:$kernel,boot_id:$boot_id,reboot_required:$reboot_required,reboot_reason:$reboot_reason,uptime:$uptime,uptime_seconds:$uptime_seconds,load_avg:[$l1,$l5,$l15],cpu_pct:$cpu_pct,temp_c:$temp_c,memory:{total_mb:$mem_total,available_mb:$mem_avail,used_mb:$mem_used,used_pct:$mem_pct,phys_total_mb:$mem_phys_total,phys_avail_mb:$mem_phys_avail,phys_free_mb:$mem_phys_free,phys_cached_mb:$mem_phys_cached,phys_used_mb:$mem_phys_used,phys_used_pct:$mem_phys_pct,zram_total_mb:$zram_total,zram_used_mb:$zram_used,zram_used_pct:$zram_pct},storage:{total_mb:$st_total,free_mb:$st_free,used_pct:$st_pct},usb:{connected:$usb_conn,speed_mbps:$usb_spd,link_mode:$usb_link,mtu:$usb_mtu,rx_mb:$usb_rx_mb,tx_mb:$usb_tx_mb,rx_packets:$usb_rx_p,tx_packets:$usb_tx_p,rx_errors:$usb_rx_e,tx_errors:$usb_tx_e}}')
+    '{hostname:$hostname,model:$model,soc_code:$soc_code,base_mac:$base_mac,mac4:$mac4,kernel:$kernel,boot_id:$boot_id,reboot_required:$reboot_required,reboot_reason:$reboot_reason,uptime:$uptime,uptime_seconds:$uptime_seconds,load_avg:[$l1,$l5,$l15],cpu_pct:$cpu_pct,temp_c:$temp_c,memory:{total_mb:$mem_total,available_mb:$mem_avail,used_mb:$mem_used,used_pct:$mem_pct,phys_total_mb:$mem_phys_total,phys_avail_mb:$mem_phys_avail,phys_free_mb:$mem_phys_free,phys_cached_mb:$mem_phys_cached,phys_used_mb:$mem_phys_used,phys_used_pct:$mem_phys_pct,zram_total_mb:$zram_total,zram_used_mb:$zram_used,zram_used_pct:$zram_pct},storage:{total_mb:$st_total,free_mb:$st_free,used_pct:$st_pct},usb:{connected:$usb_conn,speed_mbps:$usb_spd,link_speed_mbps:$usb_link_spd,link_mode:$usb_link,mtu:$usb_mtu,rx_mb:$usb_rx_mb,tx_mb:$usb_tx_mb,rx_packets:$usb_rx_p,tx_packets:$usb_tx_p,rx_errors:$usb_rx_e,tx_errors:$usb_tx_e}}')
 
 OP_MODE_JSON=$(jq -Rcn --arg v "$OP_MODE" '$v')
 FW_JSON=$(jq -Rcn --arg v "$FIRMWARE_VER" '$v')

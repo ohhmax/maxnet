@@ -17,6 +17,7 @@ cleanup_rules() {
     done
     nft delete chain inet fw4 pppoe_srv_in 2>/dev/null || true
     nft delete chain inet fw4 pppoe_srv_fwd 2>/dev/null || true
+    nft delete chain inet fw4 pppoe_srv_mangle 2>/dev/null || true
 }
 
 cleanup_rules
@@ -40,12 +41,16 @@ add rule inet fw4 pppoe_srv_in counter drop comment "$COMMENT_TAG: block subscri
 add chain inet fw4 pppoe_srv_fwd
 flush chain inet fw4 pppoe_srv_fwd
 add rule inet fw4 pppoe_srv_fwd ct state established,related accept
-add rule inet fw4 pppoe_srv_fwd iifname "ppp*" iifname != "pppoe-*" oifname "br-lan" counter drop comment "$COMMENT_TAG: isolate subscriber from LAN"
-add rule inet fw4 pppoe_srv_fwd iifname "ppp*" iifname != "pppoe-*" oifname "ppp*" counter drop comment "$COMMENT_TAG: isolate subscriber from subscribers"
-add rule inet fw4 pppoe_srv_fwd iifname "ppp*" iifname != "pppoe-*" oifname "tailscale*" counter drop comment "$COMMENT_TAG: isolate subscriber from VPN"
+add rule inet fw4 pppoe_srv_fwd iifname "ppp*" iifname != "pppoe-*" oifname { "br-lan", "ppp*", "tailscale*", "usb*", "phy*-sta*", "wlan*", "wg*", "tun*" } counter drop comment "$COMMENT_TAG: isolate subscriber from LAN/VPN/non-WAN"
+add rule inet fw4 pppoe_srv_fwd iifname "ppp*" iifname != "pppoe-*" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16 } counter drop comment "$COMMENT_TAG: block subscriber RFC1918/CGNAT/link-local"
 add rule inet fw4 pppoe_srv_fwd iifname "ppp*" iifname != "pppoe-*" ip6 daddr fc00::/7 counter drop comment "$COMMENT_TAG: isolate subscriber from ULA"
 add rule inet fw4 pppoe_srv_fwd iifname "ppp*" iifname != "pppoe-*" counter accept comment "$COMMENT_TAG: subscriber WAN egress"
 add rule inet fw4 pppoe_srv_fwd oifname "ppp*" oifname != "pppoe-*" counter drop comment "$COMMENT_TAG: block unsolicited inbound to subscriber"
+
+add chain inet fw4 pppoe_srv_mangle { type filter hook forward priority mangle; policy accept; }
+flush chain inet fw4 pppoe_srv_mangle
+add rule inet fw4 pppoe_srv_mangle iifname "ppp*" iifname != "pppoe-*" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu comment "$COMMENT_TAG: clamp subscriber ingress MSS"
+add rule inet fw4 pppoe_srv_mangle oifname "ppp*" oifname != "pppoe-*" tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu comment "$COMMENT_TAG: clamp subscriber egress MSS"
 EOF_PPPOE
 
 IN_POS=$(nft -a list chain inet fw4 input 2>/dev/null | awk '/jump handle_reject/{print $NF; exit}')

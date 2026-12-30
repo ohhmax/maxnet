@@ -853,7 +853,7 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-              <div class="settings-nav-card" id="card-sys-info" onclick="openSettingPage('acc-sys-info')" data-search="device health hardware led button gpio usb vbus power kernel system build version ram zram temp storage">
+              <div class="settings-nav-card" id="card-sys-info" onclick="openSettingPage('acc-sys-info')" data-search="device health hardware led button gpio usb vbus power kernel telemetry ram zram temp storage">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#38bdf8;">
                 <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" ry="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
@@ -994,6 +994,20 @@
               <div class="snc-info">
                 <span class="snc-title">Traffic Rules</span>
                 <span class="snc-desc" id="descCardDaypart">Speed, quotas &amp; schedules</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-activity-log" onclick="openSettingPage('acc-activity-log')" data-search="activity log access history ip url api requests 404 403 security audit live">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#38bdf8;">
+                <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">Activity Log</span>
+                <span class="snc-desc">Who opened which router link</span>
               </div>
             </div>
             <div class="snc-right">
@@ -1199,14 +1213,28 @@
               <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
             </div>
           </div>
-              <div class="settings-nav-card" id="card-device-info" onclick="openSettingPage('acc-device-info')" data-search="help support report logs guide bug issue developer max mahendra mali firmware build version kernel license source code github telegram">
+              <div class="settings-nav-card" id="card-device-info" onclick="openSettingPage('acc-device-info')" data-search="help support report logs guide bug issue security source code github telegram">
             <div class="snc-left">
               <div class="snc-icon-box" style="color:#8b5cf6;">
                 <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
               </div>
               <div class="snc-info">
                 <span class="snc-title">Help &amp; Support</span>
-                <span class="snc-desc">Report, guide &amp; credits</span>
+                <span class="snc-desc">Report issue &amp; support links</span>
+              </div>
+            </div>
+            <div class="snc-right">
+              <svg class="snc-arrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+            </div>
+          </div>
+              <div class="settings-nav-card" id="card-about" onclick="openSettingPage('acc-about')" data-search="about maxnet version build tag channel kernel architecture mediatek qualcomm soc model board hardware platform developer max mahendra mali license credits disclaimer">
+            <div class="snc-left">
+              <div class="snc-icon-box" style="color:#0ea5e9;">
+                <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              </div>
+              <div class="snc-info">
+                <span class="snc-title">About</span>
+                <span class="snc-desc" id="aboutMenuVerSub">MaxNet Version --</span>
               </div>
             </div>
             <div class="snc-right">
@@ -1323,6 +1351,16 @@
               <span class="tr-filter-dot" id="dhcpSortFilterDot" style="display:none;"></span>
             </button>
           </div>
+          <div id="actLogTopSearchWrap" class="tr-topbar-search-wrap" style="display:none;">
+            <input type="text" id="actLogSearchInput" class="tr-topbar-search-input" placeholder="Search IP, URL or code..." oninput="onSearchActLog(this.value)" autocomplete="off" enterkeyhint="search">
+            <button type="button" class="tr-filter-btn" id="actLogSearchClearBtn" onclick="clearActLogSearch()" style="display:none;" title="Clear search" aria-label="Clear search">
+              <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+            <button type="button" class="tr-filter-btn" id="actLogSortBtn" onclick="openActLogSortModal()" title="Filter &amp; Sort Logs" aria-label="Filter and Sort Logs">
+              <svg viewBox="0 0 24 24"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+              <span class="tr-filter-dot" id="actLogSortFilterDot" style="display:none;"></span>
+            </button>
+          </div>
           <div id="svcTopSearchWrap" class="tr-topbar-search-wrap" style="display:none;">
             <input type="text" id="svcSearchInput" class="tr-topbar-search-input" placeholder="Search services..." oninput="onSearchServices(this.value)" autocomplete="off" enterkeyhint="search">
             <button type="button" class="tr-filter-btn" id="svcSearchClearBtn" onclick="clearServiceSearch()" style="display:none;" title="Clear search" aria-label="Clear search">
@@ -1387,6 +1425,10 @@
                     <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuShowWifiClients" checked onchange="updateTopologyPref('showWifiClients', this.checked)"><span class="toggle-slider"></span></label>
                   </div>
                   <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>2.4G / 5G Split</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuShowWifiBands" onchange="updateTopologyPref('showWifiBands', this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
                     <span>Show Firewall</span>
                     <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuShowFirewall" onchange="updateTopologyPref('showFirewall', this.checked)"><span class="toggle-slider"></span></label>
                   </div>
@@ -1414,6 +1456,39 @@
                     <span>Flow Animation</span>
                     <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="topoMenuAnimFlow" checked onchange="updateTopologyPref('animMode', this.checked ? 'flowing' : 'off')"><span class="toggle-slider"></span></label>
                   </div>
+                </div>
+              </div>
+              <button type="button" class="settings-page-action tr-icon-plain" id="actLogSearchToggleAction" onclick="expandActLogTopSearch()" style="display:none; position:relative;" title="Search activity" aria-label="Search activity">
+                <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                <span class="tr-filter-dot" id="actLogSearchCollapsedDot" style="display:none;"></span>
+              </button>
+              <div class="topo-more-menu-wrap" id="actLogMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="actLogMoreMenuAction" onclick="toggleActLogMoreMenu(event)" title="Activity options" aria-label="Activity options" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.75" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="actLogMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:224px;">
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <span>Track Activity</span>
+                    <label class="toggle-switch toggle-switch-sm"><input type="checkbox" id="actLogMenuTrackToggle" onchange="toggleSessionActivityTracking(this.checked)"><span class="toggle-slider"></span></label>
+                  </div>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeActLogMoreMenu(); fetchSessionActivity(true);">
+                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    <span>Refresh</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeActLogMoreMenu(); toggleSessionActivityHidePolls();">
+                    <svg viewBox="0 0 24 24"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                    <span id="actLogHidePollsMenuLbl">Show Polling</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeActLogMoreMenu(); exportActLogCsv();">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span>Export CSV</span>
+                  </button>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" class="is-danger" onclick="closeActLogMoreMenu(); clearSessionActivity();">
+                    <svg viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                    <span>Clear Logs</span>
+                  </button>
                 </div>
               </div>
               <button type="button" class="settings-page-action tr-icon-plain" id="dhcpSearchToggleAction" onclick="expandDhcpTopSearch()" style="display:none; position:relative;" title="Search devices" aria-label="Search devices">
@@ -1686,6 +1761,32 @@
                   <button type="button" role="menuitem" id="adbMenuImportKeysBtn" onclick="closeAdbMoreMenu(); openImportAdbKeysModal();">
                     <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                     <span>Import .adbmax</span>
+                  </button>
+                </div>
+              </div>
+              <div class="topo-more-menu-wrap" id="usbWanMoreMenuWrap" style="display:none; position:relative;">
+                <button type="button" class="settings-page-action tr-icon-plain" id="usbWanMoreMenuAction" onclick="toggleUsbWanMoreMenu(event)" title="USB actions" aria-label="USB actions" aria-haspopup="menu" aria-expanded="false">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.75" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.75" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="usbWanMoreMenuDropdown" class="topo-more-menu-dropdown" role="menu" style="display:none; min-width:236px;">
+                  <div class="topo-menu-toggle-row" onclick="event.stopPropagation();">
+                    <div style="display:flex; flex-direction:column; gap:2px; min-width:0;">
+                      <span>USB Power</span>
+                      <span id="usbWanTopVbusSub" style="font-size:10.5px; font-weight:500; color:var(--text-dim); white-space:normal;">Checking power state...</span>
+                    </div>
+                    <label class="toggle-switch toggle-switch-sm" title="Turn USB Power (VBUS / Port) ON or OFF">
+                      <input type="checkbox" id="usbWanTopVbusToggle" checked onchange="toggleUsbVbusPower(this.checked, this)">
+                      <span class="toggle-slider"></span>
+                    </label>
+                  </div>
+                  <div class="topo-menu-divider" role="separator"></div>
+                  <button type="button" role="menuitem" onclick="closeUsbWanMoreMenu(); powerCycleUsbHub();">
+                    <svg viewBox="0 0 24 24"><path d="M12 2v7"/><path d="M8 7v3a4 4 0 0 0 8 0V7"/><path d="M6 7h12"/><path d="M10 17l2 5 2-5"/></svg>
+                    <span>Power Cycle USB</span>
+                  </button>
+                  <button type="button" role="menuitem" onclick="closeUsbWanMoreMenu(); loadUsbWanConfig(); loadUsbVbusStatus();">
+                    <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    <span>Refresh Devices</span>
                   </button>
                 </div>
               </div>

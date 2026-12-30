@@ -735,7 +735,11 @@ func startObservatoryManager() {
 		writeObsModeAtomic(mode)
 		should := obsCol.shouldRun(mode)
 		obsCol.setEnabled(should)
-		obsCol.reconcileDnsDropin(should)
+		if !should {
+			obsCol.removeDnsDropinNow()
+		} else {
+			obsCol.reconcileDnsDropin(true)
+		}
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
 		for range t.C {
@@ -765,7 +769,7 @@ func readConfiguredMainPageMode() string {
 	obsCol.mu.RUnlock()
 
 	mode := "topology"
-	out, err := exec.Command("uci", "-q", "get", "system.maxnet_settings.main_page_mode").Output()
+	out, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", "system.maxnet_settings.main_page_mode")
 	if err == nil && strings.TrimSpace(string(out)) == "observatory" {
 		mode = "observatory"
 	}
@@ -819,12 +823,21 @@ func (c *observatoryCollector) setEnabled(en bool) {
 	}
 }
 
-func (c *observatoryCollector) findDnsmasqDropinDir() string {
+func (c *observatoryCollector) findDnsmasqDropinDirs() []string {
 	matches, _ := filepath.Glob(c.dropinGlob())
+	var dirs []string
 	for _, m := range matches {
 		if st, err := os.Stat(m); err == nil && st.IsDir() {
-			return m
+			dirs = append(dirs, m)
 		}
+	}
+	return dirs
+}
+
+func (c *observatoryCollector) findDnsmasqDropinDir() string {
+	dirs := c.findDnsmasqDropinDirs()
+	if len(dirs) > 0 {
+		return dirs[0]
 	}
 	return ""
 }
@@ -851,14 +864,23 @@ func (c *observatoryCollector) ensureDnsDropinWithCheck(requireEnabled bool) {
 	last := c.dnsDropinLastReload
 	c.mu.Unlock()
 
-	dir := c.findDnsmasqDropinDir()
-	if dir == "" {
+	dirs := c.findDnsmasqDropinDirs()
+	if len(dirs) == 0 {
 		return
 	}
-	confPath := filepath.Join(dir, obsDnsDropinConfName)
 	// Do NOT set log-facility because OpenWrt runs dnsmasq inside ujail sandbox;
 	// omit log-facility so dnsmasq logs cleanly to syslog and we stream via logread -f.
-	if cur, err := os.ReadFile(confPath); err == nil && string(cur) == obsDnsDropinContent {
+	allReady := true
+	var stalePaths []string
+	for _, dir := range dirs {
+		confPath := filepath.Join(dir, obsDnsDropinConfName)
+		if cur, err := os.ReadFile(confPath); err == nil && string(cur) == obsDnsDropinContent {
+			continue
+		}
+		allReady = false
+		stalePaths = append(stalePaths, confPath)
+	}
+	if allReady {
 		c.mu.Lock()
 		c.dnsDropinReady = true
 		c.mu.Unlock()
@@ -867,12 +889,19 @@ func (c *observatoryCollector) ensureDnsDropinWithCheck(requireEnabled bool) {
 	if !last.IsZero() && now.Sub(last) < c.dropinCooldown() {
 		return
 	}
-	tmp := confPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(obsDnsDropinContent), 0644); err != nil {
-		return
+	wroteAny := false
+	for _, confPath := range stalePaths {
+		tmp := confPath + ".tmp"
+		if err := os.WriteFile(tmp, []byte(obsDnsDropinContent), 0644); err != nil {
+			continue
+		}
+		if err := os.Rename(tmp, confPath); err != nil {
+			_ = os.Remove(tmp)
+			continue
+		}
+		wroteAny = true
 	}
-	if err := os.Rename(tmp, confPath); err != nil {
-		_ = os.Remove(tmp)
+	if !wroteAny {
 		return
 	}
 	_ = c.reloadDnsmasq()
@@ -1003,6 +1032,29 @@ func (c *observatoryCollector) removeDnsDropin() {
 	c.removeDnsDropinIfDue()
 }
 
+func (c *observatoryCollector) removeDnsDropinNow() {
+	c.dnsDropinMu.Lock()
+	defer c.dnsDropinMu.Unlock()
+
+	matches, _ := filepath.Glob(filepath.Join(c.dropinGlob(), obsDnsDropinConfName))
+	removed := false
+	for _, p := range matches {
+		if err := os.Remove(p); err == nil {
+			removed = true
+		}
+	}
+	if removed {
+		_ = c.reloadDnsmasq()
+	}
+	c.mu.Lock()
+	c.dnsDropinReady = false
+	c.dnsDropinInactiveSince = time.Time{}
+	if removed {
+		c.dnsDropinLastReload = c.now()
+	}
+	c.mu.Unlock()
+}
+
 func (c *observatoryCollector) removeDnsDropinIfDue() {
 	c.dnsDropinMu.Lock()
 	defer c.dnsDropinMu.Unlock()
@@ -1126,13 +1178,13 @@ func (c *observatoryCollector) tick() {
 	if needV2ray {
 		bypass := false
 		if _, err := exec.LookPath("v2ray"); err == nil {
-			if out, err := exec.Command("nft", "list", "table", "inet", "maxnet_v2ray").Output(); err == nil {
+			if out, err := outputCmdTimeout(5*time.Second, "nft", "list", "table", "inet", "maxnet_v2ray"); err == nil {
 				if strings.Contains(string(out), "redirect to :1053") {
 					bypass = true
 				}
 			}
 		} else if _, err := exec.LookPath("xray"); err == nil {
-			if out, err := exec.Command("nft", "list", "table", "inet", "maxnet_v2ray").Output(); err == nil {
+			if out, err := outputCmdTimeout(5*time.Second, "nft", "list", "table", "inet", "maxnet_v2ray"); err == nil {
 				if strings.Contains(string(out), "redirect to :1053") {
 					bypass = true
 				}
@@ -1208,7 +1260,7 @@ func (c *observatoryCollector) tick() {
 	resolvers := readDnsResolvers()
 	cacheSizeVal := -1
 	if needCacheSize {
-		if out, err := exec.Command("uci", "-q", "get", "dhcp.@dnsmasq[0].cachesize").Output(); err == nil {
+		if out, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", "dhcp.@dnsmasq[0].cachesize"); err == nil {
 			if v, err2 := strconv.Atoi(strings.TrimSpace(string(out))); err2 == nil {
 				cacheSizeVal = v
 			}
@@ -1668,7 +1720,7 @@ func (c *observatoryCollector) tailDnsLog() {
 	c.mu.Unlock()
 
 	if needHup {
-		_ = exec.Command("killall", "-HUP", "dnsmasq").Run()
+		_ = runCmdTimeout(5*time.Second, "killall", "-HUP", "dnsmasq")
 	}
 	dispatchObsDnsEvents(events)
 }
@@ -2701,25 +2753,24 @@ func detectObsWanInfo() (wanIf, wanIP, gwIP string) {
 		sc := bufio.NewScanner(f)
 		first := true
 		bestMetric := int(^uint(0) >> 1)
+		bestIsStub := true
 		for sc.Scan() {
 			if first {
 				first = false
 				continue
 			}
 			fd := strings.Fields(sc.Text())
-			if len(fd) < 8 || fd[1] != "00000000" {
-				continue
-			}
-			flags, err1 := strconv.ParseUint(fd[3], 16, 64)
-			if err1 != nil || (flags&0x1) == 0 {
+			if !isDefaultIPv4Route(fd) {
 				continue
 			}
 			metric, err2 := strconv.Atoi(fd[6])
 			if err2 != nil {
 				metric = 0
 			}
-			if wanIf == "" || metric < bestMetric {
+			isStub := isVirtualStubIface(fd[0])
+			if wanIf == "" || (bestIsStub && !isStub) || (bestIsStub == isStub && metric < bestMetric) {
 				bestMetric = metric
+				bestIsStub = isStub
 				wanIf = fd[0]
 				gwIP = ""
 				if len(fd[2]) == 8 {
@@ -3032,7 +3083,7 @@ func (c *observatoryCollector) probeMultiPing(gwIP string) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			out, err := exec.Command("ping", "-c", "1", "-W", "1", targets[idx].Host).Output()
+			out, err := outputCmdTimeout(3*time.Second, "ping", "-c", "1", "-W", "1", targets[idx].Host)
 			if err != nil {
 				return
 			}
@@ -3061,7 +3112,7 @@ var (
 )
 
 func collectObsRadios() []obsRadioInfo {
-	out, err := exec.Command("iwinfo").Output()
+	out, err := outputCmdTimeout(4*time.Second, "iwinfo")
 	if err != nil {
 		return nil
 	}
@@ -3075,7 +3126,7 @@ func collectObsRadios() []obsRadioInfo {
 	}
 	radios := make([]obsRadioInfo, 0, len(ifaces))
 	for _, iface := range ifaces {
-		infoB, err := exec.Command("iwinfo", iface, "info").Output()
+		infoB, err := outputCmdTimeout(4*time.Second, "iwinfo", iface, "info")
 		if err != nil {
 			continue
 		}
@@ -3113,7 +3164,7 @@ func collectObsRadios() []obsRadioInfo {
 		}
 
 		// Collect per-station signal + exact TX retries via `iw dev <if> station dump`
-		if stB, err2 := exec.Command("iw", "dev", iface, "station", "dump").Output(); err2 == nil {
+		if stB, err2 := outputCmdTimeout(4*time.Second, "iw", "dev", iface, "station", "dump"); err2 == nil {
 			var cur *obsRadioStation
 			var txPkts, txRetries uint64
 			flush := func() {

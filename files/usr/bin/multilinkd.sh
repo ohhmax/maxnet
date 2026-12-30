@@ -52,12 +52,57 @@ trap 'rm -f "$PIDFILE"' EXIT
 sysctl -w net.ipv4.fib_multipath_hash_policy=0 >/dev/null 2>&1
 sysctl -w net.ipv4.fib_multipath_use_neigh=1 >/dev/null 2>&1
 ACTIVE_DEV_FILE="/tmp/multilink_active_dev.tmp"
+PEER_TBL_MAP="/tmp/.multilink_peer_tbls"
+
+# Prefer main-table non-default routes before pin rules (60..89) so pinned clients reach LAN/10.200.0.x/Tailscale
+if ! ip rule show 2>/dev/null | grep -q 'suppress_prefixlength 0'; then
+    ip rule add priority 55 lookup main suppress_prefixlength 0 2>/dev/null || true
+fi
+
+is_valid_ipv4() {
+    printf '%s' "$1" | awk -F. '
+        NF==4 && $0 ~ /^([0-9]{1,3}\.){3}[0-9]{1,3}$/ {
+            for(i=1;i<=4;i++) if($i<0 || $i>255) exit 1
+            exit 0
+        }
+        { exit 1 }
+    '
+}
+
+sync_table_local_routes() {
+    local _tid="$1" _own_dev="${2:-}" _line _clean
+    [ -n "$_tid" ] || return 0
+    ip -4 route show table main 2>/dev/null | while IFS= read -r _line; do
+        case "$_line" in
+            default\ *|'') continue ;;
+        esac
+        _clean=$(printf '%s' "$_line" | sed 's/ linkdown//g; s/  */ /g; s/^ //; s/ $//')
+        case "$_clean" in
+            10.200.0.0/24*|*" dev tailscale"*|*" dev br-lan"*|*" dev lo"*)
+                ip -4 route replace $_clean table "$_tid" 2>/dev/null || true
+                ;;
+            *" proto kernel "*)
+                case "$_clean" in
+                    *" dev usb"*|*" dev ncm"*|*" dev rndis"*|*" dev 464-"*)
+                        if [ -n "$_own_dev" ]; then
+                            case "$_clean" in
+                                *" dev ${_own_dev}"|*" dev ${_own_dev} "*)
+                                    ip -4 route replace $_clean table "$_tid" 2>/dev/null || true
+                                    ;;
+                            esac
+                        fi
+                        ;;
+                    *)
+                        ip -4 route replace $_clean table "$_tid" 2>/dev/null || true
+                        ;;
+                esac
+                ;;
+        esac
+    done
+}
 
 sync_device_wan_pins() {
     local online_v4="$1" idx=0 prio=60 psec mac ip wan_tgt enabled tbl_id active_rules=""
-    # Clear old pin rules (priorities 60..89) before reconciling desired active pins
-    local stale_p
-    stale_p=$(ip rule show 2>/dev/null | awk -F: '$1+0 >= 60 && $1+0 <= 89 {print $1 ":" $2}')
     for psec in $(uci -q show usb_wan 2>/dev/null | sed -n 's/^usb_wan\.\([^.=]*\)=pin$/\1/p'); do
         [ "$prio" -gt 89 ] && break
         enabled=$(uci -q get "usb_wan.${psec}.enabled" 2>/dev/null || echo "1")
@@ -73,10 +118,10 @@ sync_device_wan_pins() {
         if [ -z "$ip" ] && [ -n "$mac" ] && [ -r /tmp/dhcp.leases ]; then
             ip=$(awk -v m="$mac" 'tolower($2)==m {print $3; exit}' /tmp/dhcp.leases 2>/dev/null)
         fi
-        printf '%s' "$ip" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || continue
+        is_valid_ipv4 "$ip" || continue
         tbl_id=$(get_tbl_id "$wan_tgt")
         active_rules="${active_rules} ${prio}:${ip}:${tbl_id}"
-        if ! ip rule show 2>/dev/null | grep -qE "^${prio}:.*from ${ip} lookup ${tbl_id}( |$)"; then
+        if ! ip rule show 2>/dev/null | grep -E "^${prio}:" | grep -F "from ${ip} " | grep -qE "lookup ${tbl_id}( |$)"; then
             ip rule del priority "$prio" 2>/dev/null || true
             ip rule add from "$ip" table "$tbl_id" priority "$prio" 2>/dev/null || true
         fi
@@ -105,6 +150,7 @@ get_speed_type() {
     local dev="$1" usb_spd
     case "$dev" in
         peer_*) echo "peer"; return ;;
+        464-*) echo "usb3"; return ;;
         wan|lan[1-4]|pppoe-*) echo "wan"; return ;;
         wwan*|phy*-sta*|wlan*) echo "repeater"; return ;;
     esac
@@ -124,6 +170,7 @@ get_usb_speed_mbps() {
     local dev="$1" usb_spd
     case "$dev" in
         peer_*) echo "1000"; return ;;
+        464-*) echo "0"; return ;;
         wan|lan[1-4]|pppoe-*) echo "1000"; return ;;
         wwan*|phy*-sta*|wlan*) echo "0"; return ;;
     esac
@@ -138,6 +185,7 @@ get_usb_proto_info() {
     local dev="$1" drv="" vid="" pid="" cls="" sub="" proto="Ethernet"
     case "$dev" in
         peer_*) echo "Peer-WAN|br-lan|0000:0000"; return ;;
+        464-*) echo "464XLAT|clatd|0000:0000"; return ;;
         wan|lan[1-4]|pppoe-*) echo "Ethernet|dsa|0000:0000"; return ;;
         wwan*|phy*-sta*|wlan*) echo "Wi-Fi|wireless|0000:0000"; return ;;
     esac
@@ -164,6 +212,7 @@ get_dev_model() {
     local dev="$1" prod manuf
     case "$dev" in
         peer_*) echo "Peer Router WAN (${dev#peer_})"; return ;;
+        464-*) echo "464XLAT IPv4-over-IPv6 ($dev)"; return ;;
         pppoe-*) echo "PPPoE Broadband WAN ($dev)"; return ;;
         wan) echo "Gigabit Ethernet WAN"; return ;;
         lan[1-4]) echo "Secondary Ethernet WAN ($dev)"; return ;;
@@ -220,14 +269,16 @@ get_tbl_id() {
         usb3) echo 103 ;;
         usb4) echo 104 ;;
         usb5) echo 105 ;;
+        464-*) echo 106 ;;
         wan)  echo 99 ;;
         pppoe-*) echo 98 ;;
         lan[1-4]) echo 97 ;;
         peer_*)
-            local _ph _pv
-            _ph=$(printf '%s' "${1#peer_}" | tr -cd '0-9a-fA-F' | head -c 4)
-            [ -n "$_ph" ] && _pv=$(( (0x$_ph % 9) + 111 )) || _pv=111
-            echo "$_pv"
+            local _pv=""
+            if [ -r "$PEER_TBL_MAP" ]; then
+                _pv=$(awk -F: -v k="$1" '$1==k {print $2; exit}' "$PEER_TBL_MAP" 2>/dev/null || true)
+            fi
+            case "$_pv" in 11[1-9]) echo "$_pv" ;; *) echo 111 ;; esac
             ;;
         wwan*|phy*-sta*|wlan*) echo 120 ;;
         *) echo 121 ;;
@@ -250,12 +301,12 @@ publish_satellite_wan_status() {
     now=$(date +%s 2>/dev/null || echo 0)
     sysctl -w net.ipv4.conf.all.send_redirects=0 >/dev/null 2>&1 || true
     sysctl -w net.ipv4.conf.br-lan.send_redirects=0 >/dev/null 2>&1 || true
-    for d in /sys/class/net/usb* /sys/class/net/rndis* /sys/class/net/ncm* /sys/class/net/pppoe-* /sys/class/net/wan; do
+    for d in /sys/class/net/usb* /sys/class/net/rndis* /sys/class/net/ncm* /sys/class/net/464-* /sys/class/net/pppoe-* /sys/class/net/wan; do
         [ -d "$d" ] || continue
         iname="${d##*/}"
         [ -d "$d/brport" ] && continue
         car=$(read_line_val "$d/carrier" "0")
-        case "$iname" in pppoe-*) [ "$(read_line_val "$d/operstate" "unknown")" != "down" ] && car="1" ;; esac
+        case "$iname" in pppoe-*|464-*) [ "$(read_line_val "$d/operstate" "unknown")" != "down" ] && car="1" ;; esac
         [ "$car" = "1" ] || continue
         ip=$(ip -4 a show dev "$iname" 2>/dev/null | awk '/inet / {split($2,a,"/"); print a[1]; exit}')
         [ -n "$ip" ] || continue
@@ -295,6 +346,7 @@ load_usb_wan_cfg() {
         rt=$(uci -q get usb_wan.global.recover_threshold 2>/dev/null || echo "2")
         cd=$(uci -q get usb_wan.global.cooldown_sec 2>/dev/null || echo "45")
         gr=$(uci -q get usb_wan.global.grace_sec 2>/dev/null || echo "20")
+        case "$m" in balanced|failover|broadcast) ;; *) m="failover" ;; esac
         case "$pi" in ''|*[!0-9]*) pi=15 ;; esac
         [ "$pi" -lt 5 ] && pi=5
         [ "$pi" -gt 60 ] && pi=60
@@ -304,10 +356,12 @@ load_usb_wan_cfg() {
         case "$gr" in ''|*[!0-9]*) gr=20 ;; esac
         [ "$ft" -lt 1 ] && ft=1
         [ "$rt" -lt 1 ] && rt=1
+        ptv4=$(printf '%s %s' "$pt" "$ptv4" | tr -d '\r\n')
+        ptv6=$(printf '%s' "$ptv6" | tr -d '\r\n')
         cat <<EOF > "$CFG_CACHE.tmp"
-CFG_MODE="$m"
-CFG_PING_V4="$pt $ptv4"
-CFG_PING_V6="$ptv6"
+CFG_MODE=$m
+CFG_PING_V4=$ptv4
+CFG_PING_V6=$ptv6
 CFG_PING_INTERVAL=$pi
 CFG_FAIL_TH=$ft
 CFG_RECOV_TH=$rt
@@ -316,12 +370,38 @@ CFG_GRACE=$gr
 EOF
         mv -f "$CFG_CACHE.tmp" "$CFG_CACHE" 2>/dev/null || true
     fi
-    . "$CFG_CACHE" 2>/dev/null || true
+    CFG_MODE="failover"; CFG_PING_V4="1.1.1.1 8.8.8.8 9.9.9.9"; CFG_PING_V6="2606:4700:4700::1111 2001:4860:4860::8888"
+    CFG_PING_INTERVAL=15; CFG_FAIL_TH=3; CFG_RECOV_TH=2; CFG_COOLDOWN=45; CFG_GRACE=20
+    local _ck _cv
+    while IFS='=' read -r _ck _cv; do
+        [ -n "$_ck" ] || continue
+        _cv="${_cv#\"}"; _cv="${_cv%\"}"
+        _cv="${_cv#\'}"; _cv="${_cv%\'}"
+        case "$_ck" in
+            CFG_MODE) CFG_MODE="$_cv" ;;
+            CFG_PING_V4) CFG_PING_V4="$_cv" ;;
+            CFG_PING_V6) CFG_PING_V6="$_cv" ;;
+            CFG_PING_INTERVAL) CFG_PING_INTERVAL="$_cv" ;;
+            CFG_FAIL_TH) CFG_FAIL_TH="$_cv" ;;
+            CFG_RECOV_TH) CFG_RECOV_TH="$_cv" ;;
+            CFG_COOLDOWN) CFG_COOLDOWN="$_cv" ;;
+            CFG_GRACE) CFG_GRACE="$_cv" ;;
+        esac
+    done < "$CFG_CACHE" 2>/dev/null || true
+    case "$CFG_MODE" in balanced|failover|broadcast) ;; *) CFG_MODE="failover" ;; esac
     case "${CFG_PING_INTERVAL:-}" in ''|*[!0-9]*) CFG_PING_INTERVAL=15 ;; esac
     [ "$CFG_PING_INTERVAL" -lt 5 ] && CFG_PING_INTERVAL=5
     [ "$CFG_PING_INTERVAL" -gt 60 ] && CFG_PING_INTERVAL=60
-    CFG_PING_V4=$(printf '%s\n' $CFG_PING_V4 | awk '!seen[$0]++' | tr '\n' ' ')
-    CFG_PING_V6=$(printf '%s\n' $CFG_PING_V6 | awk '!seen[$0]++' | tr '\n' ' ')
+    case "${CFG_FAIL_TH:-}" in ''|*[!0-9]*) CFG_FAIL_TH=3 ;; esac
+    [ "$CFG_FAIL_TH" -lt 1 ] && CFG_FAIL_TH=1
+    case "${CFG_RECOV_TH:-}" in ''|*[!0-9]*) CFG_RECOV_TH=2 ;; esac
+    [ "$CFG_RECOV_TH" -lt 1 ] && CFG_RECOV_TH=1
+    case "${CFG_COOLDOWN:-}" in ''|*[!0-9]*) CFG_COOLDOWN=45 ;; esac
+    case "${CFG_GRACE:-}" in ''|*[!0-9]*) CFG_GRACE=20 ;; esac
+    CFG_PING_V4=$(printf '%s\n' $CFG_PING_V4 | awk '/^[a-zA-Z0-9][a-zA-Z0-9.:_-]*$/ && !seen[$0]++' | tr '\n' ' ')
+    CFG_PING_V6=$(printf '%s\n' $CFG_PING_V6 | awk '/^[0-9a-fA-F:]+$/ && !seen[$0]++' | tr '\n' ' ')
+    [ -z "$CFG_PING_V4" ] && CFG_PING_V4="1.1.1.1 8.8.8.8"
+    [ -z "$CFG_PING_V6" ] && CFG_PING_V6="2606:4700:4700::1111 2001:4860:4860::8888"
 }
 
 get_iface_uci_cfg() {
@@ -348,6 +428,7 @@ get_iface_uci_cfg() {
             wwan*|phy*-sta*|wlan*) met=$(uci -q get network.wwan.metric 2>/dev/null || echo "20") ;;
             lan[1-4]) met=$(uci -q get network.wan_lan.metric 2>/dev/null || echo "50") ;;
             usb0) met=$(uci -q get network.wan_usb.metric 2>/dev/null || echo "20") ;;
+            464-*) met=$(uci -q get network.wan_usb6.metric 2>/dev/null || echo "25") ;;
             usb[1-5]) met=$(uci -q get "network.wan_${iface}.metric" 2>/dev/null || echo "30") ;;
             *) met="120" ;;
         esac
@@ -412,7 +493,7 @@ apply_single_default_route() {
         ip route replace default scope global via "$gw" dev "$rdev" 2>/dev/null || true
     else
         case "$rdev" in
-            pppoe-*|ppp*|wwan*|wg*|tun*) ip route replace default scope global dev "$rdev" 2>/dev/null || true ;;
+            pppoe-*|ppp*|wwan*|wg*|tun*|464-*) ip route replace default scope global dev "$rdev" 2>/dev/null || true ;;
         esac
     fi
 }
@@ -472,7 +553,7 @@ while [ "$STOP_REQ" -eq 0 ]; do
             ;;
     esac
 
-    for d in /sys/class/net/pppoe-* /sys/class/net/usb* /sys/class/net/rndis* /sys/class/net/ncm* /sys/class/net/wwan* /sys/class/net/phy*-sta* /sys/class/net/eth*; do
+    for d in /sys/class/net/pppoe-* /sys/class/net/usb* /sys/class/net/rndis* /sys/class/net/ncm* /sys/class/net/464-* /sys/class/net/wwan* /sys/class/net/phy*-sta* /sys/class/net/eth*; do
         [ -d "$d" ] || continue
         iname="${d##*/}"
         case "$iname" in
@@ -497,7 +578,7 @@ while [ "$STOP_REQ" -eq 0 ]; do
             en="${uci_cfg%%|*}"; rest="${uci_cfg#*|}"; cfg_w="${rest%%|*}"; cfg_met="${rest#*|}"
             carrier=$(read_line_val "/sys/class/net/$iface/carrier" "0")
             case "$iface" in
-                pppoe-*|ppp*)
+                pppoe-*|ppp*|464-*)
                     oper=$(read_line_val "/sys/class/net/$iface/operstate" "unknown")
                     [ "$oper" = "up" ] || [ "$oper" = "unknown" ] && carrier="1"
                     ;;
@@ -531,11 +612,12 @@ while [ "$STOP_REQ" -eq 0 ]; do
             # Maintain per-WAN isolated table & rule for IPv4
             if [ "$en" != "0" ] && [ "$carrier" = "1" ] && [ -n "$ip_addr" ] && [ -n "$gw" ]; then
                 ip route replace default via "$gw" dev "$iface" table "$tbl_id" 2>/dev/null || true
+                sync_table_local_routes "$tbl_id" "$iface"
                 stale_rules=$(ip rule show 2>/dev/null | awk -v p="${tbl_id}:" -v ip="$ip_addr" -v t="$tbl_id" '$1 == p && $0 ~ ("lookup " t "$") { for (i=1;i<=NF;i++) if ($i=="from" && $(i+1)!=ip) print $(i+1) }')
                 for _sip in $stale_rules; do
                     ip rule del from "$_sip" table "$tbl_id" priority "$tbl_id" 2>/dev/null || true
                 done
-                if ! ip rule show 2>/dev/null | grep -qE "from ${ip_addr} .*lookup ${tbl_id}$|from ${ip_addr} lookup ${tbl_id} "; then
+                if ! ip rule show 2>/dev/null | grep -F "from ${ip_addr} " | grep -qE "lookup ${tbl_id}( |$)"; then
                     ip rule del from "$ip_addr" table "$tbl_id" priority "$tbl_id" 2>/dev/null || true
                     ip rule add from "$ip_addr" table "$tbl_id" priority "$tbl_id" 2>/dev/null || true
                 fi
@@ -544,7 +626,7 @@ while [ "$STOP_REQ" -eq 0 ]; do
                 v4_ok_cnt=0; v4_tot_cnt=0; best_rtt=""; rtt_min=""; rtt_max=""; loss_sum=0
                 for t4 in $CFG_PING_V4; do
                     v4_tot_cnt=$((v4_tot_cnt + 1))
-                    pout=$(ping -c 2 -W 1 -I "$iface" "$t4" 2>/dev/null || true)
+                    pout=$(ping -c 2 -W 1 -I "$iface" -- "$t4" 2>/dev/null || true)
                     pl=$(printf '%s\n' "$pout" | awk -F',' '/packet loss/{for(i=1;i<=NF;i++) if($i~/packet loss/){gsub(/[^0-9]/,"",$i); print $i+0; exit}}')
                     [ -z "$pl" ] && pl=100
                     loss_sum=$((loss_sum + pl))
@@ -590,7 +672,7 @@ while [ "$STOP_REQ" -eq 0 ]; do
             # Independent multi-target IPv6 probe (runs even when IPv4 is UP)
             if [ "$en" != "0" ] && [ "$carrier" = "1" ] && [ -n "$ip6_addr" ]; then
                 for t6 in $CFG_PING_V6; do
-                    p6out=$(ping6 -c 1 -W 2 -I "$iface" "$t6" 2>/dev/null || true)
+                    p6out=$(ping6 -c 1 -W 2 -I "$iface" -- "$t6" 2>/dev/null || true)
                     if printf '%s\n' "$p6out" | grep -q '1 packets received\|1 received'; then
                         health_v6="1"
                         if [ "$health_v4" != "1" ]; then
@@ -632,6 +714,7 @@ while [ "$STOP_REQ" -eq 0 ]; do
     ONLINE_GW_PARTS=""
     SINGLE_GW=""
     SINGLE_DEV=""
+    SINGLE_IP=""
     SINGLE_METRIC=99999
     FALLBACK_GW=""
     FALLBACK_DEV=""
@@ -655,10 +738,11 @@ while [ "$STOP_REQ" -eq 0 ]; do
         case "$gw" in ""|-|0|--) gw="" ;; esac
 
         st_file="$STATE_DIR/${iface}.state"
-        prev_st="DOWN"; fail_cnt=0; ok_cnt=0; up_since=0; cd_until=0; gr_until=0; last_r="init"
+        prev_st="DOWN"; fail_cnt=0; ok_cnt=0; up_since=0; cd_until=0; gr_until=0; last_r="init"; prev_v4=""
         if [ -r "$st_file" ]; then
-            IFS='|' read -r prev_st fail_cnt ok_cnt up_since cd_until gr_until last_r < "$st_file" 2>/dev/null || true
+            IFS='|' read -r prev_st fail_cnt ok_cnt up_since cd_until gr_until last_r prev_v4 < "$st_file" 2>/dev/null || true
         fi
+        case "$prev_v4" in 0|1) ;; *) [ "$last_r" = "ipv6_only" ] && prev_v4=0 || prev_v4=1 ;; esac
         case "$fail_cnt" in ''|*[!0-9]*) fail_cnt=0 ;; esac
         case "$ok_cnt" in ''|*[!0-9]*) ok_cnt=0 ;; esac
         case "$up_since" in ''|*[!0-9]*) up_since=0 ;; esac
@@ -666,41 +750,47 @@ while [ "$STOP_REQ" -eq 0 ]; do
         case "$gr_until" in ''|*[!0-9]*) gr_until=0 ;; esac
 
         eff_st="$prev_st"
+        eff_v4="0"
         if [ "$en" = "0" ]; then
-            eff_st="DISABLED"; fail_cnt=0; ok_cnt=0; up_since=0; cd_until=0; gr_until=0
+            eff_st="DISABLED"; fail_cnt=0; ok_cnt=0; up_since=0; cd_until=0; gr_until=0; eff_v4="0"
         elif [ "$carrier" != "1" ] || { [ -z "$ip_addr" ] && [ -z "$ip6_addr" ]; }; then
-            eff_st="STANDBY"; fail_cnt=0; ok_cnt=0; up_since=0; cd_until=0; gr_until=0
+            eff_st="STANDBY"; fail_cnt=0; ok_cnt=0; up_since=0; cd_until=0; gr_until=0; eff_v4="0"
         elif [ "$probe_ok" = "1" ]; then
             fail_cnt=0
             ok_cnt=$((ok_cnt + 1))
             if [ "$prev_st" = "CONNECTED" ]; then
                 eff_st="CONNECTED"
                 [ "$up_since" -eq 0 ] && up_since="$NOW"
+                eff_v4="$health_v4"
             elif [ ! -r "$st_file" ] || [ "$prev_st" = "INIT" ]; then
                 eff_st="CONNECTED"; up_since="$NOW"; cd_until=0; gr_until=0
+                eff_v4="$health_v4"
             elif [ "$ok_cnt" -ge "$CFG_RECOV_TH" ] && [ "$NOW" -ge "$cd_until" ]; then
                 eff_st="CONNECTED"; up_since="$NOW"; cd_until=0; gr_until=$((NOW + CFG_GRACE))
+                eff_v4="$health_v4"
             else
                 eff_st="RECOVERING"
+                eff_v4="0"
             fi
         else
             ok_cnt=0
             fail_cnt=$((fail_cnt + 1))
             if [ "$prev_st" = "CONNECTED" ] && [ "$fail_cnt" -lt "$CFG_FAIL_TH" ]; then
                 eff_st="CONNECTED"
+                [ "$prev_v4" = "1" ] && [ -n "$ip_addr" ] && eff_v4="1"
             else
                 eff_st="NO_INTERNET"
-                up_since=0; gr_until=0
+                up_since=0; gr_until=0; eff_v4="0"
                 [ "$cd_until" -le "$NOW" ] && [ "$fail_cnt" -eq "$CFG_FAIL_TH" ] && cd_until=$((NOW + CFG_COOLDOWN))
             fi
         fi
 
-        printf '%s|%s|%s|%s|%s|%s|%s\n' "$eff_st" "$fail_cnt" "$ok_cnt" "$up_since" "$cd_until" "$gr_until" "$reason" > "${st_file}.tmp" && mv -f "${st_file}.tmp" "$st_file"
+        printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$eff_st" "$fail_cnt" "$ok_cnt" "$up_since" "$cd_until" "$gr_until" "$reason" "$eff_v4" > "${st_file}.tmp" && mv -f "${st_file}.tmp" "$st_file"
 
         if [ "$eff_st" = "CONNECTED" ]; then
             ONLINE_COUNT=$((ONLINE_COUNT + 1))
             ONLINE_DEVS="$ONLINE_DEVS $iface"
-            if [ "$health_v4" = "1" ] && [ -n "$ip_addr" ]; then
+            if [ "$eff_v4" = "1" ] && [ -n "$ip_addr" ]; then
                 ONLINE_V4_COUNT=$((ONLINE_V4_COUNT + 1))
                 ONLINE_V4_DEVS="$ONLINE_V4_DEVS $iface"
             elif [ -z "$FALLBACK_DEV" ] && [ -n "$gw" ]; then
@@ -711,17 +801,17 @@ while [ "$STOP_REQ" -eq 0 ]; do
             [ -z "$FALLBACK_DEV" ] && [ -n "$gw" ] && { FALLBACK_DEV="$iface"; FALLBACK_GW="$gw"; }
         fi
 
-        EVAL_LINES="${EVAL_LINES}${iface}|${eff_st}|${carrier}|${ip_addr}|${gw}|${health_v4}|${health_v6}|${lat_ms}|${jit_ms}|${loss_pct}|${reason}|${dhcp_st}|${ip6_addr}|${en}|${cfg_w}|${cfg_met}|${up_since}|${gr_until}|${TOTAL_SLOTS}
+        EVAL_LINES="${EVAL_LINES}${iface}|${eff_st}|${carrier}|${ip_addr}|${gw}|${health_v4}|${health_v6}|${lat_ms}|${jit_ms}|${loss_pct}|${reason}|${dhcp_st}|${ip6_addr}|${en}|${cfg_w}|${cfg_met}|${up_since}|${gr_until}|${TOTAL_SLOTS}|${eff_v4}
 "
     done
 
     # Second pass: promote best RECOVERING link immediately only during total outage (zero online WANs)
     # and clean stale state files for removed interfaces.
     _local_dir_ok=false; _local_dir_score=0; _local_dir_dev=""; _local_dir_ip=""
-    while IFS='|' read -r _lif _lst _lcar _lip _lgw _lv4 _lv6 _llat _ljit _lloss _lrsn _ldhcp _lip6 _len _lw _lmet _lup _lgr _lslot; do
+    while IFS='|' read -r _lif _lst _lcar _lip _lgw _lv4 _lv6 _llat _ljit _lloss _lrsn _ldhcp _lip6 _len _lw _lmet _lup _lgr _lslot _leffv4; do
         [ -z "$_lif" ] && continue
         case "$_lif" in peer_*) continue ;; esac
-        if [ "$_lst" = "CONNECTED" ] && [ "$_lv4" = "1" ] && [ -n "$_lip" ]; then
+        if [ "$_lst" = "CONNECTED" ] && [ "$_leffv4" = "1" ] && [ -n "$_lip" ]; then
             _local_dir_ok=true
             _local_dir_dev="$_lif"; _local_dir_ip="$_lip"
             case "$_lif" in wan|pppoe-*) _sc=95 ;; *) _sc=75 ;; esac
@@ -733,36 +823,100 @@ EOF_LD
     write_local_wan_status "$NOW" "$_local_dir_ok" "$_local_dir_ok" "$_local_dir_score" "$_local_dir_dev" "$_local_dir_ip"
 
     # Optionally ingest fresh (<=20s) wan_direct=true paired peer WANs as virtual failover/ECMP candidates
-    # Table IDs 111..119, default metric 80 so local WAN/USB always stay preferred in failover mode.
+    # Sequential non-colliding table IDs 111..119, default metric 80 so local WAN/USB always stay preferred in failover mode.
     PEER_MULTIWAN=$(uci -q get usb_wan.global.peer_multiwan 2>/dev/null || echo "1")
+    ACTIVE_PEER_TBLS=""
+    ACTIVE_PEER_MAP=""
+    OLD_PEER_MAP=""
+    [ -r "$PEER_TBL_MAP" ] && OLD_PEER_MAP=$(cat "$PEER_TBL_MAP" 2>/dev/null || true)
     if [ "$PEER_MULTIWAN" != "0" ] && [ -s "$PEER_WANS_FILE" ] && command -v jq >/dev/null 2>&1; then
         _pw_lines=$(jq -r --argjson now "$NOW" '
             .[]? | select(.wan_online == true and .wan_direct == true and (($now - (.updated_at // 0)) >= -5) and (($now - (.updated_at // 0)) <= 20) and (.ip // "") != "" and (.mac4 // "") != "") |
             ["peer_" + (.mac4 | ascii_downcase), .ip, ((.wan_score // 60) | tostring), (.hostname // "Peer")] | @tsv
         ' "$PEER_WANS_FILE" 2>/dev/null | head -n 9 || true)
         if [ -n "$_pw_lines" ]; then
+            _pw_valid=""
             _pw_slot=$TOTAL_SLOTS
             while IFS='	' read -r _pif _pip _psc _phn; do
                 [ -n "$_pif" ] && [ -n "$_pip" ] || continue
-                ping -c 1 -W 1 "$_pip" >/dev/null 2>&1 || continue
+                case "$_pif" in peer_*) ;; *) continue ;; esac
+                printf '%s' "$_pif" | grep -Eq '^[a-zA-Z0-9._-]+$' || continue
+                is_valid_ipv4 "$_pip" || continue
+                case "$_psc" in ''|*[!0-9]*) _psc=60 ;; esac
+                ping -c 1 -W 1 -- "$_pip" >/dev/null 2>&1 || continue
+                _pw_valid="${_pw_valid}${_pif}	${_pip}	${_psc}	${_phn}
+"
+            done <<EOF_PW
+$_pw_lines
+EOF_PW
+            # First reserve previously assigned table IDs in 111..119 for peers that are still alive
+            _reserved_tbls=""
+            while IFS='	' read -r _pif _pip _psc _phn; do
+                [ -n "$_pif" ] || continue
+                _prev_t=$(printf '%s\n' "$OLD_PEER_MAP" | awk -F: -v k="$_pif" '$1==k {print $2; exit}')
+                case "$_prev_t" in
+                    11[1-9])
+                        case " $_reserved_tbls " in
+                            *" $_prev_t "*) ;;
+                            *) _reserved_tbls="$_reserved_tbls $_prev_t" ;;
+                        esac
+                        ;;
+                esac
+            done <<EOF_PWR
+$_pw_valid
+EOF_PWR
+            while IFS='	' read -r _pif _pip _psc _phn; do
+                [ -n "$_pif" ] && [ -n "$_pip" ] || continue
+                _ptbl=$(printf '%s\n' "$OLD_PEER_MAP" | awk -F: -v k="$_pif" '$1==k {print $2; exit}')
+                case "$_ptbl" in
+                    11[1-9])
+                        case " $ACTIVE_PEER_TBLS " in *" $_ptbl "*) _ptbl="" ;; esac
+                        ;;
+                    *) _ptbl="" ;;
+                esac
+                if [ -z "$_ptbl" ]; then
+                    for _cand_t in 111 112 113 114 115 116 117 118 119; do
+                        case " $_reserved_tbls $ACTIVE_PEER_TBLS " in
+                            *" $_cand_t "*) continue ;;
+                            *) _ptbl="$_cand_t"; break ;;
+                        esac
+                    done
+                fi
+                [ -n "$_ptbl" ] || continue
+                ACTIVE_PEER_TBLS="$ACTIVE_PEER_TBLS $_ptbl"
+                ACTIVE_PEER_MAP="${ACTIVE_PEER_MAP}${_pif}:${_ptbl}
+"
                 _pw_slot=$((_pw_slot + 1))
                 TOTAL_SLOTS=$_pw_slot
                 CANDIDATE_DEVS="$CANDIDATE_DEVS $_pif"
-                _ptbl=$(get_tbl_id "$_pif")
                 ip route replace default via "$_pip" dev br-lan table "$_ptbl" 2>/dev/null || true
+                sync_table_local_routes "$_ptbl" "br-lan"
                 ONLINE_COUNT=$((ONLINE_COUNT + 1))
                 ONLINE_DEVS="$ONLINE_DEVS $_pif"
                 ONLINE_V4_COUNT=$((ONLINE_V4_COUNT + 1))
                 ONLINE_V4_DEVS="$ONLINE_V4_DEVS $_pif"
                 _pmet=80
                 [ "${_psc:-0}" -ge 85 ] 2>/dev/null && _pmet=70
-                EVAL_LINES="${EVAL_LINES}${_pif}|CONNECTED|1|${_pip}|${_pip}|1|0|1.5|0.2|0|peer_wan|peer||1|25|${_pmet}|${NOW}|0|${_pw_slot}
+                EVAL_LINES="${EVAL_LINES}${_pif}|CONNECTED|1|${_pip}|${_pip}|1|0|1.5|0.2|0|peer_wan|peer||1|25|${_pmet}|${NOW}|0|${_pw_slot}|1
 "
-            done <<EOF_PW
-$_pw_lines
-EOF_PW
+            done <<EOF_PWV
+$_pw_valid
+EOF_PWV
         fi
     fi
+    if [ -n "$ACTIVE_PEER_MAP" ]; then
+        printf '%s' "$ACTIVE_PEER_MAP" > "${PEER_TBL_MAP}.tmp" 2>/dev/null && mv -f "${PEER_TBL_MAP}.tmp" "$PEER_TBL_MAP" 2>/dev/null || true
+    else
+        rm -f "$PEER_TBL_MAP" 2>/dev/null || true
+    fi
+    for _stale_pt in 111 112 113 114 115 116 117 118 119; do
+        case " $ACTIVE_PEER_TBLS " in
+            *" $_stale_pt "*) ;;
+            *)
+                [ -n "$(ip -4 route show table "$_stale_pt" 2>/dev/null)" ] && ip route flush table "$_stale_pt" 2>/dev/null || true
+                ;;
+        esac
+    done
 
     for _sf in "$STATE_DIR"/*.state; do
         [ -f "$_sf" ] || continue
@@ -775,18 +929,18 @@ EOF_PW
     if [ "$ONLINE_COUNT" -eq 0 ]; then
         _promoted=0
         _NEW_EVAL=""
-        while IFS='|' read -r _pif _pst _pcar _pip _pgw _pv4 _pv6 _plat _pjit _ploss _prsn _pdhcp _pip6 _pen _pw _pmet _pup _pgr _pslot; do
+        while IFS='|' read -r _pif _pst _pcar _pip _pgw _pv4 _pv6 _plat _pjit _ploss _prsn _pdhcp _pip6 _pen _pw _pmet _pup _pgr _pslot _peffv4; do
             [ -z "$_pif" ] && continue
             if [ "$_promoted" -eq 0 ] && [ "$_pst" = "RECOVERING" ] && [ "$_pen" != "0" ] && { [ "$_pv4" = "1" ] || [ "$_pv6" = "1" ]; }; then
-                _pst="CONNECTED"; _pup="$NOW"; _promoted=1
+                _pst="CONNECTED"; _pup="$NOW"; _promoted=1; _peffv4="$_pv4"
                 ONLINE_COUNT=$((ONLINE_COUNT + 1)); ONLINE_DEVS="$ONLINE_DEVS $_pif"
                 if [ "$_pv4" = "1" ] && [ -n "$_pip" ]; then
                     ONLINE_V4_COUNT=$((ONLINE_V4_COUNT + 1)); ONLINE_V4_DEVS="$ONLINE_V4_DEVS $_pif"
                 fi
                 [ "$_pv6" = "1" ] && ONLINE_V6_COUNT=$((ONLINE_V6_COUNT + 1))
-                printf 'CONNECTED|0|1|%s|0|0|%s\n' "$NOW" "$_prsn" > "${STATE_DIR}/${_pif}.state.tmp" && mv -f "${STATE_DIR}/${_pif}.state.tmp" "${STATE_DIR}/${_pif}.state"
+                printf 'CONNECTED|0|1|%s|0|0|%s|%s\n' "$NOW" "$_prsn" "$_pv4" > "${STATE_DIR}/${_pif}.state.tmp" && mv -f "${STATE_DIR}/${_pif}.state.tmp" "${STATE_DIR}/${_pif}.state"
             fi
-            _NEW_EVAL="${_NEW_EVAL}${_pif}|${_pst}|${_pcar}|${_pip}|${_pgw}|${_pv4}|${_pv6}|${_plat}|${_pjit}|${_ploss}|${_prsn}|${_pdhcp}|${_pip6}|${_pen}|${_pw}|${_pmet}|${_pup}|${_pgr}|${_pslot}
+            _NEW_EVAL="${_NEW_EVAL}${_pif}|${_pst}|${_pcar}|${_pip}|${_pgw}|${_pv4}|${_pv6}|${_plat}|${_pjit}|${_ploss}|${_prsn}|${_pdhcp}|${_pip6}|${_pen}|${_pw}|${_pmet}|${_pup}|${_pgr}|${_pslot}|${_peffv4}
 "
         done <<EOF_EV
 $EVAL_LINES
@@ -800,7 +954,7 @@ EOF_EV
     NEW_STATS="__TIME__ $NOW"
     SUM_RATE_TENTHS=0
 
-    while IFS='|' read -r iface eff_st carrier ip_addr gw health_v4 health_v6 lat_ms jit_ms loss_pct reason dhcp_st ip6_addr en cfg_w cfg_met up_since gr_until slot_no; do
+    while IFS='|' read -r iface eff_st carrier ip_addr gw health_v4 health_v6 lat_ms jit_ms loss_pct reason dhcp_st ip6_addr en cfg_w cfg_met up_since gr_until slot_no eff_v4; do
         [ -z "$iface" ] && continue
         stype=$(get_speed_type "$iface")
         model=$(get_dev_model "$iface")
@@ -810,7 +964,7 @@ EOF_EV
 
         eff_w="$cfg_w"
         grace_active=false
-        if [ "$eff_st" = "CONNECTED" ] && [ "$health_v4" = "1" ] && [ -n "$ip_addr" ]; then
+        if [ "$eff_st" = "CONNECTED" ] && [ "$eff_v4" = "1" ] && [ -n "$ip_addr" ]; then
             if [ "$ONLINE_V4_COUNT" -eq 1 ]; then
                 eff_w=100
             elif [ "$ONLINE_V4_COUNT" -gt 1 ] && [ "$gr_until" -gt "$NOW" ]; then
@@ -823,6 +977,7 @@ EOF_EV
                     SINGLE_METRIC="$cfg_met"
                     SINGLE_GW="$gw"
                     SINGLE_DEV="$iface"
+                    SINGLE_IP="$ip_addr"
                 fi
             else
                 _rdev="$iface"
@@ -836,6 +991,7 @@ EOF_EV
                     SINGLE_METRIC="$cfg_met"
                     SINGLE_GW="$gw"
                     SINGLE_DEV="$iface"
+                    SINGLE_IP="$ip_addr"
                 fi
             fi
         fi
@@ -873,7 +1029,7 @@ ${iface} ${rx_b:-0} ${tx_b:-0}"
         [ "$stype" = "wan" ] && slot_label="Gigabit WAN"
         [ "$stype" = "repeater" ] && slot_label="Wi-Fi Repeater"
         [ "$stype" = "peer" ] && slot_label="Peer Router WAN"
-        case "$iface" in pppoe-*|ppp*) slot_label="PPPoE WAN" ;; esac
+        case "$iface" in pppoe-*|ppp*) slot_label="PPPoE WAN" ;; 464-*) slot_label="464XLAT" ;; esac
 
         item=$(jq -cn \
             --arg id "$iface" --argjson slot "${slot_no:-1}" --arg label "$slot_label #$slot_no" \
@@ -974,17 +1130,90 @@ EOF
     PREV_SIG=""
     [ -r "$ACTIVE_SIG_FILE" ] && IFS= read -r PREV_SIG < "$ACTIVE_SIG_FILE" 2>/dev/null || true
     ROUTE_EXISTS=$(ip -4 route show default 2>/dev/null)
-    if [ "$CURR_SIG" != "$PREV_SIG" ] || [ -z "$ROUTE_EXISTS" ]; then
+    ROUTE_MATCH=0
+    if [ -n "$ROUTE_EXISTS" ]; then
+        case "$CURR_SIG" in
+            ECMP:*)
+                _want_nh=$(printf '%s\n' "$ONLINE_GW_PARTS" | awk '{
+                    for(i=1;i<=NF;i++) {
+                        if($i=="nexthop") {
+                            if(d!="") printf "%s|%s|%s\n", g, d, w
+                            g=""; d=""; w="1"
+                        } else if($i=="via") g=$(i+1)
+                        else if($i=="dev") d=$(i+1)
+                        else if($i=="weight") w=$(i+1)
+                    }
+                    if(d!="") printf "%s|%s|%s\n", g, d, w
+                }' | sort)
+                _act_nh=$(printf '%s\n' "$ROUTE_EXISTS" | awk '
+                    /^default/ && $0 !~ /nexthop/ { bad=1 }
+                    /nexthop/ {
+                        g=""; d=""; w="1"
+                        for(i=1;i<=NF;i++) {
+                            if($i=="via") g=$(i+1)
+                            else if($i=="dev") d=$(i+1)
+                            else if($i=="weight") w=$(i+1)
+                        }
+                        if(d!="") printf "%s|%s|%s\n", g, d, w
+                    }
+                    END { if(bad) print "BAD" }
+                ' | sort)
+                [ -n "$_want_nh" ] && [ "$_want_nh" = "$_act_nh" ] && ROUTE_MATCH=1
+                ;;
+            SINGLE:via\ *|FALLBACK:via\ *)
+                _exp_tail="${CURR_SIG#*:}"
+                _exp_gw=$(printf '%s' "$_exp_tail" | awk '{print $2}')
+                _exp_dev=$(printf '%s' "$_exp_tail" | awk '{print $4}')
+                _act_s=$(printf '%s\n' "$ROUTE_EXISTS" | awk '
+                    /nexthop/ { bad=1 }
+                    /^default/ {
+                        cnt++; g=""; d=""
+                        for(i=1;i<=NF;i++) {
+                            if($i=="via") g=$(i+1)
+                            else if($i=="dev") d=$(i+1)
+                        }
+                    }
+                    END { if(!bad && cnt==1) printf "%s|%s", g, d }
+                ')
+                [ "$_act_s" = "${_exp_gw}|${_exp_dev}" ] && ROUTE_MATCH=1
+                ;;
+            SINGLE:dev\ *|FALLBACK:dev\ *)
+                _exp_dev="${CURR_SIG#*:dev }"
+                _act_s=$(printf '%s\n' "$ROUTE_EXISTS" | awk '
+                    /nexthop/ { bad=1 }
+                    /^default/ {
+                        cnt++; g=""; d=""
+                        for(i=1;i<=NF;i++) {
+                            if($i=="via") g=$(i+1)
+                            else if($i=="dev") d=$(i+1)
+                        }
+                    }
+                    END { if(!bad && cnt==1) printf "%s|%s", g, d }
+                ')
+                [ "$_act_s" = "|${_exp_dev}" ] && ROUTE_MATCH=1
+                ;;
+            OFFLINE|IPV6_ONLINE)
+                ROUTE_MATCH=1
+                ;;
+        esac
+    elif [ "$CURR_SIG" = "OFFLINE" ] || [ "$CURR_SIG" = "IPV6_ONLINE" ]; then
+        ROUTE_MATCH=1
+    fi
+    if [ "$CURR_SIG" != "$PREV_SIG" ] || [ "$ROUTE_MATCH" -eq 0 ]; then
         if [ "$ONLINE_V4_COUNT" -gt 1 ] && [ "$CFG_MODE" != "failover" ]; then
             ip route replace default scope global $ONLINE_GW_PARTS 2>/dev/null || true
         elif [ "$ONLINE_V4_COUNT" -ge 1 ]; then
-            _prev_dev=""
-            [ -r "$ACTIVE_DEV_FILE" ] && IFS= read -r _prev_dev < "$ACTIVE_DEV_FILE" 2>/dev/null || true
+            _prev_dev=""; _prev_ip=""
+            [ -r "$ACTIVE_DEV_FILE" ] && IFS='|' read -r _prev_dev _prev_ip < "$ACTIVE_DEV_FILE" 2>/dev/null || true
             apply_single_default_route "$SINGLE_DEV" "$SINGLE_GW"
             if [ "$CFG_MODE" = "failover" ] && [ -n "$_prev_dev" ] && [ "$_prev_dev" != "$SINGLE_DEV" ]; then
-                command -v conntrack >/dev/null 2>&1 && conntrack -F >/dev/null 2>&1 || true
+                # Targeted conntrack delete for old WAN IP only (never global conntrack -F!)
+                if [ -n "$_prev_ip" ] && is_valid_ipv4 "$_prev_ip" && command -v conntrack >/dev/null 2>&1; then
+                    conntrack -D -q "$_prev_ip" >/dev/null 2>&1 || true
+                    conntrack -D -r "$_prev_ip" >/dev/null 2>&1 || true
+                fi
             fi
-            printf '%s\n' "$SINGLE_DEV" > "$ACTIVE_DEV_FILE"
+            printf '%s|%s\n' "$SINGLE_DEV" "$SINGLE_IP" > "$ACTIVE_DEV_FILE"
         elif [ -n "$FALLBACK_DEV" ]; then
             apply_single_default_route "$FALLBACK_DEV" "$FALLBACK_GW"
         fi

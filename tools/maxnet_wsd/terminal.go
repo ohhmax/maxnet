@@ -16,6 +16,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -651,9 +652,9 @@ func startTerminalServer(tlsCfg *tls.Config) {
 	mux.HandleFunc("/ws", handleTerminalWebSocket)
 	mux.HandleFunc("/", handleTerminalWebSocket)
 
-	ln, err := listenDualStack(termWSPort)
+	ln, err := listenDualStackWithRetry(termWSPort, 6, time.Second)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[MAXNET-WSD] Terminal server listen %s failed: %v\n", termWSPort, err)
+		fmt.Fprintf(os.Stderr, "[MAXNET-WSD] Terminal server listen %s failed after 6 attempts: %v\n", termWSPort, err)
 		return
 	}
 	fmt.Printf("[MAXNET-WSD] Pure-Go PTY Terminal listening on %s (WS + WSS)\n", termWSPort)
@@ -663,7 +664,7 @@ func startTerminalServer(tlsCfg *tls.Config) {
 		IdleTimeout:       60 * time.Second,
 		ErrorLog:          newRateLimitedTLSServerLogger(),
 	}
-	if err := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); err != nil {
+	if err := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintf(os.Stderr, "[MAXNET-WSD] Terminal server stopped: %v\n", err)
 	}
 }

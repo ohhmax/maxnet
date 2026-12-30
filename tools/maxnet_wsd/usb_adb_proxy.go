@@ -433,12 +433,32 @@ func abortClientConn(c net.Conn) {
 }
 
 func relayBidirectional(a, b net.Conn) {
-	var wg sync.WaitGroup
+	const halfOpenGrace = 5 * time.Second
+	var (
+		wg        sync.WaitGroup
+		closeOnce sync.Once
+		timerMu   sync.Mutex
+		graceTm   *time.Timer
+	)
+	closeBoth := func() {
+		closeOnce.Do(func() {
+			_ = a.Close()
+			_ = b.Close()
+		})
+	}
+	scheduleGraceClose := func() {
+		timerMu.Lock()
+		if graceTm == nil {
+			graceTm = time.AfterFunc(halfOpenGrace, closeBoth)
+		}
+		timerMu.Unlock()
+	}
 	wg.Add(2)
 
 	copyHalf := func(dst, src net.Conn) {
 		defer wg.Done()
 		buf := make([]byte, 32*1024)
+		cleanEOF := false
 		for {
 			_ = src.SetReadDeadline(time.Now().Add(usbADBIdleTimeout))
 			n, rErr := src.Read(buf)
@@ -449,20 +469,32 @@ func relayBidirectional(a, b net.Conn) {
 				}
 			}
 			if rErr != nil {
+				if errors.Is(rErr, io.EOF) {
+					cleanEOF = true
+				}
 				break
 			}
 		}
-		if tcp, ok := dst.(*net.TCPConn); ok {
-			_ = tcp.CloseWrite()
+		if cleanEOF {
+			if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+				_ = cw.CloseWrite()
+				scheduleGraceClose()
+				return
+			}
 		}
+		closeBoth()
 	}
 
 	go copyHalf(b, a)
 	go copyHalf(a, b)
 	wg.Wait()
 
-	_ = a.Close()
-	_ = b.Close()
+	timerMu.Lock()
+	if graceTm != nil {
+		graceTm.Stop()
+	}
+	timerMu.Unlock()
+	closeBoth()
 }
 
 func startUSBADBProxy() {

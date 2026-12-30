@@ -65,6 +65,16 @@
                     </div>
                     <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
                       <div class="setting-label-col" style="flex:1; min-width:0;">
+                        <span class="setting-label-bold">Wi-Fi Band Split (2.4G / 5G)</span>
+                        <span class="setting-label-sub">Separate 2.4 GHz &amp; 5 GHz clients with channel labels</span>
+                      </div>
+                      <label class="toggle-switch">
+                        <input type="checkbox" id="topoSetShowWifiBands" onchange="updateTopologyPref('showWifiBands', this.checked)">
+                        <span class="toggle-slider"></span>
+                      </label>
+                    </div>
+                    <div class="setting-row-item" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+                      <div class="setting-label-col" style="flex:1; min-width:0;">
                         <span class="setting-label-bold">Node Telemetry</span>
                         <span class="setting-label-sub">Show compact CPU, RAM &amp; temp badge on mesh nodes</span>
                       </div>
@@ -129,6 +139,16 @@
                 <div class="mn-grp-block" id="topoStylePerfGroup">
                   <div class="setting-section-header">Quality, Flow &amp; Performance</div>
                   <div class="mn-surface-group">
+                    <div class="setting-row-item" style="display:flex; flex-direction:column; align-items:stretch; gap:8px;">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Speed Unit</span>
+                        <span class="setting-label-sub">Auto Kbps/Mbps/Gbps (bits) or KB/s/MB/s/GB/s (bytes = Mbps &divide; 8)</span>
+                      </div>
+                      <div class="hv-bg-seg topo-seg-group" id="topoSpeedUnitSeg" role="radiogroup" aria-label="Topology Speed Unit">
+                        <button type="button" class="hv-bg-btn active" data-topo-unit="mbps" onclick="updateTopologyPref('speedUnit', 'mbps')">Mbps (Bits)</button>
+                        <button type="button" class="hv-bg-btn" data-topo-unit="MBps" onclick="updateTopologyPref('speedUnit', 'MBps')">MB/s (Bytes &divide;8)</button>
+                      </div>
+                    </div>
                     <div class="setting-row-item" style="display:flex; flex-direction:column; align-items:stretch; gap:8px;">
                       <div class="setting-label-col">
                         <span class="setting-label-bold">Topology Quality</span>

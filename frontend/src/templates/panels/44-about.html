@@ -1,0 +1,277 @@
+<!-- MAXNET Router OS — Panel: acc-about | Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved. -->
+        <!-- DEDICATED ABOUT PAGE -->
+        <div class="settings-card settings-detail-panel accordion-item" id="acc-about">
+          <div class="settings-card-header accordion-header" onclick="toggleAccordion('acc-about')">
+            <div class="acc-title-left">
+              <div class="acc-icon-box" style="color:#0ea5e9;">
+                <svg class="svg-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+              </div>
+              <span class="acc-main-title">About</span>
+            </div>
+            <div class="acc-right-action">
+              <svg class="svg-icon acc-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </div>
+          </div>
+          <div class="accordion-content">
+            <div class="settings-card-body" data-mn-polished="1">
+              <div style="display:flex; flex-direction:column;">
+
+                <!-- HERO BRAND SUMMARY (GROUPED CARD, ORIGINAL ANIMATED MAXNET LOGO, NO CAPSULES) -->
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap op-grp-hdr-wrap"><div class="setting-section-header">MAXNET</div></div>
+                  <div class="mn-surface-group mn-about-hero">
+                    <div class="mn-about-logo-wrap" aria-hidden="true">
+                      <svg class="maxnet-router-mark mn-about-logo-svg" viewBox="85 50 310 245" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="MAXNET">
+                        <g class="router-m-group">
+                          <g fill="none" stroke-linecap="round">
+                            <circle class="wifi-dot mono-fill" cx="240" cy="144" r="5.5" />
+                            <path class="wifi-arc-1 mono-stroke" fill="none" d="M 223 127 A 24 24 0 0 1 257 127" stroke-width="6" />
+                            <path class="wifi-arc-2 mono-stroke" fill="none" d="M 210 114 A 42 42 0 0 1 270 114" stroke-width="6" />
+                            <path class="wifi-arc-3 mono-stroke" fill="none" d="M 197 101 A 60 60 0 0 1 283 101" stroke-width="6" />
+                          </g>
+                          <rect class="mono-fill" x="126" y="56" width="17" height="48" rx="8.5" transform="rotate(-9 134.5 104)" />
+                          <rect class="mono-fill" x="337" y="56" width="17" height="48" rx="8.5" transform="rotate(9 345.5 104)" />
+                          <path class="mono-fill" d="M 108 248 L 130 112 L 160 112 L 240 196 L 320 112 L 350 112 L 372 248 L 340 248 L 324 148 L 240 230 L 156 148 L 140 248 Z" />
+                          <polygon class="cutout-fill" points="107,204 152,177 150,186 105,213" />
+                          <path class="data-pulse" d="M 144 126 L 240 214 L 336 126" />
+                          <rect class="mono-fill" x="94" y="244" width="292" height="38" rx="19" />
+                          <rect class="cutout-fill" x="122" y="259" width="36" height="8" rx="4" />
+                          <circle class="cutout-fill led-1" cx="314" cy="263" r="2.8" />
+                          <circle class="cutout-fill led-2" cx="327" cy="263" r="2.8" />
+                          <circle class="cutout-fill led-3" cx="340" cy="263" r="2.8" />
+                          <circle class="cutout-fill led-pwr" cx="356" cy="263" r="4.2" />
+                          <rect class="mono-fill" x="128" y="285" width="26" height="4" rx="2" />
+                          <rect class="mono-fill" x="326" y="285" width="26" height="4" rx="2" />
+                        </g>
+                      </svg>
+                    </div>
+                    <div class="mn-about-title">MAXNET ROUTER OS</div>
+                    <div id="aboutHeroVersion" class="mn-about-version">--</div>
+                    <div class="mn-about-meta">
+                      <span id="aboutHeroChannel" class="mn-about-meta-chan">--</span>
+                      <span class="mn-about-meta-dot" aria-hidden="true">&middot;</span>
+                      <span id="aboutHeroBuild">--</span>
+                      <span class="mn-about-meta-dot" aria-hidden="true">&middot;</span>
+                      <span id="aboutHeroPlatform">--</span>
+                    </div>
+                    <button type="button" class="mn-about-copy-btn" onclick="copyAboutSystemInfo()" title="Copy system info" aria-label="Copy system info">
+                      <svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      <span>Copy System Info</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 1. FIRMWARE & SYSTEM -->
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap op-grp-hdr-wrap"><div class="setting-section-header">Firmware &amp; System</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-sky is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">MaxNet Version</span>
+                          <span class="setting-label-sub" id="aboutBuildVersion" style="font-family:var(--font-mono); font-variant-numeric:tabular-nums;">--</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-cyan is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Release Tag</span>
+                          <span class="setting-label-sub" id="aboutBuildTag" style="font-family:var(--font-mono);">--</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-amber is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Release Channel</span>
+                          <span class="setting-label-sub" id="aboutReleaseChannel">--</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-indigo is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Build Date</span>
+                          <span class="setting-label-sub" id="aboutBuildTime" style="font-family:var(--font-mono); font-variant-numeric:tabular-nums;">--</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-blue is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">OpenWrt Base</span>
+                          <span class="setting-label-sub" id="aboutOpenWrtBase" style="font-family:var(--font-mono);">--</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-rose is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Kernel Version</span>
+                          <span class="setting-label-sub" id="sysKernelVersion" style="font-family:var(--font-mono); word-break:break-word;">--</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-emerald is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Uptime &amp; Clock</span>
+                          <span class="setting-label-sub" id="sysUptimeClock" style="font-variant-numeric:tabular-nums;">--</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 2. DEVICE & PLATFORM -->
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap op-grp-hdr-wrap"><div class="setting-section-header">Device &amp; Platform</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-indigo is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Router Model</span>
+                          <span class="setting-label-sub" id="sysBoardModel">--</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-cyan is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Platform / SoC</span>
+                          <span class="setting-label-sub" id="aboutPlatformSoc">--</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-violet is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Architecture</span>
+                          <span class="setting-label-sub" id="aboutArch" style="font-family:var(--font-mono);">--</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-sky is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Board Name</span>
+                          <span class="setting-label-sub" id="aboutBoardName" style="font-family:var(--font-mono);">--</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-emerald is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Hostname</span>
+                          <span class="setting-label-sub" id="aboutHostname" style="font-family:var(--font-mono);">--</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="setting-row-item">
+                      <div class="pkg-home-row-left">
+                        <span class="pkg-color-ico is-amber is-sm" aria-hidden="true">
+                          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 18v3M12 18v3M16 18v3"/></svg>
+                        </span>
+                        <div class="setting-label-col">
+                          <span class="setting-label-bold">Base MAC Address</span>
+                          <span class="setting-label-sub" id="aboutBaseMac" style="font-family:var(--font-mono);">--</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 3. DEVELOPER PROFILE -->
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap op-grp-hdr-wrap"><div class="setting-section-header">Developer Profile</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item">
+                      <div class="mn-dev-avatar" style="width:38px; height:38px; min-width:38px; margin-right:12px; border-radius:50%; background:var(--card-inner); color:var(--text-muted); border:1px solid var(--border-main); display:flex; align-items:center; justify-content:center;" aria-label="Developer avatar">
+                        <svg viewBox="0 0 24 24" style="width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round;"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                      </div>
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Mahendra Mali (Max)</span>
+                        <a href="https://ohhmax.github.io" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--mn-accent); text-decoration:none; font-family:var(--font-mono); font-size:12px; font-weight:600;">ohhmax.github.io</a>
+                      </div>
+                      <div class="setting-control-col">
+                        <a href="https://ohhmax.github.io" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="Open ohhmax.github.io" aria-label="Open portfolio" style="text-decoration:none; width:34px; height:34px; min-width:34px;">
+                          <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                        </a>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 4. CREDITS & LICENSES -->
+                <div class="mn-hub-section net-grp-section">
+                  <div class="mn-hub-hdr-wrap op-grp-hdr-wrap"><div class="setting-section-header">Credits &amp; Licenses</div></div>
+                  <div class="mn-surface-group">
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Included Components</span>
+                        <span class="setting-label-sub">OpenWrt, Linux kernel, dufs, Samba, Tailscale, relayd, ttyd, dropbear, uhttpd, dnsmasq, firewall4, adb</span>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Repository Licenses</span>
+                        <a href="https://github.com/ohhmax/maxnet/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" class="setting-label-sub" style="color:var(--mn-accent); text-decoration:none; font-family:var(--font-mono); font-size:12px; font-weight:600; word-break:break-all;">https://github.com/ohhmax/maxnet/blob/main/LICENSE</a>
+                      </div>
+                      <div class="setting-control-col">
+                        <a href="https://github.com/ohhmax/maxnet/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" class="round-action-btn" title="View License Files" aria-label="View License Files" style="text-decoration:none; width:34px; height:34px; min-width:34px;">
+                          <svg viewBox="0 0 24 24" style="width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2;"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                        </a>
+                      </div>
+                    </div>
+
+                    <div class="setting-row-item">
+                      <div class="setting-label-col">
+                        <span class="setting-label-bold">Disclaimer</span>
+                        <span class="setting-label-sub">Not affiliated with or endorsed by Jio, Reliance or the OpenWrt project. Flashing custom firmware can brick your device and void your warranty. Use at your own risk.</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+            </div>
+          </div>
+        </div>

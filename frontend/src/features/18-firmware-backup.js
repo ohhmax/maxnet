@@ -367,11 +367,73 @@ export function openFirmwareFlashModal(data) {
       const footer = document.getElementById('flashModalFooter');
       const prog = document.getElementById('flashProgressState');
 
+      _resetFlashModalFooter(footer);
+      _setFlashBadge(Boolean(d.signature_present));
       if (content) content.style.display = 'flex';
       if (footer) footer.style.display = 'flex';
       if (prog) prog.style.display = 'none';
 
       openModalOverlay(overlay);
+    }
+
+function _resetFlashModalFooter(footer) {
+      if (!footer) return;
+      footer.innerHTML = '';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'mh-btn btn-ghost';
+      cancelBtn.style.cssText = 'padding:7px 18px; font-size:12px; font-weight:700;';
+      cancelBtn.textContent = 'CANCEL';
+      cancelBtn.addEventListener('click', () => closeFirmwareFlashModal());
+      footer.appendChild(cancelBtn);
+    }
+
+function _setFlashBadge(verified) {
+      const badge = document.getElementById('flashVerifiedBadge');
+      if (!badge) return;
+      if (verified) {
+        badge.style.color = '#10b981';
+        badge.innerHTML = '<svg viewBox="0 0 24 24" style="width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:2.5;"><polyline points="20 6 9 17 4 12"/></svg><span>Verified</span>';
+      } else {
+        badge.style.color = '#f59e0b';
+        badge.innerHTML = '<svg viewBox="0 0 24 24" style="width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:2.5;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg><span>Optional .sig</span>';
+      }
+    }
+
+function _isForceableOtaCode(code) {
+      return code === 'sig_missing' || code === 'sig_mismatch' || code === 'anti_rollback';
+    }
+
+function _showFlashForcePrompt(els, message, isClean, isManual) {
+      const { pTitle, pDesc, pBar, pTimer, footer } = els;
+      S._isFlashingActive = false;
+      if (pTitle) pTitle.textContent = 'Verification Warning';
+      if (pDesc) pDesc.textContent = message || 'Signature check failed or build is older. Force Continue will still check hardware compatibility (sysupgrade -T).';
+      if (pBar) { pBar.style.width = '100%'; pBar.style.background = '#f59e0b'; }
+      if (pTimer) pTimer.textContent = 'Force Continue available';
+      if (footer) {
+        footer.innerHTML = '';
+        footer.style.display = 'flex';
+        footer.style.gap = '8px';
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'mh-btn btn-ghost';
+        cancelBtn.style.cssText = 'padding:7px 16px; font-size:12px; font-weight:700;';
+        cancelBtn.textContent = 'CANCEL';
+        cancelBtn.addEventListener('click', () => closeFirmwareFlashModal());
+        const forceBtn = document.createElement('button');
+        forceBtn.type = 'button';
+        forceBtn.className = 'mh-btn';
+        forceBtn.style.cssText = 'padding:7px 16px; font-size:12px; font-weight:800; background:#f59e0b; color:#0b0d12; border:1px solid #f59e0b;';
+        forceBtn.textContent = 'Force Continue';
+        forceBtn.addEventListener('click', () => {
+          if (isManual) executeManualUploadAndFlash(isClean, true);
+          else startFirmwareFlash(isClean, true);
+        });
+        footer.appendChild(cancelBtn);
+        footer.appendChild(forceBtn);
+      }
+      showToast(message || 'Signature warning: click Force Continue to proceed.', 'warning');
     }
 
 export function closeFirmwareFlashModal() {
@@ -461,9 +523,9 @@ export async function executeDirectRamBoot() {
       }
     }
 
-export async function startFirmwareFlash(isClean = false) {
+export async function startFirmwareFlash(isClean = false, force = false) {
       if (S._isManualFlash && S._selectedManualFwFile) {
-        return executeManualUploadAndFlash(isClean);
+        return executeManualUploadAndFlash(isClean, force);
       }
       S._isFlashingActive = true;
       const prevBootId = window._lastDataCache?.router?.boot_id ? String(window._lastDataCache.router.boot_id).trim() : '';
@@ -479,27 +541,35 @@ export async function startFirmwareFlash(isClean = false) {
       if (footer) footer.style.display = 'none';
       if (prog) prog.style.display = 'flex';
 
-      if (pTitle) pTitle.textContent = isClean ? 'Executing Clean Flash & Wipe...' : 'Starting Firmware Upgrade...';
+      if (pTitle) pTitle.textContent = isClean ? 'Executing Clean Flash & Wipe...' : (force ? 'Force Flashing Firmware...' : 'Starting Firmware Upgrade...');
       if (pDesc) pDesc.textContent = isClean
         ? 'Erasing configurations and starting download worker in background...'
         : 'Preserving network settings and starting download worker in background...';
       if (pBar) {
         pBar.style.width = '5%';
-        pBar.style.background = 'var(--primary, #10b981)';
+        pBar.style.background = force ? '#f59e0b' : 'var(--primary, #10b981)';
       }
       if (pTimer) pTimer.textContent = 'Contacting release mirror...';
 
-      // 1. Trigger background OTA worker via CGI and abort early on synchronous error
+      // 1. Trigger background OTA worker via CGI and handle warning (Force Continue) or error
       try {
-        const startRes = await apiFetch('/cgi-bin/update?action=' + (isClean ? 'flash_clean' : 'flash'), { method: 'POST' });
+        const flashUrl = '/cgi-bin/update?action=' + (isClean ? 'flash_clean' : 'flash') + (force ? '&force_flash=1' : '');
+        const startRes = await apiFetch(flashUrl, { method: 'POST' });
         const startData = await startRes.json().catch(() => null);
+        if (startData && startData.status === 'warning' && startData.can_force) {
+          _showFlashForcePrompt({ pTitle, pDesc, pBar, pTimer, footer }, startData.message, isClean, false);
+          return;
+        }
         if (startData && startData.status === 'error') {
           S._isFlashingActive = false;
           if (pTitle) pTitle.textContent = 'Upgrade Blocked';
           if (pDesc) pDesc.textContent = startData.message || 'Firmware failed security verification.';
           if (pBar) { pBar.style.width = '100%'; pBar.style.background = '#ef4444'; }
           if (pTimer) pTimer.textContent = 'Rejected';
-          if (footer) footer.style.display = 'flex';
+          if (footer) {
+            footer.style.display = 'flex';
+            footer.innerHTML = '<button type="button" class="mh-btn btn-ghost" onclick="closeFirmwareFlashModal()" style="padding:7px 18px; font-size:12px; font-weight:700;">CLOSE</button>';
+          }
           showToast(startData.message || 'OTA upgrade rejected', 'error');
           return;
         }
@@ -535,7 +605,7 @@ export async function startFirmwareFlash(isClean = false) {
             if (pTitle) pTitle.textContent = 'Verifying Firmware Integrity...';
             if (pDesc) pDesc.textContent = data.message || 'Verifying SHA-256 hash and sysupgrade header...';
             if (pBar) pBar.style.width = `${data.progress || 90}%`;
-            if (pTimer) pTimer.textContent = 'Integrity check passed';
+            if (pTimer) pTimer.textContent = 'Verifying...';
           } else if (data.state === 'flashing') {
             clearInterval(pollTimer);
             isRebooting = true;
@@ -559,6 +629,10 @@ export async function startFirmwareFlash(isClean = false) {
             });
           } else if (data.state === 'error') {
             clearInterval(pollTimer);
+            if (!force && _isForceableOtaCode(data.code)) {
+              _showFlashForcePrompt({ pTitle, pDesc, pBar, pTimer, footer }, data.message, isClean, false);
+              return;
+            }
             S._isFlashingActive = false;
             if (pTitle) pTitle.textContent = 'Firmware Update Failed';
             if (pDesc) pDesc.textContent = data.message || 'An error occurred during firmware update.';
@@ -701,6 +775,87 @@ export async function applyBetaTesterChannel(enabled) {
       }
     }
 
+export function isBetaUiUnlocked() {
+      try { return localStorage.getItem('maxnet_beta_ui_unlocked') === '1'; } catch (e) { return false; }
+    }
+
+export function syncBetaToggleVisibility() {
+      const row = document.getElementById('rowBetaTesterToggle');
+      if (row) row.style.display = isBetaUiUnlocked() ? '' : 'none';
+    }
+
+export function openBetaPinModal() {
+      const overlay = document.getElementById('betaPinModalOverlay');
+      const inp = document.getElementById('betaPinInput');
+      const err = document.getElementById('betaPinError');
+      if (!overlay) return;
+      if (err) err.style.display = 'none';
+      if (inp) inp.value = '';
+      openModalOverlay(overlay);
+      setTimeout(() => { try { inp && inp.focus(); } catch (e) {} }, 60);
+    }
+
+export function closeBetaPinModal() {
+      const err = document.getElementById('betaPinError');
+      const inp = document.getElementById('betaPinInput');
+      if (err) err.style.display = 'none';
+      if (inp) inp.value = '';
+      closeModalOverlay(document.getElementById('betaPinModalOverlay'));
+    }
+
+export function submitBetaPin() {
+      const inp = document.getElementById('betaPinInput');
+      const err = document.getElementById('betaPinError');
+      const pin = String(inp?.value || '').trim();
+      if (pin === '2027') {
+        try { localStorage.setItem('maxnet_beta_ui_unlocked', '1'); } catch (e) {}
+        syncBetaToggleVisibility();
+        closeBetaPinModal();
+        showToast('Beta Tester unlocked', 'success');
+        return;
+      }
+      if (err) {
+        err.textContent = 'Incorrect PIN. Try again.';
+        err.style.display = 'block';
+      }
+      if (inp) {
+        inp.value = '';
+        try { inp.focus(); } catch (e) {}
+      }
+    }
+
+export function bindUpdateTitleSecretTap() {
+      const titleEl = document.getElementById('settingsDetailNavTitle');
+      if (!titleEl || titleEl.dataset.mnBetaTapBound === '1') return;
+      titleEl.dataset.mnBetaTapBound = '1';
+      titleEl.addEventListener('click', () => {
+        if (window._currentSettingPage !== 'acc-firmware') return;
+        const now = Date.now();
+        if (!S._betaTapLastTs || (now - S._betaTapLastTs) > 2500) {
+          S._betaTapCount = 0;
+        }
+        S._betaTapLastTs = now;
+        S._betaTapCount = (S._betaTapCount || 0) + 1;
+        clearTimeout(S._betaTapResetTimer);
+        if (S._betaTapCount >= 7) {
+          S._betaTapCount = 0;
+          S._betaTapLastTs = 0;
+          if (isBetaUiUnlocked()) {
+            try { localStorage.removeItem('maxnet_beta_ui_unlocked'); } catch (e) {}
+            syncBetaToggleVisibility();
+            showToast('Beta Tester hidden', 'info');
+          } else {
+            openBetaPinModal();
+          }
+          return;
+        }
+        S._betaTapResetTimer = setTimeout(() => {
+          S._betaTapCount = 0;
+          S._betaTapLastTs = 0;
+        }, 2500);
+      });
+    }
+
 export async function toggleBetaTesterChannel(enabled) {
       if (enabled) {
         openBetaWarningModal();
@@ -758,6 +913,7 @@ export async function checkLatestFirmwareUpdate(force = false) {
           if (betaToggle && updateData && typeof updateData.beta_enabled === 'boolean') {
             betaToggle.checked = updateData.beta_enabled;
           }
+          syncBetaToggleVisibility();
           const chanBadge = document.getElementById('fwChannelBadge');
           if (chanBadge && updateData) {
             const isBetaBuild = Boolean(updateData.is_beta || updateData.channel === 'beta');
@@ -789,7 +945,13 @@ export async function checkLatestFirmwareUpdate(force = false) {
           }
 
           const fallbackCurVer = window._lastDataCache?.system?.version || S._lastFirmwareUpdateData?.current || 'v3.7.71';
-          if (fwBadge) fwBadge.textContent = (updateData && updateData.current) || fallbackCurVer;
+          const resolvedCurVer = (updateData && updateData.current) || fallbackCurVer;
+          if (fwBadge) fwBadge.textContent = resolvedCurVer;
+          const aboutSubEl = document.getElementById('aboutMenuVerSub');
+          if (aboutSubEl && resolvedCurVer) {
+            const vTxt = String(resolvedCurVer).trim();
+            aboutSubEl.textContent = `MaxNet Version ${vTxt.startsWith('v') || vTxt.startsWith('V') ? vTxt : 'v' + vTxt}`;
+          }
           if (fwModel) fwModel.textContent = (updateData && updateData.model) || 'MAXNET Gateway AX6000';
           if (fwSoc) fwSoc.textContent = (updateData && updateData.target_soc) || 'Detecting SoC...';
           if (fwLatest) fwLatest.textContent = (updateData && updateData.latest) || ((updateData && updateData.current) || fallbackCurVer);
@@ -976,7 +1138,7 @@ export async function onManualFirmwareSelected(event) {
         S._manualFwVerification.hashHex = hashHex || 'calculated';
         S._manualFwVerification.sha = true;
 
-        // Verification checks passed; show ready indicator and enable UPDATE NOW once .sig is also selected
+        // .bin checks passed; enable UPDATE NOW immediately (.sig is optional via Force Continue)
         if (checkIcon) {
           checkIcon.style.background = 'rgba(16,185,129,0.15)';
           checkIcon.innerHTML = tickSvg;
@@ -986,9 +1148,9 @@ export async function onManualFirmwareSelected(event) {
         if (dispSub) {
           dispSub.innerHTML = `<span style="color:var(--mn-ok, #10b981); font-weight:600;">Verified (.bin):</span> ${escapeHtml(file.name)} (${sizeMb} MB)`;
         }
-        if (actionBox) actionBox.style.display = S._manualFwSigB64 ? 'block' : 'none';
+        if (actionBox) actionBox.style.display = 'block';
 
-        showToast(S._manualFwSigB64 ? 'Firmware & signature ready! Click UPDATE NOW to flash.' : 'Firmware ready. Now select matching .sig signature file.', 'success');
+        showToast(S._manualFwSigB64 ? 'Firmware & signature ready! Click UPDATE NOW to flash.' : 'Firmware ready! Click UPDATE NOW (or add .sig to verify).', 'success');
       } catch (err) {
         if (checkIcon) {
           checkIcon.style.background = 'rgba(239,68,68,0.18)';
@@ -1012,18 +1174,16 @@ export async function onManualFirmwareSigSelected(event) {
       if (!file.name.toLowerCase().endsWith('.sig') || file.size === 0 || file.size > 4096) {
         if (arrowIcon) arrowIcon.style.display = 'none';
         if (checkIcon) { checkIcon.style.display = 'inline-flex'; checkIcon.style.background = 'rgba(239,68,68,0.18)'; checkIcon.innerHTML = crossSvg; }
-        if (dispSub) dispSub.innerHTML = `<span style="color:#ef4444; font-weight:600;">Invalid .sig file</span>`;
-        if (actionBox) actionBox.style.display = 'none';
-        showToast('Select a valid detached usign .sig file (<= 4 KB)', 'warning');
+        if (dispSub) dispSub.innerHTML = `<span style="color:#ef4444; font-weight:600;">Invalid .sig file (you can still force flash)</span>`;
+        showToast('Select a valid detached usign .sig file (<= 4 KB) or continue without it', 'warning');
         return;
       }
       const txt = await file.text();
       if (!txt.startsWith('untrusted comment:')) {
         if (arrowIcon) arrowIcon.style.display = 'none';
         if (checkIcon) { checkIcon.style.display = 'inline-flex'; checkIcon.style.background = 'rgba(239,68,68,0.18)'; checkIcon.innerHTML = crossSvg; }
-        if (dispSub) dispSub.innerHTML = `<span style="color:#ef4444; font-weight:600;">Malformed usign signature</span>`;
-        if (actionBox) actionBox.style.display = 'none';
-        showToast('Signature file is not a valid usign detached signature', 'error');
+        if (dispSub) dispSub.innerHTML = `<span style="color:#ef4444; font-weight:600;">Malformed usign signature (will prompt Force Continue)</span>`;
+        showToast('Signature file is not a valid usign detached signature', 'warning');
         return;
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -1057,16 +1217,12 @@ export function clearSelectedFirmwareFile() {
       if (sigArrow) sigArrow.style.display = 'inline-block';
       if (actionBox) actionBox.style.display = 'none';
       if (dispSub) dispSub.textContent = 'Select local .bin firmware file';
-      if (sigSub) sigSub.textContent = 'Required usign detached signature file';
+      if (sigSub) sigSub.textContent = 'Optional usign detached signature (skip to force flash)';
     }
 
 export function openManualFlashModal() {
       if (!S._selectedManualFwFile) {
         showToast('Please select a valid .bin firmware file first', 'warning');
-        return;
-      }
-      if (!S._manualFwSigB64) {
-        showToast('Please select the matching detached .sig signature file', 'warning');
         return;
       }
       if (!S._manualFwVerification.ext || !S._manualFwVerification.magic || !S._manualFwVerification.sha) {
@@ -1093,13 +1249,16 @@ export function openManualFlashModal() {
       const chgEl = document.getElementById('flashUpdateChangelog');
       if (titleEl) titleEl.textContent = 'Manual Firmware Flash';
       if (chgEl) {
-        chgEl.textContent = `Target File: ${S._selectedManualFwFile.name}\nSize: ${(S._selectedManualFwFile.size / 1048576).toFixed(2)} MB\nSHA-256 Digest: ${S._manualFwVerification.hashHex}\nStatus: Image header verified; sysupgrade -T will verify target hardware before flashing.`;
+        const sigNote = S._manualFwSigB64 ? 'Detached .sig loaded (will verify on router).' : 'No .sig selected (router will prompt Force Continue).';
+        chgEl.textContent = `Target File: ${S._selectedManualFwFile.name}\nSize: ${(S._selectedManualFwFile.size / 1048576).toFixed(2)} MB\nSHA-256 Digest: ${S._manualFwVerification.hashHex}\nSignature: ${sigNote}\nHardware Check: sysupgrade -T always runs before flashing.`;
       }
 
       const content = document.getElementById('flashModalContent');
       const footer = document.getElementById('flashModalFooter');
       const prog = document.getElementById('flashProgressState');
 
+      _resetFlashModalFooter(footer);
+      _setFlashBadge(Boolean(S._manualFwSigB64));
       if (content) content.style.display = 'flex';
       if (footer) footer.style.display = 'flex';
       if (prog) prog.style.display = 'none';
@@ -1107,7 +1266,7 @@ export function openManualFlashModal() {
       openModalOverlay(overlay);
     }
 
-export function executeManualUploadAndFlash(isClean = false) {
+export function executeManualUploadAndFlash(isClean = false, force = false) {
       if (!S._selectedManualFwFile) {
         showToast('No firmware file selected for flash', 'error');
         return;
@@ -1127,17 +1286,17 @@ export function executeManualUploadAndFlash(isClean = false) {
       if (footer) footer.style.display = 'none';
       if (prog) prog.style.display = 'flex';
 
-      if (pTitle) pTitle.textContent = isClean ? 'Uploading & Clean Flashing...' : 'Uploading Firmware...';
-      if (pDesc) pDesc.textContent = 'Streaming verified firmware directly into router RAM...';
+      if (pTitle) pTitle.textContent = isClean ? 'Uploading & Clean Flashing...' : (force ? 'Force Uploading Firmware...' : 'Uploading Firmware...');
+      if (pDesc) pDesc.textContent = force ? 'Streaming firmware into router RAM (signature override enabled)...' : 'Streaming verified firmware directly into router RAM...';
       if (pBar) {
         pBar.style.width = '2%';
-        pBar.style.background = '#38bdf8';
+        pBar.style.background = force ? '#f59e0b' : '#38bdf8';
       }
       if (pTimer) pTimer.textContent = '0% (0.0 MB)';
 
       const token = localStorage.getItem('maxnet_token') || '';
       const xhr = new XMLHttpRequest();
-      const uploadUrl = `/cgi-bin/update?action=upload&keep=${isClean ? 0 : 1}`;
+      const uploadUrl = `/cgi-bin/update?action=upload&keep=${isClean ? 0 : 1}${force ? '&force_flash=1' : ''}`;
       xhr.open('POST', uploadUrl, true);
       xhr.withCredentials = true;
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
@@ -1188,10 +1347,20 @@ export function executeManualUploadAndFlash(isClean = false) {
               pollIntervalMs: 2500,
               expectedBootId: prevBootId
             });
+          } else if (res && res.status === 'warning' && res.can_force && !force) {
+            _showFlashForcePrompt({ pTitle, pDesc, pBar, pTimer, footer }, res.message, isClean, true);
           } else {
             S._isFlashingActive = false;
-            if (pTitle) pTitle.textContent = 'Firmware Verification Failed';
-            if (pDesc) pDesc.textContent = res.message || 'Verification rejected by router sysupgrade checker.';
+            const errMsg = String((res && res.message) || '');
+            const errLow = errMsg.toLowerCase();
+            let errTitle = 'Upload Failed';
+            if (errLow.includes('insufficient') || errLow.includes('free ram')) errTitle = 'Insufficient Memory';
+            else if (errLow.includes('already running')) errTitle = 'Update Already Running';
+            else if (errLow.includes('maximum allowed size') || errLow.includes('too small') || errLow.includes('empty')) errTitle = 'Invalid Firmware File';
+            else if (errLow.includes('signature')) errTitle = 'Signature Verification Failed';
+            else if (errLow.includes('sysupgrade -t') || errLow.includes('compatibility')) errTitle = 'Hardware Compatibility Failed';
+            if (pTitle) pTitle.textContent = errTitle;
+            if (pDesc) pDesc.textContent = errMsg || 'Upload rejected by router.';
             if (pBar) {
               pBar.style.width = '100%';
               pBar.style.background = '#ef4444';
@@ -1357,9 +1526,24 @@ export function initFirmwareBackup() {
   window.toggleAutoUpdate = toggleAutoUpdate;
   S._betaWarnTimer = null;
   S._betaWarnCountdown = 10;
+  S._betaTapCount = 0;
+  S._betaTapLastTs = 0;
+  S._betaTapResetTimer = null;
   window.toggleBetaTesterChannel = toggleBetaTesterChannel;
   window.closeBetaWarningModal = closeBetaWarningModal;
   window.confirmBetaTesterEnable = confirmBetaTesterEnable;
+  window.closeBetaPinModal = closeBetaPinModal;
+  window.submitBetaPin = submitBetaPin;
+  window.syncBetaToggleVisibility = syncBetaToggleVisibility;
+  window.bindUpdateTitleSecretTap = bindUpdateTitleSecretTap;
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => { syncBetaToggleVisibility(); bindUpdateTitleSecretTap(); });
+    } else {
+      syncBetaToggleVisibility();
+      bindUpdateTitleSecretTap();
+    }
+  }
   window.onManualFirmwareSelected = onManualFirmwareSelected;
   window.onManualFirmwareSigSelected = onManualFirmwareSigSelected;
   window.clearSelectedFirmwareFile = clearSelectedFirmwareFile;

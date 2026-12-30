@@ -924,28 +924,42 @@ func startStorageProxy(tlsCfg *tls.Config) {
 	})
 
 	var (
+		restartMu  sync.Mutex
 		mu         sync.Mutex
 		activePort int
-		launching  bool
 		activeSrv  *http.Server
+		activeDone chan struct{}
 	)
 
-	launch := func(port int) {
-		defer func() {
-			mu.Lock()
-			launching = false
-			mu.Unlock()
-		}()
-		addr := fmt.Sprintf(":%d", port)
-		var ln net.Listener
-		var err error
-		for attempt := 0; attempt < 6; attempt++ {
-			ln, err = net.Listen("tcp", addr)
-			if err == nil {
-				break
-			}
-			time.Sleep(1 * time.Second)
+	stopActive := func() {
+		mu.Lock()
+		prevSrv := activeSrv
+		prevDone := activeDone
+		activeSrv = nil
+		activeDone = nil
+		activePort = 0
+		mu.Unlock()
+		if prevSrv == nil {
+			return
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := prevSrv.Shutdown(ctx); err != nil {
+			_ = prevSrv.Close()
+		}
+		cancel()
+		if prevDone != nil {
+			select {
+			case <-prevDone:
+			case <-time.After(2 * time.Second):
+				_ = prevSrv.Close()
+				<-prevDone
+			}
+		}
+	}
+
+	launch := func(port int) {
+		addr := fmt.Sprintf(":%d", port)
+		ln, err := listenDualStackWithRetry(addr, 6, time.Second)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[MAXNET-STORAGE] Proxy %s listen failed: %v\n", addr, err)
 			return
@@ -957,21 +971,26 @@ func startStorageProxy(tlsCfg *tls.Config) {
 			TLSConfig:         tlsCfg,
 			ErrorLog:          newRateLimitedTLSServerLogger(),
 		}
+		done := make(chan struct{})
 		mu.Lock()
 		activePort = port
 		activeSrv = srv
-		launching = false
+		activeDone = done
 		mu.Unlock()
-		fmt.Printf("[MAXNET-STORAGE] Unified TLS+Auth Storage Proxy listening on %s\n", addr)
-		if sErr := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); sErr != nil && sErr != http.ErrServerClosed {
-			fmt.Fprintf(os.Stderr, "[MAXNET-STORAGE] Proxy %s stopped: %v\n", addr, sErr)
-			mu.Lock()
-			if activeSrv == srv {
-				activePort = 0
-				activeSrv = nil
+		go func() {
+			defer close(done)
+			fmt.Printf("[MAXNET-STORAGE] Unified TLS+Auth Storage Proxy listening on %s\n", addr)
+			if sErr := srv.Serve(&dualTLSListener{Listener: ln, tlsCfg: tlsCfg}); sErr != nil && sErr != http.ErrServerClosed {
+				fmt.Fprintf(os.Stderr, "[MAXNET-STORAGE] Proxy %s stopped: %v\n", addr, sErr)
+				mu.Lock()
+				if activeSrv == srv {
+					activePort = 0
+					activeSrv = nil
+					activeDone = nil
+				}
+				mu.Unlock()
 			}
-			mu.Unlock()
-		}
+		}()
 	}
 
 	for {
@@ -980,20 +999,15 @@ func startStorageProxy(tlsCfg *tls.Config) {
 		if targetPort <= 0 {
 			targetPort = 5000
 		}
+		restartMu.Lock()
 		mu.Lock()
 		curPort := activePort
-		curSrv := activeSrv
-		alreadyLaunching := launching
-		if curPort != targetPort && !alreadyLaunching {
-			launching = true
-			mu.Unlock()
-			if curSrv != nil {
-				_ = curSrv.Close()
-			}
-			go launch(targetPort)
-		} else {
-			mu.Unlock()
+		mu.Unlock()
+		if curPort != targetPort {
+			stopActive()
+			launch(targetPort)
 		}
+		restartMu.Unlock()
 		time.Sleep(2 * time.Second)
 	}
 }

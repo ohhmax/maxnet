@@ -177,9 +177,18 @@ pin_irqs_by_pattern 'mtk_eth|\bwed\b|mtk_wed|wo_fwdl|wo_irq' "4 2"
     done
 ) </dev/null >/dev/null 2>&1 &
 
-# MediaTek MT7986A boot-time USB recovery (NEVER toggle port disable on an already-enumerated phone,
-# otherwise Android drops USB tethering back to Charging Only right after reboot!).
+# MediaTek MT7986A boot-time USB VBUS sequencing & recovery:
+# GPIO_10 (pin 15, active-HIGH) defaults HIGH via hardware pull-up at power-on, which powers phones
+# before xhci-mtk/drivers finish initializing. Disable hub autosuspend immediately, hold VBUS OFF
+# briefly when the bus has no tethered netdev (respecting /tmp/maxnet_usb_vbus_off), then turn
+# VBUS cleanly ON so Android enumerates fresh against the ready host controller.
 if grep -qiE 'mediatek,mt7986|jiorouter,ax6000-jidu6[0-9j]01' /proc/device-tree/compatible 2>/dev/null; then
+    for _uf in /sys/bus/usb/devices/*/power/control; do
+        [ -w "$_uf" ] && echo on > "$_uf" 2>/dev/null || true
+    done
+    for _uf in /sys/bus/usb/devices/*/power/autosuspend; do
+        [ -w "$_uf" ] && echo -1 > "$_uf" 2>/dev/null || true
+    done
     (
         _has_usb_net() {
             for _d in /sys/class/net/usb[0-5] /sys/class/net/ncm* /sys/class/net/rndis*; do
@@ -187,27 +196,84 @@ if grep -qiE 'mediatek,mt7986|jiorouter,ax6000-jidu6[0-9j]01' /proc/device-tree/
             done
             return 1
         }
-        sleep 8
+        _find_mtk_vbus_gpio() {
+            local _cp="" _gc _gl _gd _gb _gn
+            if [ -r /etc/maxnet_hardware.json ] && command -v jq >/dev/null 2>&1; then
+                _cp=$(jq -r '.gpio_map.vbus_gpio // empty' /etc/maxnet_hardware.json 2>/dev/null || echo "")
+                case "$_cp" in ''|*[!0-9]*) _cp="" ;; esac
+            fi
+            for _gc in /sys/class/gpio/gpiochip*; do
+                [ -r "$_gc/base" ] || continue
+                _gb=$(cat "$_gc/base" 2>/dev/null || echo "")
+                _gn=$(cat "$_gc/ngpio" 2>/dev/null || echo 0)
+                if [ -n "$_cp" ]; then
+                    if [ "$_cp" -ge "$_gb" ] 2>/dev/null && [ "$_cp" -lt $((_gb + _gn)) ] 2>/dev/null; then
+                        echo "$_cp"; return 0
+                    elif [ "$_cp" -lt "$_gn" ] 2>/dev/null; then
+                        echo $((_gb + _cp)); return 0
+                    fi
+                else
+                    _gl=$(cat "$_gc/label" 2>/dev/null || echo "")
+                    _gd=$(basename "$(readlink -f "$_gc/device" 2>/dev/null || echo "")" 2>/dev/null || echo "")
+                    if [ "$_gl" = "pinctrl_moore" ] || [ "$_gd" = "1001f000.pinctrl" ]; then
+                        [ -n "$_gb" ] && [ "$_gn" -gt 15 ] 2>/dev/null && { echo $((_gb + 15)); return 0; }
+                    fi
+                fi
+            done
+            return 1
+        }
+        _vbus_g=$(_find_mtk_vbus_gpio || true)
+        _vbus_al="false"
+        [ -r /etc/maxnet_hardware.json ] && command -v jq >/dev/null 2>&1 && \
+            _vbus_al=$(jq -r 'if .gpio_map.vbus_active_low == true then "true" else "false" end' /etc/maxnet_hardware.json 2>/dev/null || echo "false")
+        _vbus_on="1"; _vbus_off="0"
+        [ "$_vbus_al" = "true" ] && { _vbus_on="0"; _vbus_off="1"; }
+        _set_mtk_vbus() {
+            [ -n "$_vbus_g" ] || return 1
+            [ -e "/sys/class/gpio/gpio${_vbus_g}" ] || echo "$_vbus_g" > /sys/class/gpio/export 2>/dev/null || true
+            [ -w "/sys/class/gpio/gpio${_vbus_g}/direction" ] && echo out > "/sys/class/gpio/gpio${_vbus_g}/direction" 2>/dev/null || true
+            [ -w "/sys/class/gpio/gpio${_vbus_g}/value" ] && echo "$1" > "/sys/class/gpio/gpio${_vbus_g}/value" 2>/dev/null || true
+        }
+        if [ -f /tmp/maxnet_usb_vbus_off ]; then
+            _set_mtk_vbus "$_vbus_off"
+            exit 0
+        fi
+        # Cut VBUS early if no USB netdev is active yet, then re-enable cleanly once stack is settled
+        if ! _has_usb_net && [ -n "$_vbus_g" ]; then
+            _set_mtk_vbus "$_vbus_off"
+            for pdis in /sys/bus/usb/devices/*/usb*-port*/disable; do
+                [ -w "$pdis" ] && echo 1 > "$pdis" 2>/dev/null || true
+            done
+        fi
+        sleep 3
+        [ -f /tmp/maxnet_usb_vbus_off ] && exit 0
         if _has_usb_net; then
+            _set_mtk_vbus "$_vbus_on"
             ubus -t 2 list network.interface.wan_usb >/dev/null 2>&1 && /sbin/ifup wan_usb >/dev/null 2>&1 || true
             ubus -t 2 list network.interface.wan_usb6 >/dev/null 2>&1 && /sbin/ifup wan_usb6 >/dev/null 2>&1 || true
         else
-            # Check if ANY non-root-hub USB device is already enumerated (e.g., phone waiting for driver/ADB tether)
-            _has_usb_dev=0
-            for _vid in /sys/bus/usb/devices/*/idVendor; do
-                [ -r "$_vid" ] || continue
-                _v=$(cat "$_vid" 2>/dev/null || true)
-                [ -n "$_v" ] && [ "$_v" != "1d6b" ] && { _has_usb_dev=1; break; }
+            for pdis in /sys/bus/usb/devices/*/usb*-port*/disable; do
+                [ -w "$pdis" ] && echo 0 > "$pdis" 2>/dev/null || true
             done
-            if [ "$_has_usb_dev" -eq 0 ]; then
-                # Truly empty/hung bus after reboot: single gentle port signaling pulse
-                for pdis in /sys/bus/usb/devices/*/usb*-port*/disable; do
-                    [ -w "$pdis" ] && echo 1 > "$pdis" 2>/dev/null || true
+            if [ -n "$_vbus_g" ]; then
+                _set_mtk_vbus "$_vbus_on"
+            else
+                # Fallback when no VBUS GPIO exists: single gentle port signaling pulse on empty bus
+                _has_usb_dev=0
+                for _vid in /sys/bus/usb/devices/*/idVendor; do
+                    [ -r "$_vid" ] || continue
+                    _v=$(cat "$_vid" 2>/dev/null || true)
+                    [ -n "$_v" ] && [ "$_v" != "1d6b" ] && { _has_usb_dev=1; break; }
                 done
-                sleep 1
-                for pdis in /sys/bus/usb/devices/*/usb*-port*/disable; do
-                    [ -w "$pdis" ] && echo 0 > "$pdis" 2>/dev/null || true
-                done
+                if [ "$_has_usb_dev" -eq 0 ]; then
+                    for pdis in /sys/bus/usb/devices/*/usb*-port*/disable; do
+                        [ -w "$pdis" ] && echo 1 > "$pdis" 2>/dev/null || true
+                    done
+                    sleep 1
+                    for pdis in /sys/bus/usb/devices/*/usb*-port*/disable; do
+                        [ -w "$pdis" ] && echo 0 > "$pdis" 2>/dev/null || true
+                    done
+                fi
             fi
             # Wait briefly for late driver bind (cdc_ncm/rndis_host) and bring up wan_usb if present
             sleep 6
@@ -247,39 +313,202 @@ fi
 
 # Storage drivers and pendrive auto-mount
 KVER=$(uname -r 2>/dev/null)
-insmod "/lib/modules/${KVER}/usb-storage.ko" 2>/dev/null || modprobe usb-storage 2>/dev/null || true
-insmod "/lib/modules/${KVER}/fuse.ko" 2>/dev/null || modprobe fuse 2>/dev/null || true
+[ -d /sys/module/usb_storage ] || insmod "/lib/modules/${KVER}/usb-storage.ko" 2>/dev/null || modprobe usb-storage 2>/dev/null || true
+[ -d /sys/module/fuse ] || insmod "/lib/modules/${KVER}/fuse.ko" 2>/dev/null || modprobe fuse 2>/dev/null || true
 
 # Re-assert repeater input guards & br-lan encrypted DNS guard on boot
 if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
     . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
     type sync_repeater_fw_guards >/dev/null 2>&1 && sync_repeater_fw_guards >/dev/null 2>&1 || true
+    type ensure_encrypted_dns_safe >/dev/null 2>&1 && ensure_encrypted_dns_safe 1 >/dev/null 2>&1 || true
     type sync_encrypted_dns_fw >/dev/null 2>&1 && sync_encrypted_dns_fw >/dev/null 2>&1 || true
 fi
 
 # Start Cloudflared safely (zero argv token leak, low RAM cap) only when both enabled & auto_boot are true
 if [ -x /usr/bin/cloudflared ] && [ -s /etc/maxnet_cloudflared.json ] && command -v jq >/dev/null 2>&1; then
     if [ "$(jq -r 'if (.enabled == true and .auto_boot == true) then "1" else "0" end' /etc/maxnet_cloudflared.json 2>/dev/null)" = "1" ]; then
+        _cf_expand_v6() {
+            printf '%s\n' "$1" | awk '
+                function expand(s,   a, b, l, r, nl, nr, i, n, tail, oct, out, res) {
+                    if (s == "" || s ~ /[^0-9a-f:.]/ || index(s, ":::") > 0) return ""
+                    if (index(s, "::") > 0) {
+                        i = index(s, "::"); l = substr(s, 1, i - 1); r = substr(s, i + 2)
+                        if (index(r, "::") > 0) return ""
+                        nl = (l == "") ? 0 : split(l, a, ":"); nr = (r == "") ? 0 : split(r, b, ":")
+                    } else { nl = split(s, a, ":"); nr = 0 }
+                    n = 0; for (i = 1; i <= nl; i++) out[++n] = a[i]
+                    if (nr > 0 && index(b[nr], ".") > 0) {
+                        tail = b[nr]; nr--
+                        if (split(tail, oct, ".") != 4) return ""
+                        for (i = 1; i <= 4; i++) if (oct[i] !~ /^[0-9]+$/ || oct[i] + 0 > 255) return ""
+                        b[++nr] = sprintf("%04x", oct[1] * 256 + oct[2]); b[++nr] = sprintf("%04x", oct[3] * 256 + oct[4])
+                    } else if (nr == 0 && n > 0 && index(out[n], ".") > 0) {
+                        tail = out[n]; n--
+                        if (split(tail, oct, ".") != 4) return ""
+                        for (i = 1; i <= 4; i++) if (oct[i] !~ /^[0-9]+$/ || oct[i] + 0 > 255) return ""
+                        out[++n] = sprintf("%04x", oct[1] * 256 + oct[2]); out[++n] = sprintf("%04x", oct[3] * 256 + oct[4])
+                    }
+                    if (index(s, "::") > 0) { if (n + nr >= 8) return ""; while (n + nr < 8) out[++n] = "0000" }
+                    for (i = 1; i <= nr; i++) out[++n] = b[i]
+                    if (n != 8) return ""
+                    res = ""
+                    for (i = 1; i <= 8; i++) {
+                        if (length(out[i]) < 1 || length(out[i]) > 4 || out[i] ~ /[^0-9a-f]/) return ""
+                        while (length(out[i]) < 4) out[i] = "0" out[i]
+                        res = (i == 1) ? out[i] : res ":" out[i]
+                    }
+                    return res
+                }
+                { e = expand($0); if (e == "") { print "bad"; exit }; print e }
+            '
+        }
+        _cf_classify_ip() {
+            _cip=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -d '[]')
+            _cip="${_cip%%%*}"
+            _caddrs="$2"
+            case "$_cip" in
+                0.*|169.254.*) printf 'block'; return 0 ;;
+                127.*|100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) printf 'local'; return 0 ;;
+                *:*)
+                    _cexp=$(_cf_expand_v6 "$_cip")
+                    case "$_cexp" in
+                        ''|bad|0000:0000:0000:0000:0000:0000:0000:0000|fe[89ab]*) printf 'block'; return 0 ;;
+                        0000:0000:0000:0000:0000:ffff:*)
+                            _cmv4=$(printf '%s\n' "$_cexp" | awk -F: '
+                                function h(s,   i, d, c) { d=0; for(i=1;i<=length(s);i++){c=substr(s,i,1); d=d*16+index("0123456789abcdef",c)-1}; return d }
+                                { hi=h($7); lo=h($8); printf "%d.%d.%d.%d", int(hi/256), hi%256, int(lo/256), lo%256 }
+                            ')
+                            _cf_classify_ip "$_cmv4" "$_caddrs"
+                            return 0
+                            ;;
+                        0000:0000:0000:0000:0000:0000:*|f[cd]*) printf 'local'; return 0 ;;
+                    esac
+                    for _la in $_caddrs; do [ "$_cexp" = "$_la" ] && { printf 'local'; return 0; }; done
+                    printf 'public'; return 0
+                    ;;
+            esac
+            for _la in $_caddrs; do [ "$_cip" = "$_la" ] && { printf 'local'; return 0; }; done
+            printf 'public'
+        }
+        is_valid_quick_target() {
+            CF_TARGET_IS_LOCAL=0
+            CF_TARGET_SCHEME=""
+            _u="$1"
+            _nl=$(printf '\nX'); _nl="${_nl%X}"
+            _cr=$(printf '\r')
+            case "$_u" in
+                ''|*"$_nl"*|*"$_cr"*|*' '*|*'	'*|*\'*|*\"*|*\;*|*\|*|*\`*|*\$*) return 1 ;;
+                http://*) CF_TARGET_SCHEME="http" ;;
+                https://*) CF_TARGET_SCHEME="https" ;;
+                *) return 1 ;;
+            esac
+            [ "${#_u}" -le 256 ] || return 1
+            _rest="${_u#http://}"; _rest="${_rest#https://}"
+            _hp="${_rest%%/*}"; _hp="${_hp%%\?*}"; _hp="${_hp%%#*}"
+            case "$_hp" in
+                *@*) return 1 ;;
+                \[*\]:*) _host="${_hp%%]:*}]"; _host="${_host#[}"; _host="${_host%]}"; _port="${_hp##*]:}" ;;
+                \[*\]) _host="${_hp#[}"; _host="${_host%]}"; _port="" ;;
+                *:*) _host="${_hp%:*}"; _port="${_hp##*:}" ;;
+                *) _host="$_hp"; _port="" ;;
+            esac
+            [ -n "$_host" ] || return 1
+            if [ -n "$_port" ]; then
+                _port=$(printf '%s' "$_port" | sed 's/^0*//')
+                case "$_port" in ''|*[!0-9]*) return 1 ;; esac
+                [ "$_port" -ge 1 ] && [ "$_port" -le 65535 ] || return 1
+            fi
+            _hlc=$(printf '%s' "$_host" | tr 'A-Z' 'a-z'); _hlc="${_hlc%.}"
+            [ -n "$_hlc" ] || return 1
+            printf '%s' "$_hlc" | grep -Eq '^[a-z0-9._:-]+$' || return 1
+            _is_lit_ip=0
+            if printf '%s' "$_hlc" | grep -Eq '^[0-9a-fx.]+$'; then
+                printf '%s' "$_hlc" | grep -Eq '^[0-9]+$|^0[0-9x]|\.(0[0-9]|0x)' && return 1
+                if printf '%s' "$_hlc" | grep -Eq '^[0-9.]+$'; then
+                    [ "$(printf '%s' "$_hlc" | awk -F. 'NF==4 && $1<=255 && $2<=255 && $3<=255 && $4<=255 {print 1}')" = "1" ] || return 1
+                    _is_lit_ip=1
+                fi
+            fi
+            case "$_hlc" in *:*) _is_lit_ip=1 ;; esac
+            _dconf="/etc/dufs.json"; [ ! -s "$_dconf" ] && [ -s /etc/maxnet_dufs.json ] && _dconf="/etc/maxnet_dufs.json"
+            _dufs_p=$(jq -r '.port // 5000' "$_dconf" 2>/dev/null || echo 5000)
+            case "$_dufs_p" in ''|*[!0-9]*) _dufs_p=5000 ;; esac
+            [ "$_dufs_p" -ge 1 ] 2>/dev/null && [ "$_dufs_p" -le 65535 ] 2>/dev/null || _dufs_p=5000
+            _dufs_bp=$((_dufs_p + 1))
+            _is_restricted=0
+            case "$_port" in 7681|7682|8080|5001|5037|15600|5354|"$_dufs_bp") _is_restricted=1 ;; esac
+            _local_addrs=""
+            if type get_runtime_lan_ip >/dev/null 2>&1; then
+                _lip=$(get_runtime_lan_ip 2>/dev/null || true)
+                [ -n "$_lip" ] && _local_addrs="$(printf '%s' "$_lip" | tr 'A-Z' 'a-z')"
+            fi
+            if command -v ip >/dev/null 2>&1; then
+                for _la in $(ip addr show 2>/dev/null | awk '/inet6? /{addr=$2; sub(/\/.*/,"",addr); sub(/%.*/,"",addr); print tolower(addr)}'); do
+                    _local_addrs="${_local_addrs} ${_la}"
+                    case "$_la" in *:*) _ela=$(_cf_expand_v6 "$_la"); [ "$_ela" != "bad" ] && [ -n "$_ela" ] && _local_addrs="${_local_addrs} ${_ela}" ;; esac
+                done
+            fi
+            _is_local=0
+            if [ "$_is_lit_ip" -eq 1 ]; then
+                _cls=$(_cf_classify_ip "$_hlc" "$_local_addrs")
+                [ "$_cls" = "block" ] && return 1
+                [ "$_cls" = "local" ] && _is_local=1
+            else
+                _rh=$(uci -q get system.@system[0].hostname 2>/dev/null | tr 'A-Z' 'a-z' || true)
+                case "$_hlc" in localhost|*.localhost|maxnet.lan|*.maxnet.lan|maxnet.local|*.maxnet.local) _is_local=1 ;; esac
+                if [ -n "$_rh" ]; then
+                    case "$_hlc" in "$_rh"|"$_rh.lan"|"$_rh.local") _is_local=1 ;; esac
+                fi
+                _rips=""
+                [ -r /etc/hosts ] && _rips=$(awk -v h="$_hlc" '/^[[:space:]]*#/ || NF < 2 {next} {for(i=2;i<=NF;i++) if(tolower($i)==h){print tolower($1); break}}' /etc/hosts 2>/dev/null)
+                if command -v nslookup >/dev/null 2>&1; then
+                    _nsips=$(timeout 2 nslookup "$_hlc" 2>/dev/null | awk '/^Name:/{ans=1; next} ans && /^Address/{for(i=2;i<=NF;i++){if(i==2 && $i~/^[0-9]+:$/) continue; t=$i; sub(/#.*/,"",t); if((t~/\./ || t~/:/) && t~/^[0-9a-fA-F.:]+$/ && t!~/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$/) print tolower(t)}}')
+                    [ -n "$_nsips" ] && _rips="${_rips} ${_nsips}"
+                fi
+                if [ -n "$(printf '%s' "$_rips" | tr -d ' \t\n')" ]; then
+                    for _rip in $_rips; do
+                        _cls=$(_cf_classify_ip "$_rip" "$_local_addrs")
+                        [ "$_cls" = "block" ] && return 1
+                        [ "$_cls" = "local" ] && _is_local=1
+                    done
+                elif [ "$_is_restricted" -eq 1 ]; then
+                    return 1
+                fi
+            fi
+            [ "$_is_local" -eq 1 ] && [ "$_is_restricted" -eq 1 ] && return 1
+            CF_TARGET_IS_LOCAL="$_is_local"
+            return 0
+        }
+
         _cf_mode=$(jq -r '.mode // "token"' /etc/maxnet_cloudflared.json 2>/dev/null)
         _cf_proto=$(jq -r '.protocol // "auto"' /etc/maxnet_cloudflared.json 2>/dev/null)
         _cf_eip=$(jq -r '.edge_ip_version // ""' /etc/maxnet_cloudflared.json 2>/dev/null)
         _cf_qt=$(jq -r '.quick_target // "https://127.0.0.1:443"' /etc/maxnet_cloudflared.json 2>/dev/null)
         _cf_tok=$(jq -r '.token // ""' /etc/maxnet_cloudflared.json 2>/dev/null)
-        _cf_args="tunnel --no-autoupdate --loglevel warn"
+        _cf_args="tunnel --no-autoupdate --loglevel info"
         case "$_cf_proto" in quic|http2|auto) _cf_args="$_cf_args --protocol $_cf_proto" ;; esac
         case "$_cf_eip" in 4|6) _cf_args="$_cf_args --edge-ip-version $_cf_eip" ;; esac
         if [ "$_cf_mode" = "quick" ]; then
-            case "$_cf_qt" in
-                http://*|https://*)
-                    case "$_cf_qt" in *:7681*|*:7682*|*:8080*|*:5001*|*:5037*|*:15600*|*:5354*) _cf_qt="" ;; esac
-                    if [ -n "$_cf_qt" ]; then
-                        case "$_cf_qt" in https://127.0.0.1*|https://localhost*|https://\[::1\]*) _cf_args="$_cf_args --no-tls-verify" ;; esac
-                        ( umask 077; GOGC=25 GOMEMLIMIT=24MiB /usr/bin/cloudflared $_cf_args --url "$_cf_qt" </dev/null >/tmp/cf_quick.log 2>&1 & echo $! > /tmp/cf_quick.pid )
-                    fi
-                    ;;
-            esac
+            if is_valid_quick_target "$_cf_qt"; then
+                [ "$CF_TARGET_SCHEME" = "https" ] && [ "${CF_TARGET_IS_LOCAL:-0}" -eq 1 ] && _cf_args="$_cf_args --no-tls-verify"
+                ( umask 077; exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; export GOGC=25 GOMEMLIMIT=48MiB; exec /usr/bin/cloudflared $_cf_args --url "$_cf_qt" ) </dev/null >/tmp/cf_quick.log 2>&1 &
+                echo $! > /tmp/cf_quick.pid
+            else
+                logger -t maxnet_cf "Blocked invalid or unsafe cloudflared quick_target on boot"
+            fi
         elif [ -n "$_cf_tok" ]; then
-            ( umask 077; mkdir -p /etc/cloudflared /var/log; printf '%s' "$_cf_tok" > /etc/cloudflared/token; chmod 600 /etc/cloudflared/token; GOGC=25 GOMEMLIMIT=24MiB /usr/bin/cloudflared $_cf_args --logfile /var/log/cloudflared.log run --token-file /etc/cloudflared/token </dev/null >/dev/null 2>&1 & echo $! > /tmp/cf_token.pid )
+            (
+                umask 077
+                mkdir -p /etc/cloudflared /var/log
+                _cf_tok_tmp="/etc/cloudflared/.token.tmp.$$"
+                if printf '%s' "$_cf_tok" > "$_cf_tok_tmp" && chmod 600 "$_cf_tok_tmp" && mv -f "$_cf_tok_tmp" /etc/cloudflared/token; then
+                    exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+                    export GOGC=25 GOMEMLIMIT=48MiB
+                    exec /usr/bin/cloudflared $_cf_args --logfile /var/log/cloudflared.log run --token-file /etc/cloudflared/token
+                fi
+                rm -f "$_cf_tok_tmp" 2>/dev/null || true
+            ) </dev/null >/dev/null 2>&1 &
+            echo $! > /tmp/cf_token.pid
         fi
     fi
 fi

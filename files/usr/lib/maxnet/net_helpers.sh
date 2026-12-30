@@ -129,78 +129,330 @@ ensure_global_ipv6_forward_rule() {
     return 1
 }
 
-# Restrict repeater-mode input on phy*-sta* / wwan* (which sit in lan zone for relayd).
-# Keeps RFC1918 IPv4, fe80::/10, and fc00::/7 allowed on mgmt ports (e.g. 10.0.0.141 -> 10.0.0.229)
-# while dropping backend ports (:5001/:7681/:7682/:8080/:15600), non-RFC1918 IPv4, and public 2000::/3 IPv6.
+# Return active Dropbear SSH port (valid 1..65535, falling back to 22).
+get_active_ssh_port() {
+    local sp
+    sp=$(uci -q get dropbear.main.Port 2>/dev/null || uci -q get dropbear.@dropbear[0].Port 2>/dev/null || echo 22)
+    case "$sp" in ''|*[!0-9]*) sp=22 ;; esac
+    [ "$sp" -ge 1 ] 2>/dev/null && [ "$sp" -le 65535 ] 2>/dev/null || sp=22
+    printf '%s' "$sp"
+}
+
+# Restrict repeater-mode input on managed STA interfaces (phy*-sta*, wwan*, wlan*, wl* from iw dev).
+# Uses paired_controller_ip when configured (valid unicast IPv4), otherwise RFC1918 + local IPv6,
+# while dropping backend/proxy/daypart ports (:53/:5001/:5201/:5354/:7681/:7682/:8080/:8443/:10808/:10809/:15600).
 sync_repeater_fw_guards() {
     local mode="${1:-$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo router)}"
-    local dufs_p dufs_bp
+    local dufs_p dufs_bp ssh_p ctrl_ip="" mgmt_v4_set=""
+    local sta_devs="phy*-sta* wwan*" _sta_if="" _seen_if=" phy*-sta* wwan* "
     command -v nft >/dev/null 2>&1 || return 0
     if [ "$mode" != "repeater" ]; then
         nft delete table inet maxnet_repeater_guard >/dev/null 2>&1 || true
         return 0
     fi
+    if command -v iw >/dev/null 2>&1; then
+        for _sta_if in $(iw dev 2>/dev/null | awk '/^[ \t]*Interface /{i=$2} /^[ \t]*type managed([ \t]|$)/{if(i!="") print i; i=""}'); do
+            case "$_sta_if" in
+                ''|*[!a-zA-Z0-9_.-]*) continue ;;
+                phy*-sta*|wwan*) continue ;;
+            esac
+            case "$_seen_if" in *" $_sta_if "*) continue ;; esac
+            _seen_if="${_seen_if}${_sta_if} "
+            sta_devs="${sta_devs} ${_sta_if}"
+        done
+    fi
+    if [ -z "$(iw dev 2>/dev/null | awk '/^[ \t]*type managed([ \t]|$)/{print; exit}')" ]; then
+        for _sta_if in $(uci -q get network.wwan.device 2>/dev/null) $(uci -q get wireless.wwan.ifname 2>/dev/null); do
+            case "$_sta_if" in
+                ''|*[!a-zA-Z0-9_.-]*|phy*-sta*|wwan*) continue ;;
+            esac
+            case "$_seen_if" in *" $_sta_if "*) continue ;; esac
+            _seen_if="${_seen_if}${_sta_if} "
+            sta_devs="${sta_devs} ${_sta_if}"
+        done
+    fi
+
+    ctrl_ip=$(uci -q get maxnet_mesh.local.paired_controller_ip 2>/dev/null | tr -d ' \t\r\n')
+    if [ -n "$ctrl_ip" ] && printf '%s' "$ctrl_ip" | awk -F. '
+        NF != 4 { exit 1 }
+        {
+            for (i = 1; i <= 4; i++) {
+                if ($i !~ /^[0-9]+$/ || $i + 0 < 0 || $i + 0 > 255) exit 1
+                if (length($i) > 1 && substr($i, 1, 1) == "0") exit 1
+            }
+            if ($1 + 0 == 0 || $1 + 0 == 127 || $1 + 0 >= 224) exit 1
+        }
+    '; then
+        mgmt_v4_set="${ctrl_ip}/32, 127.0.0.0/8"
+    else
+        mgmt_v4_set="10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16"
+    fi
+
+    ssh_p=$(get_active_ssh_port)
     dufs_p=$(jq -r '.port // 5000' /etc/dufs.json 2>/dev/null || echo 5000)
     case "$dufs_p" in ''|*[!0-9]*) dufs_p=5000 ;; esac
     dufs_bp=$((dufs_p + 1))
-    local _extra_bp="" _extra_pub=""
-    [ "$dufs_bp" != "5001" ] && [ "$dufs_bp" != "5201" ] && [ "$dufs_bp" != "5354" ] && [ "$dufs_bp" != "7681" ] && [ "$dufs_bp" != "7682" ] && [ "$dufs_bp" != "8080" ] && [ "$dufs_bp" != "15600" ] && [ "$dufs_bp" != "53" ] && _extra_bp=", ${dufs_bp}"
-    [ "$dufs_p" != "5000" ] && [ "$dufs_p" != "22" ] && [ "$dufs_p" != "80" ] && [ "$dufs_p" != "443" ] && [ "$dufs_p" != "139" ] && [ "$dufs_p" != "445" ] && [ "$dufs_p" != "8099" ] && _extra_pub=", ${dufs_p}"
-    local _extra_udp=""
-    [ "$dufs_p" != "5000" ] && [ "$dufs_p" != "137" ] && [ "$dufs_p" != "138" ] && [ "$dufs_p" != "445" ] && _extra_udp=", ${dufs_p}"
-    nft -f - <<EOF_REPFW || logger -t maxnet_fw "WARN: failed to apply maxnet_repeater_guard nft rules"
-add table inet maxnet_repeater_guard
-flush table inet maxnet_repeater_guard
-table inet maxnet_repeater_guard {
-	set rfc1918_v4 {
-		type ipv4_addr
-		flags interval
-		elements = { 10.0.0.0/8, 127.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 }
-	}
-	set local_v6 {
-		type ipv6_addr
-		flags interval
-		elements = { ::1/128, fc00::/7, fe80::/10 }
-	}
-	chain input {
-		type filter hook input priority filter - 10; policy accept;
-		ct state established,related accept
-		meta l4proto { icmp, ipv6-icmp } accept
-		udp dport { 67, 68, 546, 547, 5353 } accept
-		iifname "phy*-sta*" tcp dport { 53, 5001, 5201, 5354, 7681, 8080, 15600${_extra_bp} } counter drop
-		iifname "wwan*" tcp dport { 53, 5001, 5201, 5354, 7681, 8080, 15600${_extra_bp} } counter drop
-		iifname "phy*-sta*" ip saddr != @rfc1918_v4 tcp dport 7682 counter drop
-		iifname "wwan*" ip saddr != @rfc1918_v4 tcp dport 7682 counter drop
-		iifname "phy*-sta*" ip6 saddr != @local_v6 tcp dport 7682 counter drop
-		iifname "wwan*" ip6 saddr != @local_v6 tcp dport 7682 counter drop
-		iifname "phy*-sta*" udp dport { 53, 5354 } counter drop
-		iifname "wwan*" udp dport { 53, 5354 } counter drop
-		iifname "phy*-sta*" ip saddr != @rfc1918_v4 udp dport 7683 counter drop
-		iifname "wwan*" ip saddr != @rfc1918_v4 udp dport 7683 counter drop
-		iifname "phy*-sta*" ip6 saddr 2000::/3 udp dport 7683 counter drop
-		iifname "wwan*" ip6 saddr 2000::/3 udp dport 7683 counter drop
-		iifname "phy*-sta*" ip6 saddr 2000::/3 tcp dport { 22, 80, 443, 139, 445, 5000, 8099${_extra_pub} } counter drop
-		iifname "wwan*" ip6 saddr 2000::/3 tcp dport { 22, 80, 443, 139, 445, 5000, 8099${_extra_pub} } counter drop
-		iifname "phy*-sta*" ip6 saddr 2000::/3 udp dport { 137, 138, 445, 5000${_extra_udp} } counter drop
-		iifname "wwan*" ip6 saddr 2000::/3 udp dport { 137, 138, 445, 5000${_extra_udp} } counter drop
-		iifname "phy*-sta*" ip saddr != @rfc1918_v4 tcp dport { 22, 80, 443, 139, 445, 5000, 8099${_extra_pub} } counter drop
-		iifname "wwan*" ip saddr != @rfc1918_v4 tcp dport { 22, 80, 443, 139, 445, 5000, 8099${_extra_pub} } counter drop
-		iifname "phy*-sta*" ip saddr != @rfc1918_v4 udp dport { 137, 138, 445, 5000${_extra_udp} } counter drop
-		iifname "wwan*" ip saddr != @rfc1918_v4 udp dport { 137, 138, 445, 5000${_extra_udp} } counter drop
-	}
+    local _extra_bp="" _extra_pub="" _extra_udp="" _pub_tcp="" _p _seen_pub=" "
+    case "$dufs_bp" in
+        53|5001|5201|5354|7681|7682|8080|8443|10808|10809|15600) ;;
+        *) _extra_bp=", ${dufs_bp}" ;;
+    esac
+    for _p in "$ssh_p" 80 443 139 445 5000 8099 "$dufs_p"; do
+        case "$_seen_pub" in *" $_p "*) continue ;; esac
+        _seen_pub="${_seen_pub}${_p} "
+        _pub_tcp="${_pub_tcp:+$_pub_tcp, }${_p}"
+    done
+    case "$dufs_p" in
+        137|138|445|5000) ;;
+        *) _extra_udp=", ${dufs_p}" ;;
+    esac
+
+    {
+        printf 'add table inet maxnet_repeater_guard\n'
+        printf 'flush table inet maxnet_repeater_guard\n'
+        printf 'table inet maxnet_repeater_guard {\n'
+        printf '\tset mgmt_v4 {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\telements = { %s }\n\t}\n' "$mgmt_v4_set"
+        printf '\tset local_v6 {\n\t\ttype ipv6_addr\n\t\tflags interval\n\t\telements = { ::1/128, fc00::/7, fe80::/10 }\n\t}\n'
+        printf '\tchain input {\n'
+        printf '\t\ttype filter hook input priority filter - 10; policy accept;\n'
+        printf '\t\tct state established,related accept\n'
+        printf '\t\tmeta l4proto { icmp, ipv6-icmp } accept\n'
+        printf '\t\tudp dport { 67, 68, 546, 547, 5353 } accept\n'
+        for _sta_if in $sta_devs; do
+            printf '\t\tiifname "%s" tcp dport { 53, 5001, 5201, 5354, 7681, 8080, 8443, 10808, 10809, 15600%s } counter drop\n' "$_sta_if" "$_extra_bp"
+            printf '\t\tiifname "%s" ip saddr != @mgmt_v4 tcp dport 7682 counter drop\n' "$_sta_if"
+            printf '\t\tiifname "%s" ip6 saddr != @local_v6 tcp dport 7682 counter drop\n' "$_sta_if"
+            printf '\t\tiifname "%s" udp dport { 53, 5354, 8443, 10808, 10809 } counter drop\n' "$_sta_if"
+            printf '\t\tiifname "%s" ip saddr != @mgmt_v4 udp dport 7683 counter drop\n' "$_sta_if"
+            printf '\t\tiifname "%s" ip6 saddr 2000::/3 udp dport 7683 counter drop\n' "$_sta_if"
+            printf '\t\tiifname "%s" ip6 saddr 2000::/3 tcp dport { %s } counter drop\n' "$_sta_if" "$_pub_tcp"
+            printf '\t\tiifname "%s" ip6 saddr 2000::/3 udp dport { 137, 138, 445, 5000%s } counter drop\n' "$_sta_if" "$_extra_udp"
+            printf '\t\tiifname "%s" ip saddr != @mgmt_v4 tcp dport { %s } counter drop\n' "$_sta_if" "$_pub_tcp"
+            printf '\t\tiifname "%s" ip saddr != @mgmt_v4 udp dport { 137, 138, 445, 5000%s } counter drop\n' "$_sta_if" "$_extra_udp"
+        done
+        printf '\t}\n}\n'
+    } | nft -f - || logger -t maxnet_fw "WARN: failed to apply maxnet_repeater_guard nft rules"
 }
-EOF_REPFW
+
+# Return 0 if a local encrypted DNS listener is bound on TCP (0A) or UDP (07) for <port>.
+is_edns_port_listening() {
+    local port="${1:-}" hex=""
+    case "$port" in
+        5053) hex="13BD" ;;
+        5054) hex="13BE" ;;
+        5453) hex="154D" ;;
+        ''|*[!0-9]*) return 1 ;;
+        *) hex=$(printf '%04X' "$port" 2>/dev/null) || return 1 ;;
+    esac
+    if awk -v h=":${hex}" '$4 == "0A" && $2 ~ (h "$") { found=1; exit } END { exit !found }' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+        return 0
+    fi
+    if awk -v h=":${hex}" '$4 == "07" && $2 ~ (h "$") { found=1; exit } END { exit !found }' /proc/net/udp /proc/net/udp6 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
+# Self-heal or safely fall back from missing/dead encrypted DNS backends (DoH/DoT) without deleting saved JSON config.
+ensure_encrypted_dns_safe() {
+    local allow_restart="${1:-1}" edns_mode="off" bin="" svc="" port=""
+    local need_fallback=0 reason="" dhcp_changed=0 fw_changed=0
+    local cur_srvs="" cur_doh="" cur_doh_bak="" cur_doh_nr="" stale_found=0 stale_dead=0
+    local _s _p _any_dead=0 _had_flag=0
+
+    command -v uci >/dev/null 2>&1 || return 0
+    uci -q get dhcp.@dnsmasq[0] >/dev/null 2>&1 || return 0
+
+    if [ -s /etc/maxnet_encrypted_dns.json ] && command -v jq >/dev/null 2>&1; then
+        edns_mode=$(jq -r '.mode // "off"' /etc/maxnet_encrypted_dns.json 2>/dev/null || echo "off")
+    fi
+
+    case "$edns_mode" in
+        doh) bin="https-dns-proxy"; svc="https-dns-proxy"; port="5053" ;;
+        dot) bin="stubby"; svc="stubby"; port="5453" ;;
+    esac
+
+    if [ -n "$bin" ]; then
+        if command -v "$bin" >/dev/null 2>&1; then
+            local _edns_up=0 _cur_srv_chk="" _has_edns_srv=0
+            if is_edns_port_listening "$port"; then
+                _edns_up=1
+            elif [ "$allow_restart" = "1" ] && [ -x "/etc/init.d/$svc" ]; then
+                "/etc/init.d/$svc" restart >/dev/null 2>&1 || "/etc/init.d/$svc" start >/dev/null 2>&1 || true
+                sleep 1
+                is_edns_port_listening "$port" && _edns_up=1
+            fi
+            if [ "$_edns_up" -eq 1 ]; then
+                _cur_srv_chk=$(uci -d '
+' -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
+                if printf '%s\n' "$_cur_srv_chk" | grep -Eq "(^|')127\.0\.0\.1#${port}('|[^0-9]|$)"; then
+                    _has_edns_srv=1
+                fi
+                if [ -f /tmp/maxnet_edns_fallback_active ] || [ "$_has_edns_srv" -eq 0 ]; then
+                    rm -f /tmp/maxnet_edns_fallback_active 2>/dev/null || true
+                    sync_dnsmasq_upstream_mode 0 ""
+                    if uci -q get firewall.maxnet_dns_hijack >/dev/null 2>&1; then
+                        uci -q delete firewall.maxnet_dns_hijack 2>/dev/null || true
+                        uci commit firewall 2>/dev/null || true
+                        [ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
+                    fi
+                    sync_encrypted_dns_fw >/dev/null 2>&1 || true
+                    if [ -x /etc/init.d/dnsmasq ]; then
+                        /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+                    fi
+                    logger -t maxnet_dns "Encrypted DNS listener healthy on 127.0.0.1:${port}; re-applied dnsmasq and maxnet_dns_guard"
+                fi
+                return 0
+            fi
+            need_fallback=1
+            reason="${svc} not listening on port ${port}"
+        else
+            need_fallback=1
+            reason="${bin} binary missing"
+        fi
+    else
+        cur_srvs=$(uci -d '
+' -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
+        cur_doh=$(uci -d '
+' -q get dhcp.@dnsmasq[0].doh_server 2>/dev/null || true)
+        for _s in $(printf '%s\n%s\n' "$cur_srvs" "$cur_doh" | tr ' ' '\n'); do
+            _s="${_s#\'}"; _s="${_s%\'}"
+            [ -n "$_s" ] || continue
+            if printf '%s' "$_s" | grep -Eq '(127\.0\.0\.1|\[::1\])#(5053|5054|5453)([^0-9]|$)'; then
+                stale_found=1
+                _p=$(printf '%s' "$_s" | sed -n 's/.*#\([0-9][0-9]*\).*/\1/p' | head -n 1)
+                if [ -z "$_p" ] || ! is_edns_port_listening "$_p"; then
+                    stale_dead=1
+                fi
+            fi
+        done
+        if [ "$stale_dead" -eq 1 ]; then
+            need_fallback=1
+            reason="stale dead encrypted DNS server entry in dhcp.@dnsmasq[0]"
+        elif [ "$stale_found" -eq 0 ]; then
+            rm -f /tmp/maxnet_edns_fallback_active 2>/dev/null || true
+            return 0
+        else
+            return 0
+        fi
+    fi
+
+    [ "$need_fallback" -eq 1 ] || return 0
+    [ -f /tmp/maxnet_edns_fallback_active ] && _had_flag=1
+
+    # Remove dead local encrypted DNS entries while preserving /etc/maxnet_encrypted_dns.json and /ipv4only.arpa/ pins.
+    cur_srvs=$(uci -d '
+' -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
+    if [ -n "$cur_srvs" ]; then
+        while IFS= read -r _s; do
+            _s="${_s#\'}"; _s="${_s%\'}"
+            [ -n "$_s" ] || continue
+            if printf '%s' "$_s" | grep -Eq '(127\.0\.0\.1|\[::1\])#(5053|5054|5453)([^0-9]|$)'; then
+                _p=$(printf '%s' "$_s" | sed -n 's/.*#\([0-9][0-9]*\).*/\1/p' | head -n 1)
+                if [ -n "$bin" ] || [ -z "$_p" ] || ! is_edns_port_listening "$_p"; then
+                    uci -q del_list "dhcp.@dnsmasq[0].server=$_s" 2>/dev/null || true
+                    dhcp_changed=1
+                fi
+            fi
+        done <<EOF_EDNS_SRV
+$cur_srvs
+EOF_EDNS_SRV
+    fi
+
+    cur_doh=$(uci -q get dhcp.@dnsmasq[0].doh_server 2>/dev/null || true)
+    if [ -n "$cur_doh" ]; then
+        _any_dead=0
+        for _s in $cur_doh; do
+            _s="${_s#\'}"; _s="${_s%\'}"
+            if printf '%s' "$_s" | grep -Eq '(127\.0\.0\.1|\[::1\])#(5053|5054|5453)([^0-9]|$)'; then
+                _p=$(printf '%s' "$_s" | sed -n 's/.*#\([0-9][0-9]*\).*/\1/p' | head -n 1)
+                if [ -n "$bin" ] || [ -z "$_p" ] || ! is_edns_port_listening "$_p"; then
+                    _any_dead=1
+                    break
+                fi
+            fi
+        done
+        if [ "$_any_dead" -eq 1 ] || [ "$edns_mode" = "doh" ]; then
+            uci -q delete dhcp.@dnsmasq[0].doh_server 2>/dev/null || true
+            dhcp_changed=1
+        fi
+    fi
+
+    cur_doh_bak=$(uci -q get dhcp.@dnsmasq[0].doh_backup_server 2>/dev/null || true)
+    if [ -n "$cur_doh_bak" ]; then
+        uci -q delete dhcp.@dnsmasq[0].doh_backup_server 2>/dev/null || true
+        dhcp_changed=1
+    fi
+
+    cur_doh_nr=$(uci -q get dhcp.@dnsmasq[0].doh_backup_noresolv 2>/dev/null || true)
+    if [ -n "$cur_doh_nr" ] && [ "$cur_doh_nr" != "-1" ]; then
+        uci -q set dhcp.@dnsmasq[0].doh_backup_noresolv='-1'
+        dhcp_changed=1
+    fi
+
+    if [ "$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null || echo 0)" != "0" ]; then
+        uci -q set dhcp.@dnsmasq[0].noresolv='0'
+        dhcp_changed=1
+    fi
+    if [ "$(uci -q get dhcp.@dnsmasq[0].allservers 2>/dev/null || echo 0)" != "0" ]; then
+        uci -q set dhcp.@dnsmasq[0].allservers='0'
+        dhcp_changed=1
+    fi
+    if [ "$(uci -q get dhcp.@dnsmasq[0].strictorder 2>/dev/null || echo 0)" != "0" ]; then
+        uci -q set dhcp.@dnsmasq[0].strictorder='0'
+        dhcp_changed=1
+    fi
+    [ "$dhcp_changed" -eq 1 ] && uci commit dhcp 2>/dev/null || true
+
+    if uci -q get firewall.maxnet_dns_hijack >/dev/null 2>&1; then
+        uci -q delete firewall.maxnet_dns_hijack 2>/dev/null || true
+        uci commit firewall 2>/dev/null || true
+        fw_changed=1
+    fi
+    command -v nft >/dev/null 2>&1 && nft delete table inet maxnet_dns_guard >/dev/null 2>&1 || true
+    if [ "$fw_changed" -eq 1 ] && [ -x /etc/init.d/firewall ]; then
+        /etc/init.d/firewall reload >/dev/null 2>&1 || true
+    fi
+
+    if [ -x /etc/init.d/dnsmasq ]; then
+        if [ "$dhcp_changed" -eq 1 ]; then
+            if [ "$allow_restart" != "0" ] || pgrep -x dnsmasq >/dev/null 2>&1; then
+                /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+            fi
+        elif [ "$allow_restart" != "0" ] && ! pgrep -x dnsmasq >/dev/null 2>&1; then
+            /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+        fi
+    fi
+
+    touch /tmp/maxnet_edns_fallback_active 2>/dev/null || true
+    if [ "$dhcp_changed" -eq 1 ] || [ "$fw_changed" -eq 1 ] || [ "$_had_flag" -eq 0 ]; then
+        logger -t maxnet_dns "Fallback to plain DNS active (${reason}); preserved /etc/maxnet_encrypted_dns.json (dhcp_changed=${dhcp_changed}, fw_changed=${fw_changed})"
+    fi
+    return 1
 }
 
 # Scope encrypted DNS (:53 hijack & :853 DoT leak block) strictly to br-lan over both IPv4 and IPv6.
 sync_encrypted_dns_fw() {
     command -v nft >/dev/null 2>&1 || return 0
-    local edns_mode="off" edns_force="false"
+    local edns_mode="off" edns_force="false" edns_ok=0
     if [ -s /etc/maxnet_encrypted_dns.json ] && command -v jq >/dev/null 2>&1; then
         edns_mode=$(jq -r '.mode // "off"' /etc/maxnet_encrypted_dns.json 2>/dev/null || echo "off")
         edns_force=$(jq -r 'if .force_dns == true then "true" else "false" end' /etc/maxnet_encrypted_dns.json 2>/dev/null || echo "false")
     fi
-    if { [ "$edns_mode" = "doh" ] || [ "$edns_mode" = "dot" ]; } && [ "$edns_force" = "true" ]; then
+    if [ "$edns_force" = "true" ]; then
+        if [ "$edns_mode" = "doh" ] && command -v https-dns-proxy >/dev/null 2>&1 && is_edns_port_listening 5053; then
+            edns_ok=1
+        elif [ "$edns_mode" = "dot" ] && command -v stubby >/dev/null 2>&1 && is_edns_port_listening 5453; then
+            edns_ok=1
+        fi
+    fi
+    if [ "$edns_ok" -eq 1 ]; then
+        # Skip redundant IPv4-only UCI maxnet_dns_hijack when nftables maxnet_dns_guard handles IPv4+IPv6
+        if command -v uci >/dev/null 2>&1 && uci -q get firewall.maxnet_dns_hijack >/dev/null 2>&1; then
+            uci -q delete firewall.maxnet_dns_hijack 2>/dev/null || true
+            uci commit firewall 2>/dev/null || true
+            [ -x /etc/init.d/firewall ] && /etc/init.d/firewall reload >/dev/null 2>&1 || true
+        fi
         nft -f - >/dev/null 2>&1 <<'EOF_DNSFW'
 add table inet maxnet_dns_guard
 flush table inet maxnet_dns_guard
@@ -684,7 +936,11 @@ resolve_tailscale_routes() {
 # Keep Tailscale advertised LAN subnet synchronized when router IP or netmask changes.
 sync_tailscale_lan_routes() {
     local ip="${1:-$(get_runtime_lan_ip)}" mask="${2:-}" prefs_file="/etc/tailscale_prefs.json"
-    local lan_pfx pmode share_lan custom_csv new_cidr cur_json
+    local lan_pfx pmode share_lan custom_csv new_cidr cur_json _op_mode _lock_f="/tmp/tailscale_prefs.flock" _old_um _li=0
+    _op_mode=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+    if [ "$_op_mode" = "repeater" ]; then
+        return 0
+    fi
     [ -n "$mask" ] && lan_pfx=$(mask_to_prefix "$mask") || lan_pfx=$(get_runtime_lan_prefix "$ip")
     if [ ! -f "$prefs_file" ]; then
         if [ -S /var/run/tailscale/tailscaled.sock ] && command -v tailscale >/dev/null 2>&1; then
@@ -694,21 +950,47 @@ sync_tailscale_lan_routes() {
             pmode="${live_routes##*/}"
             case "$pmode" in [1-9]|[12][0-9]|3[0-2]) ;; *) pmode="auto" ;; esac
             new_cidr=$(resolve_tailscale_routes "$pmode" "" "$ip" "$lan_pfx")
-            [ -n "$new_cidr" ] && tailscale set "--advertise-routes=$new_cidr" >/dev/null 2>&1 || true
+            [ -n "$new_cidr" ] && timeout 8 tailscale set "--advertise-routes=$new_cidr" >/dev/null 2>&1 || true
         fi
         return 0
+    fi
+    if command -v flock >/dev/null 2>&1; then
+        exec 6>"$_lock_f" || return 1
+        while ! flock -n 6 2>/dev/null; do
+            _li=$((_li + 1))
+            if [ "$_li" -ge 10 ]; then
+                exec 6>&- 2>/dev/null || true
+                return 1
+            fi
+            sleep 1
+        done
     fi
     pmode=$(jq -r '.subnet_prefix // "auto"' "$prefs_file" 2>/dev/null)
     share_lan=$(jq -r '.share_lan // false' "$prefs_file" 2>/dev/null)
     custom_csv=$(jq -r '.custom_routes // ""' "$prefs_file" 2>/dev/null)
-    [ "$pmode" = "custom" ] && return 0
+    if [ "$pmode" = "custom" ]; then
+        command -v flock >/dev/null 2>&1 && { flock -u 6 2>/dev/null || true; exec 6>&- 2>/dev/null || true; }
+        return 0
+    fi
     new_cidr=$(resolve_tailscale_routes "$pmode" "$custom_csv" "$ip" "$lan_pfx")
-    [ -n "$new_cidr" ] || return 0
+    if [ -z "$new_cidr" ]; then
+        command -v flock >/dev/null 2>&1 && { flock -u 6 2>/dev/null || true; exec 6>&- 2>/dev/null || true; }
+        return 0
+    fi
 
     cur_json=$(jq --arg cr "$new_cidr" '.computed_route = $cr' "$prefs_file" 2>/dev/null)
     if [ -n "$cur_json" ]; then
-        printf '%s\n' "$cur_json" > "${prefs_file}.tmp.$$" && mv -f "${prefs_file}.tmp.$$" "$prefs_file"
+        _old_um=$(umask)
+        umask 077
+        if printf '%s\n' "$cur_json" > "${prefs_file}.tmp.$$" 2>/dev/null; then
+            chmod 600 "${prefs_file}.tmp.$$" 2>/dev/null || true
+            mv -f "${prefs_file}.tmp.$$" "$prefs_file" 2>/dev/null || rm -f "${prefs_file}.tmp.$$" 2>/dev/null || true
+        else
+            rm -f "${prefs_file}.tmp.$$" 2>/dev/null || true
+        fi
+        umask "$_old_um"
     fi
+    command -v flock >/dev/null 2>&1 && { flock -u 6 2>/dev/null || true; exec 6>&- 2>/dev/null || true; }
 
     if [ "$share_lan" = "true" ] && [ -S /var/run/tailscale/tailscaled.sock ] && command -v tailscale >/dev/null 2>&1; then
         timeout 8 tailscale set "--advertise-routes=$new_cidr" >/dev/null 2>&1 || true
@@ -728,14 +1010,17 @@ apply_saved_tailscale_prefs() {
     exit_lan=$(jq -r '.exit_node_allow_lan // false' "$prefs_file" 2>/dev/null || echo false)
     accept_r=$(jq -r '.accept_routes // false' "$prefs_file" 2>/dev/null || echo false)
     accept_d=$(jq -r 'if has("accept_dns") then (.accept_dns | tostring) else "true" end' "$prefs_file" 2>/dev/null || echo true)
-    # Prevent Tailscale MagicDNS from bypassing active DoH/DoT encrypted DNS
-    if [ -s /etc/maxnet_encrypted_dns.json ]; then
-        local edns_m
+    # Prevent Tailscale MagicDNS from bypassing active DoH/DoT encrypted DNS or strict custom DNS
+    local edns_active=0 edns_m="off"
+    if [ -s /etc/maxnet_encrypted_dns.json ] && command -v jq >/dev/null 2>&1; then
         edns_m=$(jq -r '.mode // "off"' /etc/maxnet_encrypted_dns.json 2>/dev/null || echo "off")
-        if [ "$edns_m" = "doh" ] || [ "$edns_m" = "dot" ]; then
-            accept_d="false"
+        if [ "$edns_m" = "doh" ] && command -v https-dns-proxy >/dev/null 2>&1 && is_edns_port_listening 5053; then
+            edns_active=1
+        elif [ "$edns_m" = "dot" ] && command -v stubby >/dev/null 2>&1 && is_edns_port_listening 5453; then
+            edns_active=1
         fi
-    elif [ "$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null || echo 0)" = "1" ]; then
+    fi
+    if [ "$edns_active" -eq 1 ] || [ "$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null || echo 0)" = "1" ]; then
         accept_d="false"
     fi
     ssh_m=$(jq -r '.ssh // false' "$prefs_file" 2>/dev/null || echo false)
@@ -880,7 +1165,7 @@ sync_wwan_bssid_blacklist() {
         bl_seen="${bl_seen}${own_bssid} "
         uci add_list "wireless.wwan.bssid_blacklist=$own_bssid" 2>/dev/null || true
     done
-    for w_ap in $(iw dev 2>/dev/null | awk '/Interface/ {print $2}' | grep -E 'ap[0-9]+$'); do
+    for w_ap in $(iw dev 2>/dev/null | awk '/^[ \t]*Interface /{i=$2} /^[ \t]*type AP([ \t]|$)/{if(i!="") print i; i=""}'); do
         live_bssid=$(cat "/sys/class/net/${w_ap}/address" 2>/dev/null | tr 'A-F' 'a-f')
         [ -n "$live_bssid" ] || continue
         case "$bl_seen" in *" $live_bssid "*) continue ;; esac
@@ -892,53 +1177,86 @@ sync_wwan_bssid_blacklist() {
 # Atomic shared LAN subnet conflict shift (reused by 31-lan-subnet-guard & 40-maxnet-wwan).
 shift_lan_subnet_for_upstream() {
     local up_iface="$1" up_ip="$2" up_mask="$3" delay_sec="${4:-0}"
-    local lan_raw lan_ip lan_mask new_ip lock_dir="/tmp/maxnet_subnet_shift.lock" _now _mt
+    local lan_raw lan_ip lan_mask new_ip tok live_cidr _lock_f="/tmp/maxnet_subnet_shift.flock" _use_flock=0 lock_dir="/tmp/maxnet_subnet_shift.lock" _now _mt
     [ -n "$up_ip" ] && [ "$up_ip" != "null" ] || return 1
-    if ! mkdir "$lock_dir" 2>/dev/null; then
-        _now=$(date +%s 2>/dev/null || echo 0)
-        _mt=$(cat "$lock_dir/ts" 2>/dev/null || echo 0)
-        case "$_mt" in ''|*[!0-9]*) _mt=0 ;; esac
-        if [ "$_now" -gt 0 ] && [ "$((_now - _mt))" -ge 60 ]; then
-            rm -rf "$lock_dir" 2>/dev/null || true
-            mkdir "$lock_dir" 2>/dev/null || return 1
+    if command -v flock >/dev/null 2>&1; then
+        exec 7>"$_lock_f" || return 1
+        flock -n 7 2>/dev/null || { exec 7>&- 2>/dev/null || true; return 1; }
+        _use_flock=1
+    else
+        if ! mkdir "$lock_dir" 2>/dev/null; then
+            _now=$(date +%s 2>/dev/null || echo 0)
+            _mt=$(cat "$lock_dir/ts" 2>/dev/null || echo 0)
+            case "$_mt" in ''|*[!0-9]*) _mt=0 ;; esac
+            if [ "$_now" -gt 0 ] && [ "$((_now - _mt))" -ge 60 ]; then
+                rm -rf "$lock_dir" 2>/dev/null || true
+                mkdir "$lock_dir" 2>/dev/null || return 1
+            else
+                return 1
+            fi
+        fi
+        date +%s > "$lock_dir/ts" 2>/dev/null || true
+    fi
+    _unlock_shift() {
+        if [ "$_use_flock" -eq 1 ]; then
+            flock -u 7 2>/dev/null || true
+            exec 7>&- 2>/dev/null || true
         else
-            return 1
+            rm -rf "$lock_dir" 2>/dev/null || true
+        fi
+    }
+    lan_raw=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
+    lan_ip=""
+    for tok in $lan_raw; do
+        is_internal_mgmt_lan_ip "$tok" && continue
+        lan_raw="$tok"
+        lan_ip="${tok%%/*}"
+        break
+    done
+    if [ -z "$lan_ip" ]; then
+        live_cidr=$(_get_live_br_lan_v4_cidr 2>/dev/null || true)
+        if [ -n "$live_cidr" ] && ! is_internal_mgmt_lan_ip "$live_cidr"; then
+            lan_raw="$live_cidr"
+            lan_ip="${live_cidr%%/*}"
         fi
     fi
-    date +%s > "$lock_dir/ts" 2>/dev/null || true
-    lan_raw=$(uci -q get network.lan.ipaddr || true)
-    lan_ip=$(printf '%s' "$lan_raw" | awk '{print $1}' | cut -d/ -f1)
-    lan_mask=$(uci -q get network.lan.netmask || true)
+    if [ -z "$lan_ip" ]; then
+        _unlock_shift
+        return 1
+    fi
+    lan_mask=$(uci -q get network.lan.netmask 2>/dev/null | awk '{print $1}')
     if [ -z "$lan_mask" ]; then
         case "$lan_raw" in
             */*) lan_mask=$(prefix_to_mask "${lan_raw#*/}") ;;
-            *) lan_mask="255.255.255.0" ;;
+            *) lan_mask=$(resolve_lan_mask_fallback) ;;
         esac
     fi
-    if ! ipv4_subnets_overlap "${lan_ip:-10.0.0.1}" "$lan_mask" "$up_ip" "${up_mask:-255.255.255.0}"; then
-        rm -rf "$lock_dir" 2>/dev/null || true
+    [ -n "$lan_mask" ] || lan_mask="255.255.255.0"
+    if ! ipv4_subnets_overlap "$lan_ip" "$lan_mask" "$up_ip" "${up_mask:-255.255.255.0}"; then
+        _unlock_shift
         return 1
     fi
     new_ip=$(pick_noncolliding_lan_ip "$up_ip" "${up_mask:-255.255.255.0}" "$lan_ip" "$lan_mask")
+    save_real_backup_lan_ip "$lan_ip"
     printf '%s' "$new_ip" > /tmp/maxnet_repeater_subnet_shifted
     [ "$delay_sec" -gt 0 ] && sleep "$delay_sec"
     uci -q delete network.lan.ipaddr
     uci -q set "network.lan.ipaddr=$new_ip"
-    uci -q set network.lan.netmask="255.255.255.0"
+    uci -q set "network.lan.netmask=$lan_mask"
     uci commit network
     [ "$(uci -q get dhcp.lan.ignore || echo 0)" != "1" ] && sync_lan_dhcp_options "$new_ip"
     sync_router_identity_hosts "$new_ip" >/dev/null 2>&1 || true
-    type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$new_ip" "255.255.255.0" >/dev/null 2>&1 || true
+    type sync_tailscale_lan_routes >/dev/null 2>&1 && sync_tailscale_lan_routes "$new_ip" "$lan_mask" >/dev/null 2>&1 || true
     /etc/init.d/network reload >/dev/null 2>&1 || true
     /etc/init.d/firewall reload >/dev/null 2>&1 || true
-    logger -t maxnet_subnet "LAN subnet shifted ${lan_ip:-10.0.0.1} -> ${new_ip} (overlap with ${up_iface} ${up_ip}); restarting services"
+    logger -t maxnet_subnet "LAN subnet shifted ${lan_ip} -> ${new_ip} (overlap with ${up_iface} ${up_ip}); restarting services"
     /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
     /etc/init.d/dropbear restart >/dev/null 2>&1 || true
     /etc/init.d/avahi-daemon restart >/dev/null 2>&1 || true
     [ -x /etc/init.d/maxnet_wsd ] && /etc/init.d/maxnet_wsd restart >/dev/null 2>&1 || true
     [ -x /etc/init.d/trafficd ] && /etc/init.d/trafficd restart >/dev/null 2>&1 || true
     type kick_lan_wifi_clients_renew >/dev/null 2>&1 && kick_lan_wifi_clients_renew >/dev/null 2>&1 || true
-    rm -rf "$lock_dir" 2>/dev/null || true
+    _unlock_shift
     return 0
 }
 
@@ -995,36 +1313,87 @@ EOF_DOPT
 # Sync dnsmasq upstream resolver precedence so custom DNS / AdGuard never silently mixes
 # with default public resolvers unless user explicitly chooses non-strict fallback.
 sync_dnsmasq_upstream_mode() {
-    local strict_mode="${1:-0}" custom_servers="$2" srv has_srv=0
-    # Preserve active Encrypted DNS (DoH :5053 / DoT :5453) when LAN/WAN DNS settings are saved
+    local strict_mode="${1:-0}" custom_servers="$2" srv has_srv=0 srv_cnt=0 ipv4only_pins="" _old_s _edns_bin="" _edns_port="" _doh_nr=""
+    # Preserve carrier DNS64 /ipv4only.arpa/ pins across upstream DNS syncs
+    while IFS= read -r _old_s; do
+        _old_s="${_old_s#\'}"; _old_s="${_old_s%\'}"
+        case "$_old_s" in
+            /ipv4only.arpa/*) ipv4only_pins="${ipv4only_pins}${ipv4only_pins:+
+}${_old_s}" ;;
+        esac
+    done <<EOF_PIN_SAVE
+$(uci -d '
+' -q get dhcp.@dnsmasq[0].server 2>/dev/null)
+EOF_PIN_SAVE
+    # Preserve active Encrypted DNS (DoH :5053 / DoT :5453) only when binary exists AND port is listening
     if [ -s /etc/maxnet_encrypted_dns.json ] && command -v jq >/dev/null 2>&1; then
         local edns_mode edns_fb
         edns_mode=$(jq -r '.mode // "off"' /etc/maxnet_encrypted_dns.json 2>/dev/null || echo "off")
-        if [ "$edns_mode" = "doh" ] || [ "$edns_mode" = "dot" ]; then
+        case "$edns_mode" in
+            doh) _edns_bin="https-dns-proxy"; _edns_port="5053" ;;
+            dot) _edns_bin="stubby"; _edns_port="5453" ;;
+        esac
+        if [ -n "$_edns_bin" ] && command -v "$_edns_bin" >/dev/null 2>&1 && is_edns_port_listening "$_edns_port"; then
             edns_fb=$(jq -r 'if .fallback_plain == true then "1" else "0" end' /etc/maxnet_encrypted_dns.json 2>/dev/null || echo "0")
             uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
-            if [ "$edns_mode" = "doh" ]; then
-                uci -q add_list dhcp.@dnsmasq[0].server='127.0.0.1#5053'
-            else
-                uci -q add_list dhcp.@dnsmasq[0].server='127.0.0.1#5453'
+            uci -q add_list "dhcp.@dnsmasq[0].server=127.0.0.1#${_edns_port}"
+            if [ -n "$ipv4only_pins" ]; then
+                while IFS= read -r _old_s; do
+                    [ -n "$_old_s" ] && uci -q add_list "dhcp.@dnsmasq[0].server=${_old_s}"
+                done <<EOF_PIN_EDNS
+$ipv4only_pins
+EOF_PIN_EDNS
             fi
             uci -q set dhcp.@dnsmasq[0].allservers='0'
             if [ "$edns_fb" = "1" ]; then
                 uci -q set dhcp.@dnsmasq[0].noresolv='0'
+                uci -q set dhcp.@dnsmasq[0].strictorder='1'
             else
                 uci -q set dhcp.@dnsmasq[0].noresolv='1'
+                uci -q set dhcp.@dnsmasq[0].strictorder='0'
             fi
             uci commit dhcp 2>/dev/null || true
             return 0
         fi
     fi
+    # Encrypted DNS inactive/missing: scrub stale local DoH/DoT options and fall through to plain/user DNS
+    local _resolv_auto="/tmp/resolv.conf.d/resolv.conf.auto"
     uci -q delete dhcp.@dnsmasq[0].server 2>/dev/null || true
+    uci -q delete dhcp.@dnsmasq[0].doh_server 2>/dev/null || true
+    uci -q delete dhcp.@dnsmasq[0].doh_backup_server 2>/dev/null || true
+    _doh_nr=$(uci -q get dhcp.@dnsmasq[0].doh_backup_noresolv 2>/dev/null || true)
+    [ -n "$_doh_nr" ] && [ "$_doh_nr" != "-1" ] && uci -q set dhcp.@dnsmasq[0].doh_backup_noresolv='-1'
     for srv in $custom_servers; do
         [ -n "$srv" ] || continue
-        uci -q add_list dhcp.@dnsmasq[0].server="$srv"
+        if printf '%s' "$srv" | grep -Eq '(127\.0\.0\.1|\[::1\])#(5053|5054|5453)([^0-9]|$)'; then
+            continue
+        fi
+        case "$srv" in
+            /ipv4only.arpa/*) continue ;;
+        esac
+        # Avoid duplicating entries already present in resolv.conf.auto when noresolv=0
+        if [ "$strict_mode" != "1" ] && [ -r "$_resolv_auto" ] && \
+           awk -v s="$srv" '$1 == "nameserver" && $2 == s { found=1; exit } END { exit !found }' "$_resolv_auto" 2>/dev/null; then
+            continue
+        fi
+        uci -q add_list "dhcp.@dnsmasq[0].server=$srv"
         has_srv=1
+        srv_cnt=$((srv_cnt + 1))
     done
-    uci -q set dhcp.@dnsmasq[0].allservers='1'
+    if [ -n "$ipv4only_pins" ]; then
+        while IFS= read -r _old_s; do
+            [ -n "$_old_s" ] && uci -q add_list "dhcp.@dnsmasq[0].server=${_old_s}"
+        done <<EOF_PIN_PLAIN
+$ipv4only_pins
+EOF_PIN_PLAIN
+    fi
+    uci -q set dhcp.@dnsmasq[0].strictorder='0'
+    # Avoid allservers=1 racing public resolvers against carrier DNS64 for 464xlat ipv4only.arpa probes
+    if [ "$strict_mode" = "1" ] && [ "$srv_cnt" -ge 2 ]; then
+        uci -q set dhcp.@dnsmasq[0].allservers='1'
+    else
+        uci -q set dhcp.@dnsmasq[0].allservers='0'
+    fi
     if [ "$strict_mode" = "1" ] && [ "$has_srv" -eq 1 ]; then
         uci -q set dhcp.@dnsmasq[0].noresolv='1'
     else
@@ -1208,19 +1577,128 @@ sync_reboot_required_state() {
     esac
 }
 
+# Return 0 if IP is empty or an internal failsafe / repeater recovery management address.
+is_internal_mgmt_lan_ip() {
+    local ip="${1:-}"
+    ip=$(printf '%s' "$ip" | awk '{print $1}' | cut -d/ -f1)
+    case "$ip" in
+        ""|10.0.0.254|192.168.254.1|172.30.254.1|10.254.254.1) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Emit primary global IPv4 CIDR (e.g. 192.168.101.1/24) from br-lan, skipping internal mgmt IPs.
+_get_live_br_lan_v4_cidr() {
+    local out="" tok=""
+    out=$(ip -4 a show dev br-lan scope global primary 2>/dev/null | awk '/inet / {print $2}')
+    [ -n "$out" ] || out=$(ip -4 a show dev br-lan scope global 2>/dev/null | awk '/inet / {print $2}')
+    for tok in $out; do
+        is_internal_mgmt_lan_ip "$tok" && continue
+        printf '%s' "$tok"
+        return 0
+    done
+    return 1
+}
+
+# Resolve non-mgmt LAN IPv4: optional arg -> uci network.lan.ipaddr -> live br-lan -> backup.lan_ip -> 10.0.0.1.
+resolve_lan_ip_fallback() {
+    local cand="${1:-}" raw="" tok=""
+    if [ -n "$cand" ] && ! is_internal_mgmt_lan_ip "$cand"; then
+        cand=$(printf '%s' "$cand" | awk '{print $1}' | cut -d/ -f1)
+        printf '%s' "$cand"
+        return 0
+    fi
+    raw=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
+    for tok in $raw; do
+        if ! is_internal_mgmt_lan_ip "$tok"; then
+            printf '%s' "${tok%%/*}"
+            return 0
+        fi
+    done
+    raw=$(_get_live_br_lan_v4_cidr 2>/dev/null || true)
+    if [ -n "$raw" ] && ! is_internal_mgmt_lan_ip "$raw"; then
+        printf '%s' "${raw%%/*}"
+        return 0
+    fi
+    cand=$(uci -q get maxnet_mesh.backup.lan_ip 2>/dev/null || true)
+    if [ -n "$cand" ] && ! is_internal_mgmt_lan_ip "$cand"; then
+        cand=$(printf '%s' "$cand" | awk '{print $1}' | cut -d/ -f1)
+        printf '%s' "$cand"
+        return 0
+    fi
+    printf '10.0.0.1'
+}
+
+# Resolve LAN netmask: uci network.lan.netmask -> CIDR in lan.ipaddr -> live br-lan prefix -> backup.netmask -> 255.255.255.0.
+resolve_lan_mask_fallback() {
+    local mask="" raw="" tok="" live_cidr=""
+    mask=$(uci -q get network.lan.netmask 2>/dev/null | awk '{print $1}')
+    if [ -n "$mask" ]; then
+        normalize_ipv4_mask "$mask"
+        return 0
+    fi
+    raw=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
+    for tok in $raw; do
+        is_internal_mgmt_lan_ip "$tok" && continue
+        case "$tok" in
+            */*)
+                prefix_to_mask "${tok#*/}"
+                return 0
+                ;;
+        esac
+    done
+    live_cidr=$(_get_live_br_lan_v4_cidr 2>/dev/null || true)
+    case "$live_cidr" in
+        */*)
+            prefix_to_mask "${live_cidr#*/}"
+            return 0
+            ;;
+    esac
+    mask=$(uci -q get maxnet_mesh.backup.netmask 2>/dev/null | awk '{print $1}')
+    if [ -n "$mask" ]; then
+        normalize_ipv4_mask "$mask"
+        return 0
+    fi
+    printf '255.255.255.0'
+}
+
 # Save non-internal LAN IP as backup only when it won't overwrite real router IP with recovery IP.
 save_real_backup_lan_ip() {
-    local cand="$1" existing
-    [ -n "$cand" ] || cand=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
-    [ -n "$cand" ] || return 0
-    case "$cand" in
-        192.168.254.1|172.30.254.1|10.254.254.1) return 0 ;;
-    esac
-    if [ -z "$(uci -q get maxnet_mesh.backup)" ]; then
+    local cand="${1:-}" raw="" tok="" ip="" mask="" live_cidr=""
+    if [ -n "$cand" ]; then
+        is_internal_mgmt_lan_ip "$cand" && return 0
+        raw="$cand"
+        ip=$(printf '%s' "$cand" | awk '{print $1}' | cut -d/ -f1)
+    else
+        raw=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
+        for tok in $raw; do
+            is_internal_mgmt_lan_ip "$tok" && continue
+            raw="$tok"
+            ip="${tok%%/*}"
+            break
+        done
+        if [ -z "$ip" ]; then
+            live_cidr=$(_get_live_br_lan_v4_cidr 2>/dev/null || true)
+            if [ -n "$live_cidr" ] && ! is_internal_mgmt_lan_ip "$live_cidr"; then
+                raw="$live_cidr"
+                ip="${live_cidr%%/*}"
+            fi
+        fi
+    fi
+    [ -n "$ip" ] && ! is_internal_mgmt_lan_ip "$ip" || return 0
+    mask=$(uci -q get network.lan.netmask 2>/dev/null | awk '{print $1}')
+    if [ -z "$mask" ]; then
+        case "$raw" in
+            */*) mask=$(prefix_to_mask "${raw#*/}") ;;
+            *) mask=$(resolve_lan_mask_fallback) ;;
+        esac
+    fi
+    [ -n "$mask" ] || mask="255.255.255.0"
+    if [ -z "$(uci -q get maxnet_mesh.backup 2>/dev/null)" ]; then
         uci -q set maxnet_mesh.backup=backup
     fi
-    uci -q set maxnet_mesh.backup.lan_ip="$cand"
-    uci -q set maxnet_mesh.backup.netmask="$(uci -q get network.lan.netmask || echo '255.255.255.0')"
+    uci -q set "maxnet_mesh.backup.lan_ip=$ip"
+    uci -q set "maxnet_mesh.backup.netmask=$mask"
     uci commit maxnet_mesh 2>/dev/null || true
 }
 
@@ -1241,9 +1719,21 @@ flush_relayd_routing_tables() {
     done
 }
 
-# Acquire a short-lived filesystem lock around Stage-2 / Stage-1 repeater state transitions.
+# Acquire an atomic flock (dedicated fd 8) around Stage-2 / Stage-1 repeater state transitions.
 lock_repeater_sync() {
-    local lock="/tmp/.maxnet_repeater_sync.lock" i=0 now mt owner_pid
+    local lockfile="/tmp/maxnet_repeater_sync.flock" lock="/tmp/.maxnet_repeater_sync.lock" i=0 now mt owner_pid
+    if command -v flock >/dev/null 2>&1; then
+        exec 8>"$lockfile" || return 1
+        while ! flock -n 8 2>/dev/null; do
+            i=$((i + 1))
+            if [ "$i" -ge 30 ]; then
+                exec 8>&- 2>/dev/null || true
+                return 1
+            fi
+            sleep 1
+        done
+        return 0
+    fi
     while ! mkdir "$lock" 2>/dev/null; do
         if [ -f "$lock/ts" ]; then
             now=$(date +%s 2>/dev/null || echo 0)
@@ -1265,9 +1755,15 @@ lock_repeater_sync() {
 
 unlock_repeater_sync() {
     local lock="/tmp/.maxnet_repeater_sync.lock" owner_pid
-    owner_pid=$(cat "$lock/pid" 2>/dev/null || true)
-    if [ -z "$owner_pid" ] || [ "$owner_pid" = "$$" ]; then
-        rm -rf "$lock" 2>/dev/null || true
+    if command -v flock >/dev/null 2>&1; then
+        flock -u 8 2>/dev/null || true
+        exec 8>&- 2>/dev/null || true
+    fi
+    if [ -d "$lock" ]; then
+        owner_pid=$(cat "$lock/pid" 2>/dev/null || true)
+        if [ -z "$owner_pid" ] || [ "$owner_pid" = "$$" ]; then
+            rm -rf "$lock" 2>/dev/null || true
+        fi
     fi
 }
 
@@ -1369,10 +1865,10 @@ apply_repeater_bridge_live() {
     uci -q set network.lan.proto='static'
     uci -q set network.lan.ipaddr="$mgmt_ip"
     uci -q set network.lan.netmask='255.255.255.0'
-    uci -q delete network.lan.gateway
-    uci -q delete network.lan.dns
-    uci -q delete network.lan.ip6assign
-    uci -q delete network.lan6
+    [ -n "$(uci -q get network.lan.gateway 2>/dev/null)" ] && uci -q delete network.lan.gateway
+    [ -n "$(uci -q get network.lan.dns 2>/dev/null)" ] && uci -q delete network.lan.dns
+    [ -n "$(uci -q get network.lan.ip6assign 2>/dev/null)" ] && uci -q delete network.lan.ip6assign
+    uci -q get network.lan6 >/dev/null 2>&1 && uci -q delete network.lan6
 
     uci -q set network.wwan6=interface
     uci -q set network.wwan6.proto='dhcpv6'
@@ -1392,13 +1888,15 @@ apply_repeater_bridge_live() {
     # Lock real upstream gateway (-G) on repeater_bridge so relayd never hijacks table 16800/16802 to a random LAN host
     uci -q set network.repeater_bridge=interface
     uci -q set network.repeater_bridge.proto='relay'
-    uci -q delete network.repeater_bridge.network
-    uci -q add_list network.repeater_bridge.network='lan'
-    uci -q add_list network.repeater_bridge.network='wwan'
+    if [ "$(uci -q get network.repeater_bridge.network 2>/dev/null | tr '\n' ' ' | xargs 2>/dev/null)" != "lan wwan" ]; then
+        uci -q delete network.repeater_bridge.network
+        uci -q add_list network.repeater_bridge.network='lan'
+        uci -q add_list network.repeater_bridge.network='wwan'
+    fi
     uci -q set network.repeater_bridge.ipaddr="$w_ip"
     if [ -n "$w_gw" ]; then
         uci -q set network.repeater_bridge.gateway="$w_gw"
-    else
+    elif [ -n "$(uci -q get network.repeater_bridge.gateway 2>/dev/null)" ]; then
         uci -q delete network.repeater_bridge.gateway
     fi
     uci -q set network.repeater_bridge.forward_bcast='1'
@@ -1411,6 +1909,11 @@ apply_repeater_bridge_live() {
     if [ -n "$br_dev_sec" ]; then
         uci -q set "network.${br_dev_sec}.igmp_snooping=0"
         uci -q set "network.${br_dev_sec}.multicast_querier=0"
+    fi
+    local _net_changes
+    _net_changes=$(uci -q changes network 2>/dev/null || true)
+    if printf '%s\n' "$_net_changes" | grep -qE '^[-+]?network\.(wwan6|lan6|repeater_bridge|lan)(\.|$|=)'; then
+        need_reload=1
     fi
     uci commit network 2>/dev/null || true
 
@@ -1542,10 +2045,27 @@ apply_repeater_bridge_live() {
         if [ "$drop_changed" -eq 1 ]; then
             uci commit dropbear 2>/dev/null || true
         fi
-        local ssh_pref
+        local ssh_pref _ssh_port _ssh_hex _has_en_db=0 _miss_db=0
         ssh_pref=$(jq -r 'if has("ssh_enable") then (.ssh_enable | tostring) else "true" end' /etc/maxnet_security.json 2>/dev/null || echo "true")
-        if [ "$ssh_pref" != "false" ] && ! grep -q '00000000:0016 .* 0A ' /proc/net/tcp 2>/dev/null; then
-            drop_changed=1
+        if [ "$ssh_pref" != "false" ]; then
+            for dsec in $(uci -q show dropbear 2>/dev/null | sed -n 's/^dropbear\.\([^.=]*\)=dropbear$/\1/p'); do
+                [ "$(uci -q get "dropbear.${dsec}.enable" 2>/dev/null || echo 1)" = "0" ] && continue
+                _has_en_db=1
+                _ssh_port=$(uci -q get "dropbear.${dsec}.Port" 2>/dev/null || echo 22)
+                case "$_ssh_port" in ''|*[!0-9]*) _ssh_port=22 ;; esac
+                _ssh_hex=$(printf '%04X' "$_ssh_port" 2>/dev/null || echo "0016")
+                if ! awk -v hp=":${_ssh_hex}" 'NR>1 && $4=="0A" && substr($2, length($2)-4)==hp {found=1; exit} END {exit !found}' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+                    _miss_db=1
+                fi
+            done
+            if [ "$_has_en_db" -eq 0 ] && ! uci -q show dropbear 2>/dev/null | grep -q '=dropbear$'; then
+                _ssh_port=$(get_active_ssh_port)
+                _ssh_hex=$(printf '%04X' "$_ssh_port" 2>/dev/null || echo "0016")
+                if ! awk -v hp=":${_ssh_hex}" 'NR>1 && $4=="0A" && substr($2, length($2)-4)==hp {found=1; exit} END {exit !found}' /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+                    _miss_db=1
+                fi
+            fi
+            [ "$_miss_db" -eq 1 ] && drop_changed=1
         fi
     fi
 
@@ -1596,6 +2116,7 @@ apply_repeater_bridge_live() {
         /etc/init.d/relayd start >/dev/null 2>&1 || true
         pgrep -x relayd >/dev/null 2>&1 || /etc/init.d/relayd restart >/dev/null 2>&1 || true
         (
+            exec 8>&- 2>/dev/null || true
             sleep 4
             [ "$(uci -q get maxnet_mesh.local.mode 2>/dev/null)" = "repeater" ] || exit 0
             [ -s /tmp/maxnet_repeater_active_ip ] || exit 0
@@ -1635,9 +2156,21 @@ kick_lan_wifi_clients_renew() {
 
 # Stage-1 Recovery: restore reachable local static IP + DHCP server when repeater has no uplink.
 teardown_repeater_to_stage1() {
-    local restore_ip="${1:-$(uci -q get maxnet_mesh.backup.lan_ip)}" restore_mask
-    [ -n "$restore_ip" ] || restore_ip="10.0.0.1"
-    restore_mask=$(uci -q get maxnet_mesh.backup.netmask || echo "255.255.255.0")
+    local arg_ip="${1:-}" bk_ip="" bk_mask="" restore_ip="" restore_mask=""
+    bk_ip=$(uci -q get maxnet_mesh.backup.lan_ip 2>/dev/null || true)
+    if [ -n "$arg_ip" ] && ! is_internal_mgmt_lan_ip "$arg_ip"; then
+        restore_ip=$(resolve_lan_ip_fallback "$arg_ip")
+    elif [ -n "$bk_ip" ] && ! is_internal_mgmt_lan_ip "$bk_ip"; then
+        restore_ip=$(resolve_lan_ip_fallback "$bk_ip")
+    else
+        restore_ip=$(resolve_lan_ip_fallback "")
+    fi
+    bk_mask=$(uci -q get maxnet_mesh.backup.netmask 2>/dev/null | awk '{print $1}')
+    if [ -n "$bk_ip" ] && ! is_internal_mgmt_lan_ip "$bk_ip" && [ "$restore_ip" = "$(printf '%s' "$bk_ip" | awk '{print $1}' | cut -d/ -f1)" ] && [ -n "$bk_mask" ]; then
+        restore_mask=$(normalize_ipv4_mask "$bk_mask")
+    else
+        restore_mask=$(resolve_lan_mask_fallback)
+    fi
 
     lock_repeater_sync || return 1
     uci -q delete network.repeater_bridge

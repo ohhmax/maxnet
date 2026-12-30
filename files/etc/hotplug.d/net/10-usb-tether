@@ -66,6 +66,21 @@ if [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || [ "$ACTION" = "change" ]; 
             USB_SEC="$DEVICENAME"
             NET_SEC="wan_usb${DEVICENAME#usb}"
             ;;
+        ncm*|rndis*|wwan*)
+            if uci -q get "usb_wan.${DEVICENAME}" >/dev/null 2>&1; then
+                USB_SEC="$DEVICENAME"
+            fi
+            if uci -q get "network.wan_${DEVICENAME}" >/dev/null 2>&1; then
+                NET_SEC="wan_${DEVICENAME}"
+            elif [ "$DEVICENAME" = "wwan0" ] && uci -q get network.wwan >/dev/null 2>&1; then
+                NET_SEC="wwan"
+            else
+                for _ns in $(uci -q show network 2>/dev/null | sed -n "s/^network\.\([^.=]*\)\.device=['\"]\?${DEVICENAME}['\"]\?$/\1/p"); do
+                    NET_SEC="$_ns"
+                    break
+                done
+            fi
+            ;;
     esac
     USB_MTU=$(uci -q get "usb_wan.${USB_SEC}.mtu" || uci -q get "network.${NET_SEC:-wan_usb}.mtu" || echo 1400)
     [ -z "$USB_MTU" ] && USB_MTU=1400
@@ -106,13 +121,45 @@ if [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ] || [ "$ACTION" = "change" ]; 
     sysctl -w "net.ipv6.conf.$DEVICENAME.proxy_ndp=1" >/dev/null 2>&1 || true
     ip link set "$DEVICENAME" allmulticast on 2>/dev/null || true
 
-    if [ -n "$NET_SEC" ] && { [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ]; }; then
+    if [ -n "$NET_SEC" ] && { [ "$ACTION" = "add" ] || [ "$ACTION" = "move" ]; } && [ ! -f /tmp/maxnet_usb_vbus_off ]; then
+        _SAFE_SEC=$(printf '%s' "$NET_SEC" | tr -cd 'a-zA-Z0-9_-')
+        [ -n "$_SAFE_SEC" ] || exit 0
         (
-            if ubus -t 2 list "network.interface.${NET_SEC}" >/dev/null 2>&1; then
-                ifup "$NET_SEC" 2>/dev/null || true
-                [ "$NET_SEC" = "wan_usb" ] && ifup wan_usb6 2>/dev/null || true
-            fi
-        ) </dev/null >/dev/null 2>&1 &
+            flock -n 9 || exit 0
+            _now=$(date +%s 2>/dev/null || echo 0)
+            _last=0
+            [ -r "/tmp/maxnet_usb_hp_${_SAFE_SEC}.ts" ] && IFS= read -r _last < "/tmp/maxnet_usb_hp_${_SAFE_SEC}.ts" 2>/dev/null || _last=0
+            case "$_last" in ''|*[!0-9]*) _last=0 ;; esac
+            [ $((_now - _last)) -lt 5 ] && exit 0
+            printf '%s\n' "$_now" > "/tmp/maxnet_usb_hp_${_SAFE_SEC}.ts" 2>/dev/null || true
+
+            _uw_try=0
+            while [ "$_uw_try" -lt 10 ]; do
+                if ubus -t 2 list "network.interface.${NET_SEC}" >/dev/null 2>&1; then
+                    [ -f /tmp/maxnet_usb_vbus_off ] && exit 0
+                    if ! ubus -t 2 call "network.interface.${NET_SEC}" status 2>/dev/null | grep -q '"up": true'; then
+                        ifup "$NET_SEC" 2>/dev/null || true
+                    fi
+                    if [ "$NET_SEC" = "wan_usb" ]; then
+                        _v6_wait=0
+                        while [ "$_v6_wait" -lt 10 ]; do
+                            [ -f /tmp/maxnet_usb_vbus_off ] && exit 0
+                            if ubus -t 2 call network.interface.wan_usb status 2>/dev/null | grep -q '"up": true'; then
+                                if ! ubus -t 2 call network.interface.wan_usb6 status 2>/dev/null | grep -q '"up": true'; then
+                                    ifup wan_usb6 2>/dev/null || true
+                                fi
+                                break
+                            fi
+                            _v6_wait=$((_v6_wait + 1))
+                            sleep 1
+                        done
+                    fi
+                    exit 0
+                fi
+                _uw_try=$((_uw_try + 1))
+                sleep 1
+            done
+        ) 9>"/tmp/maxnet_usb_hp_${_SAFE_SEC}.lock" </dev/null >/dev/null 2>&1 &
     fi
 fi
 exit 0

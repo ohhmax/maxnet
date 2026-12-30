@@ -108,6 +108,10 @@ export function handleSettingsBack() {
         collapseTopoTopSearch(false, false);
         return;
       }
+      if (window._currentSettingPage === 'acc-activity-log' && window._actLogSearchOpen && typeof collapseActLogTopSearch === 'function') {
+        collapseActLogTopSearch(false, false);
+        return;
+      }
       closeSettingPage(true);
     }
 
@@ -166,6 +170,10 @@ export function closeSettingPage(triggerHistoryBack = true) {
       }
       if (window._currentSettingPage === 'acc-topo-layers' && window._topoSearchOpen && typeof collapseTopoTopSearch === 'function') {
         collapseTopoTopSearch(false);
+        return;
+      }
+      if (window._currentSettingPage === 'acc-activity-log' && window._actLogSearchOpen && typeof collapseActLogTopSearch === 'function') {
+        collapseActLogTopSearch(false, false);
         return;
       }
       if (window._currentServiceDetail && typeof closeServiceDetail === 'function') {
@@ -880,6 +888,11 @@ export function initNavigationSearch() {
         if (window._currentSettingPage === 'acc-topo-layers' && window._topoSearchOpen && typeof collapseTopoTopSearch === 'function') {
           collapseTopoTopSearch(false, true);
           keepCurrentHash('#setting=acc-topo-layers');
+          return;
+        }
+        if (window._currentSettingPage === 'acc-activity-log' && window._actLogSearchOpen && typeof collapseActLogTopSearch === 'function') {
+          collapseActLogTopSearch(false, true);
+          keepCurrentHash('#setting=acc-activity-log');
           return;
         }
   

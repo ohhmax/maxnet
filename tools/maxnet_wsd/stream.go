@@ -223,26 +223,24 @@ func isPrivateRequestClient(r *http.Request) bool {
 	if strings.TrimSpace(r.Header.Get("Tailscale-User-Login")) != "" {
 		return false
 	}
-	remoteIP := net.ParseIP(clientHostOnly(r.RemoteAddr))
-	if remoteIP != nil && remoteIP.IsLoopback() {
-		if strings.TrimSpace(r.Header.Get("CF-Connecting-IP")) != "" ||
-			strings.TrimSpace(r.Header.Get("Forwarded")) != "" ||
-			strings.TrimSpace(r.Header.Get("True-Client-IP")) != "" {
-			return false
-		}
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			for _, part := range strings.Split(xff, ",") {
-				p := net.ParseIP(strings.Trim(strings.TrimSpace(part), "[]"))
-				if !isStrictPrivateNotLoopback(p) {
-					return false
-				}
-			}
-		}
-		if xri := strings.TrimSpace(r.Header.Get("X-Real-Ip")); xri != "" {
-			p := net.ParseIP(strings.Trim(xri, "[]"))
+	// Inspect proxy headers unconditionally so cloudflared/reverse proxies hitting LAN_IP cannot bypass allow_open.
+	if strings.TrimSpace(r.Header.Get("CF-Connecting-IP")) != "" ||
+		strings.TrimSpace(r.Header.Get("Forwarded")) != "" ||
+		strings.TrimSpace(r.Header.Get("True-Client-IP")) != "" {
+		return false
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		for _, part := range strings.Split(xff, ",") {
+			p := net.ParseIP(strings.Trim(strings.TrimSpace(part), "[]"))
 			if !isStrictPrivateNotLoopback(p) {
 				return false
 			}
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-Ip")); xri != "" {
+		p := net.ParseIP(strings.Trim(xri, "[]"))
+		if !isStrictPrivateNotLoopback(p) {
+			return false
 		}
 	}
 	return true

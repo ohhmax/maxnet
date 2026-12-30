@@ -144,13 +144,141 @@ parse_token_meta() {
     fi
 }
 
+cf_dufs_bp() {
+    _dconf="/etc/dufs.json"
+    [ ! -s "$_dconf" ] && [ -s /etc/maxnet_dufs.json ] && _dconf="/etc/maxnet_dufs.json"
+    _dp=$(jq -r '.port // 5000' "$_dconf" 2>/dev/null || echo 5000)
+    case "$_dp" in ''|*[!0-9]*) _dp=5000 ;; esac
+    [ "$_dp" -ge 1 ] 2>/dev/null && [ "$_dp" -le 65535 ] 2>/dev/null || _dp=5000
+    printf '%s' "$((_dp + 1))"
+}
+
+cf_expand_v6() {
+    printf '%s\n' "$1" | awk '
+        function expand(s,   a, b, l, r, nl, nr, i, n, tail, oct, out, res) {
+            if (s == "" || s ~ /[^0-9a-f:.]/ || index(s, ":::") > 0) return ""
+            if (index(s, "::") > 0) {
+                i = index(s, "::"); l = substr(s, 1, i - 1); r = substr(s, i + 2)
+                if (index(r, "::") > 0) return ""
+                nl = (l == "") ? 0 : split(l, a, ":"); nr = (r == "") ? 0 : split(r, b, ":")
+            } else { nl = split(s, a, ":"); nr = 0 }
+            n = 0; for (i = 1; i <= nl; i++) out[++n] = a[i]
+            if (nr > 0 && index(b[nr], ".") > 0) {
+                tail = b[nr]; nr--
+                if (split(tail, oct, ".") != 4) return ""
+                for (i = 1; i <= 4; i++) if (oct[i] !~ /^[0-9]+$/ || oct[i] + 0 > 255) return ""
+                b[++nr] = sprintf("%04x", oct[1] * 256 + oct[2]); b[++nr] = sprintf("%04x", oct[3] * 256 + oct[4])
+            } else if (nr == 0 && n > 0 && index(out[n], ".") > 0) {
+                tail = out[n]; n--
+                if (split(tail, oct, ".") != 4) return ""
+                for (i = 1; i <= 4; i++) if (oct[i] !~ /^[0-9]+$/ || oct[i] + 0 > 255) return ""
+                out[++n] = sprintf("%04x", oct[1] * 256 + oct[2]); out[++n] = sprintf("%04x", oct[3] * 256 + oct[4])
+            }
+            if (index(s, "::") > 0) { if (n + nr >= 8) return ""; while (n + nr < 8) out[++n] = "0000" }
+            for (i = 1; i <= nr; i++) out[++n] = b[i]
+            if (n != 8) return ""
+            res = ""
+            for (i = 1; i <= 8; i++) {
+                if (length(out[i]) < 1 || length(out[i]) > 4 || out[i] ~ /[^0-9a-f]/) return ""
+                while (length(out[i]) < 4) out[i] = "0" out[i]
+                res = (i == 1) ? out[i] : res ":" out[i]
+            }
+            return res
+        }
+        {
+            e = expand($0)
+            if (e == "") { print "bad"; exit }
+            print e
+        }
+    '
+}
+
+cf_local_addrs() {
+    _lip=""
+    if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
+        type get_runtime_lan_ip >/dev/null 2>&1 || . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+        _lip=$(get_runtime_lan_ip 2>/dev/null || true)
+    fi
+    [ -n "$_lip" ] && printf '%s\n' "$(printf '%s' "$_lip" | tr 'A-Z' 'a-z')"
+    if command -v ip >/dev/null 2>&1; then
+        for _a in $(ip addr show 2>/dev/null | awk '/inet6? /{addr=$2; sub(/\/.*/,"",addr); sub(/%.*/,"",addr); print tolower(addr)}'); do
+            printf '%s\n' "$_a"
+            case "$_a" in
+                *:*)
+                    _ea=$(cf_expand_v6 "$_a")
+                    [ "$_ea" != "bad" ] && [ -n "$_ea" ] && printf '%s\n' "$_ea"
+                    ;;
+            esac
+        done
+    fi
+}
+
+cf_classify_ip() {
+    _cip=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -d '[]')
+    _cip="${_cip%%%*}"
+    _caddrs="$2"
+    case "$_cip" in
+        0.*|169.254.*) printf 'block'; return 0 ;;
+        127.*|100.6[4-9].*|100.[7-9][0-9].*|100.1[01][0-9].*|100.12[0-7].*) printf 'local'; return 0 ;;
+        *:*)
+            _cexp=$(cf_expand_v6 "$_cip")
+            case "$_cexp" in
+                ''|bad|0000:0000:0000:0000:0000:0000:0000:0000|fe[89ab]*) printf 'block'; return 0 ;;
+                0000:0000:0000:0000:0000:ffff:*)
+                    _cmv4=$(printf '%s\n' "$_cexp" | awk -F: '
+                        function h(s,   i, d, c) { d=0; for(i=1;i<=length(s);i++){c=substr(s,i,1); d=d*16+index("0123456789abcdef",c)-1}; return d }
+                        { hi=h($7); lo=h($8); printf "%d.%d.%d.%d", int(hi/256), hi%256, int(lo/256), lo%256 }
+                    ')
+                    cf_classify_ip "$_cmv4" "$_caddrs"
+                    return 0
+                    ;;
+                0000:0000:0000:0000:0000:0000:*|f[cd]*) printf 'local'; return 0 ;;
+            esac
+            for _la in $_caddrs; do
+                [ "$_cexp" = "$_la" ] && { printf 'local'; return 0; }
+            done
+            printf 'public'
+            return 0
+            ;;
+    esac
+    for _la in $_caddrs; do
+        [ "$_cip" = "$_la" ] && { printf 'local'; return 0; }
+    done
+    printf 'public'
+}
+
+cf_resolve_host_ips() {
+    _rhn=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+    if [ -r /etc/hosts ]; then
+        awk -v h="$_rhn" '
+            /^[[:space:]]*#/ || NF < 2 { next }
+            { for (i = 2; i <= NF; i++) if (tolower($i) == h) { print tolower($1); break } }
+        ' /etc/hosts 2>/dev/null
+    fi
+    if command -v nslookup >/dev/null 2>&1; then
+        timeout 2 nslookup "$_rhn" 2>/dev/null | awk '
+            /^Name:/ { ans=1; next }
+            ans && /^Address/ {
+                for (i = 2; i <= NF; i++) {
+                    if (i == 2 && $i ~ /^[0-9]+:$/) continue
+                    tok = $i; sub(/#.*/, "", tok)
+                    if ((tok ~ /\./ || tok ~ /:/) && tok ~ /^[0-9a-fA-F.:]+$/ && tok !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$/) print tolower(tok)
+                }
+            }
+        '
+    fi
+}
+
 is_valid_quick_target() {
+    CF_TARGET_IS_LOCAL=0
+    CF_TARGET_SCHEME=""
     _u="$1"
     _nl=$(printf '\nX'); _nl="${_nl%X}"
     _cr=$(printf '\r')
     case "$_u" in
         ''|*"$_nl"*|*"$_cr"*|*' '*|*'	'*|*\'*|*\"*|*\;*|*\|*|*\`*|*\$*) return 1 ;;
-        http://*|https://*) ;;
+        http://*) CF_TARGET_SCHEME="http" ;;
+        https://*) CF_TARGET_SCHEME="https" ;;
         *) return 1 ;;
     esac
     [ "${#_u}" -le 256 ] || return 1
@@ -168,12 +296,16 @@ is_valid_quick_target() {
     esac
     [ -n "$_host" ] || return 1
     if [ -n "$_port" ]; then
+        _port=$(printf '%s' "$_port" | sed 's/^0*//')
         case "$_port" in ''|*[!0-9]*) return 1 ;; esac
         [ "$_port" -ge 1 ] && [ "$_port" -le 65535 ] || return 1
     fi
     _hlc=$(printf '%s' "$_host" | tr 'A-Z' 'a-z')
+    _hlc="${_hlc%.}"
+    [ -n "$_hlc" ] || return 1
     printf '%s' "$_hlc" | grep -Eq '^[a-z0-9._:-]+$' || return 1
     # Reject bare integer/hex/octal/shorthand IPv4 encodings (e.g. 2130706433, 127.1, 0177.0.0.1, 0x7f000001)
+    _is_lit_ip=0
     if printf '%s' "$_hlc" | grep -Eq '^[0-9a-fx.]+$'; then
         if printf '%s' "$_hlc" | grep -Eq '^[0-9]+$|^0[0-9x]|\.(0[0-9]|0x)'; then
             return 1
@@ -181,82 +313,84 @@ is_valid_quick_target() {
         if printf '%s' "$_hlc" | grep -Eq '^[0-9.]+$'; then
             _oct_ok=$(printf '%s' "$_hlc" | awk -F. 'NF==4 && $1<=255 && $2<=255 && $3<=255 && $4<=255 {print 1}')
             [ "$_oct_ok" = "1" ] || return 1
+            _is_lit_ip=1
         fi
     fi
-    _is_local_target=0
-    _lan_ip=""
-    if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
-        type get_runtime_lan_ip >/dev/null 2>&1 || . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
-        _lan_ip=$(get_runtime_lan_ip 2>/dev/null || true)
-    fi
-    case "$_hlc" in
-        169.254.*|0.*|0.0.0.0) return 1 ;;
-        127.*|localhost|*.localhost) _is_local_target=1 ;;
-        *:*)
-            _v6_cls=$(printf '%s\n' "$_hlc" | awk '
-                function expand(s,   a, b, l, r, nl, nr, i, n, tail, oct, out) {
-                    if (s == "" || s ~ /[^0-9a-f:.]/ || index(s, ":::") > 0) return ""
-                    if (index(s, "::") > 0) {
-                        i = index(s, "::"); l = substr(s, 1, i - 1); r = substr(s, i + 2)
-                        if (index(r, "::") > 0) return ""
-                        nl = (l == "") ? 0 : split(l, a, ":")
-                        nr = (r == "") ? 0 : split(r, b, ":")
-                    } else { nl = split(s, a, ":"); nr = 0 }
-                    n = 0; for (i = 1; i <= nl; i++) out[++n] = a[i]
-                    if (nr > 0 && index(b[nr], ".") > 0) {
-                        tail = b[nr]; nr--
-                        if (split(tail, oct, ".") != 4) return ""
-                        for (i = 1; i <= 4; i++) if (oct[i] !~ /^[0-9]+$/ || oct[i] + 0 > 255) return ""
-                        b[++nr] = sprintf("%04x", oct[1] * 256 + oct[2]); b[++nr] = sprintf("%04x", oct[3] * 256 + oct[4])
-                    } else if (nr == 0 && n > 0 && index(out[n], ".") > 0) {
-                        tail = out[n]; n--
-                        if (split(tail, oct, ".") != 4) return ""
-                        for (i = 1; i <= 4; i++) if (oct[i] !~ /^[0-9]+$/ || oct[i] + 0 > 255) return ""
-                        out[++n] = sprintf("%04x", oct[1] * 256 + oct[2]); out[++n] = sprintf("%04x", oct[3] * 256 + oct[4])
-                    }
-                    if (index(s, "::") > 0) { if (n + nr >= 8) return ""; while (n + nr < 8) out[++n] = "0000" }
-                    for (i = 1; i <= nr; i++) out[++n] = b[i]
-                    if (n != 8) return ""
-                    res = ""
-                    for (i = 1; i <= 8; i++) {
-                        if (length(out[i]) < 1 || length(out[i]) > 4 || out[i] ~ /[^0-9a-f]/) return ""
-                        while (length(out[i]) < 4) out[i] = "0" out[i]
-                        res = (i == 1) ? out[i] : res ":" out[i]
-                    }
-                    return res
-                }
-                {
-                    e = expand($0)
-                    if (e == "" || e ~ /^0000:0000:0000:0000:0000:0000:0000:0000$/ || e ~ /^0000:0000:0000:0000:0000:ffff:00/ || e ~ /^0000:0000:0000:0000:0000:ffff:a9fe:/ || e ~ /^fe[89ab]/) { print "block"; exit }
-                    if (e ~ /^0000:0000:0000:0000:0000:0000:/ || e ~ /^0000:0000:0000:0000:0000:ffff:7f/) { print "local"; exit }
-                    print "ok"
-                }
-            ')
-            [ "$_v6_cls" = "block" ] && return 1
-            [ "$_v6_cls" = "local" ] && _is_local_target=1
-            ;;
+    case "$_hlc" in *:*) _is_lit_ip=1 ;; esac
+
+    _dufs_bp=$(cf_dufs_bp)
+    _is_restricted=0
+    case "$_port" in
+        7681|7682|8080|5001|5037|15600|5354|"$_dufs_bp") _is_restricted=1 ;;
     esac
-    [ -n "$_lan_ip" ] && [ "$_hlc" = "$(printf '%s' "$_lan_ip" | tr 'A-Z' 'a-z')" ] && _is_local_target=1
-    if [ "$_is_local_target" -eq 1 ]; then
-        case "$_port" in
-            7681|7682|8080|5001|5037|15600|5354) return 1 ;;
+
+    _local_addrs=$(cf_local_addrs)
+    _is_local_target=0
+    if [ "$_is_lit_ip" -eq 1 ]; then
+        _cls=$(cf_classify_ip "$_hlc" "$_local_addrs")
+        [ "$_cls" = "block" ] && return 1
+        [ "$_cls" = "local" ] && _is_local_target=1
+    else
+        _rh=""
+        command -v uci >/dev/null 2>&1 && _rh=$(uci -q get system.@system[0].hostname 2>/dev/null | tr 'A-Z' 'a-z' || true)
+        case "$_hlc" in
+            localhost|*.localhost|maxnet.lan|*.maxnet.lan|maxnet.local|*.maxnet.local) _is_local_target=1 ;;
         esac
-        _dp=$(jq -r '.port // 5000' /etc/dufs.json 2>/dev/null || echo 5000)
-        case "$_dp" in ''|*[!0-9]*) _dp=5000 ;; esac
-        [ "$_port" = "$((_dp + 1))" ] && return 1
+        if [ -n "$_rh" ]; then
+            case "$_hlc" in
+                "$_rh"|"$_rh.lan"|"$_rh.local") _is_local_target=1 ;;
+            esac
+        fi
+        _rips=$(cf_resolve_host_ips "$_hlc")
+        if [ -n "$_rips" ]; then
+            for _rip in $_rips; do
+                _cls=$(cf_classify_ip "$_rip" "$_local_addrs")
+                [ "$_cls" = "block" ] && return 1
+                [ "$_cls" = "local" ] && _is_local_target=1
+            done
+        elif [ "$_is_restricted" -eq 1 ]; then
+            return 1
+        fi
     fi
+    if [ "$_is_local_target" -eq 1 ] && [ "$_is_restricted" -eq 1 ]; then
+        return 1
+    fi
+    CF_TARGET_IS_LOCAL="$_is_local_target"
     return 0
 }
 
 pid_is_cloudflared() {
     _p="$1"
     case "$_p" in ''|*[!0-9]*) return 1 ;; esac
-    [ -r "/proc/$_p/cmdline" ] || return 1
-    _cmd=$(tr '\0' ' ' < "/proc/$_p/cmdline" 2>/dev/null || true)
-    case "$_cmd" in
-        *cloudflared*) return 0 ;;
+    _exe=$(readlink -f "/proc/${_p}/exe" 2>/dev/null || true)
+    [ -n "$_exe" ] || return 1
+    _cf_real=$(readlink -f "$CF_BIN" 2>/dev/null || printf '%s' "$CF_BIN")
+    [ "$_exe" = "$_cf_real" ] && return 0
+    case "$_exe" in
+        */cloudflared) return 0 ;;
     esac
     return 1
+}
+
+find_cloudflared_pids() {
+    _seen=" "
+    if command -v pidof >/dev/null 2>&1; then
+        for _gp in $(pidof cloudflared 2>/dev/null); do
+            [ "$_gp" = "$$" ] && continue
+            if pid_is_cloudflared "$_gp"; then
+                _seen="${_seen}${_gp} "
+                printf '%s\n' "$_gp"
+            fi
+        done
+    fi
+    for _pd in /proc/[0-9]*; do
+        _gp="${_pd#/proc/}"
+        [ "$_gp" = "$$" ] && continue
+        case "$_seen" in *" $_gp "*) continue ;; esac
+        if pid_is_cloudflared "$_gp"; then
+            printf '%s\n' "$_gp"
+        fi
+    done
 }
 
 get_active_pid() {
@@ -293,6 +427,18 @@ stop_all_cf() {
     stop_pid_file "$QUICK_PID_FILE"
     stop_pid_file "$TOKEN_PID_FILE"
     [ -x "$CF_INIT" ] && "$CF_INIT" stop >/dev/null 2>&1 || true
+    for _op in $(find_cloudflared_pids 2>/dev/null); do
+        kill "$_op" 2>/dev/null || true
+    done
+    _w=0
+    while [ "$_w" -lt 10 ]; do
+        [ -z "$(find_cloudflared_pids 2>/dev/null)" ] && break
+        sleep 0.2 2>/dev/null || sleep 1
+        _w=$((_w + 1))
+    done
+    for _op in $(find_cloudflared_pids 2>/dev/null); do
+        kill -9 "$_op" 2>/dev/null || true
+    done
 }
 
 sync_cf_uci() {
@@ -320,25 +466,32 @@ start_cf_from_conf() {
     stop_all_cf
     sync_cf_uci "$_proto" "$_eip"
 
-    set -- tunnel --no-autoupdate --loglevel warn
+    set -- tunnel --no-autoupdate --loglevel info
     case "$_proto" in quic|http2|auto) set -- "$@" --protocol "$_proto" ;; esac
     case "$_eip" in 4|6) set -- "$@" --edge-ip-version "$_eip" ;; esac
 
     if [ "$_mode" = "quick" ]; then
-        is_valid_quick_target "$_qtarget" || _qtarget="https://127.0.0.1:443"
-        case "$_qtarget" in
-            https://127.0.0.1*|https://localhost*|https://\[::1\]*)
-                set -- "$@" --no-tls-verify
-                ;;
-        esac
+        is_valid_quick_target "$_qtarget" || return 1
+        if [ "$CF_TARGET_SCHEME" = "https" ] && [ "${CF_TARGET_IS_LOCAL:-0}" -eq 1 ]; then
+            set -- "$@" --no-tls-verify
+        fi
         _uold=$(umask)
         umask 077
         : > "$QUICK_LOG_FILE" 2>/dev/null || true
         chmod 600 "$QUICK_LOG_FILE" 2>/dev/null || true
         umask "$_uold"
-        GOGC=25 GOMEMLIMIT=24MiB "$CF_BIN" "$@" --url "$_qtarget" </dev/null >>"$QUICK_LOG_FILE" 2>&1 &
+        (
+            exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+            export GOGC=25 GOMEMLIMIT=48MiB
+            exec "$CF_BIN" "$@" --url "$_qtarget"
+        ) </dev/null >>"$QUICK_LOG_FILE" 2>&1 &
         _npid=$!
         printf '%s\n' "$_npid" > "$QUICK_PID_FILE" 2>/dev/null || true
+        sleep 0.5 2>/dev/null || sleep 1
+        if ! kill -0 "$_npid" 2>/dev/null; then
+            rm -f "$QUICK_PID_FILE" 2>/dev/null || true
+            return 1
+        fi
         return 0
     fi
 
@@ -352,9 +505,18 @@ start_cf_from_conf() {
         : > "$TOKEN_LOG_FILE" 2>/dev/null || true
         chmod 600 "$TOKEN_LOG_FILE" 2>/dev/null || true
         umask "$_uold"
-        GOGC=25 GOMEMLIMIT=24MiB "$CF_BIN" "$@" --logfile "$TOKEN_LOG_FILE" run --token-file "$TOKEN_FILE" </dev/null >/dev/null 2>&1 &
+        (
+            exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+            export GOGC=25 GOMEMLIMIT=48MiB
+            exec "$CF_BIN" "$@" --logfile "$TOKEN_LOG_FILE" run --token-file "$TOKEN_FILE"
+        ) </dev/null >/dev/null 2>&1 &
         _npid=$!
         printf '%s\n' "$_npid" > "$TOKEN_PID_FILE" 2>/dev/null || true
+        sleep 0.5 2>/dev/null || sleep 1
+        if ! kill -0 "$_npid" 2>/dev/null; then
+            rm -f "$TOKEN_PID_FILE" 2>/dev/null || true
+            return 1
+        fi
         return 0
     fi
 
@@ -362,7 +524,7 @@ start_cf_from_conf() {
     if [ -s /etc/cloudflared/config.yml ] && grep -Eq '^[[:space:]]*tunnel:' /etc/cloudflared/config.yml 2>/dev/null && [ -x "$CF_INIT" ]; then
         uci -q set cloudflared.config.enabled='1' >/dev/null 2>&1 || true
         uci -q commit cloudflared >/dev/null 2>&1 || true
-        "$CF_INIT" start >/dev/null 2>&1 || return 1
+        ("$CF_INIT" start) 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- >/dev/null 2>&1 || return 1
         return 0
     fi
     return 2
@@ -423,9 +585,9 @@ emit_status() {
         elif [ -n "$_tp" ]; then
             _running=true
             _pid="$_tp"
-        elif command -v pgrep >/dev/null 2>&1; then
-            _gp=$(pgrep -f "$CF_BIN" 2>/dev/null | head -n 1 || true)
-            if pid_is_cloudflared "$_gp"; then
+        else
+            _gp=$(find_cloudflared_pids 2>/dev/null | head -n 1 || true)
+            if [ -n "$_gp" ]; then
                 _running=true
                 _pid="$_gp"
             fi
@@ -458,7 +620,7 @@ emit_status() {
             _act_ip=$(printf '%s\n' "$_reg_lines" | tail -n 1 | sed -n 's/.*ip=\([0-9a-fA-F.:]*\).*/\1/p' || true)
         fi
         if [ "$_conn" != "true" ]; then
-            _last_err=$(printf '%s\n' "$_tail" | grep -iE ' ERR |error=' | tail -n 1 | sed -E 's/(token|eyJ)[A-Za-z0-9+/=._-]+/[REDACTED]/g; s/.*"message":"([^"]*)".*/\1/' | cut -c 1-160 || true)
+            _last_err=$(printf '%s\n' "$_tail" | grep -iE ' ERR |error=' | tail -n 1 | sed -E "s/([Tt][Oo][Kk][Ee][Nn][=:\"']*([[:space:]]+[\"']?)?|eyJ)[A-Za-z0-9+\/=._-]+/[REDACTED]/g; s/.*\"message\":\"([^\"]*)\".*/\1/" | cut -c 1-160 || true)
         fi
     fi
 
@@ -568,9 +730,11 @@ case "$ACTION" in
             fi
         fi
 
+        _save_en="$_new_en"
+        [ "$CF_INSTALLED" = "true" ] && [ "$_new_en" = "true" ] && _save_en=false
         if [ "$_clr_tok" = "true" ]; then
             _next_json=$(jq -c \
-                --argjson enabled "$_new_en" \
+                --argjson enabled "$_save_en" \
                 --argjson auto_boot "$_cur_ab" \
                 --arg mode "$_new_mode" \
                 --arg protocol "$_new_proto" \
@@ -582,7 +746,7 @@ case "$ACTION" in
             _cand=$(printf '%s' "$POST_DATA" | jq -r '.token' 2>/dev/null || true)
             is_valid_cf_token "$_cand" || json_err "Invalid Cloudflare tunnel token format"
             _next_json=$(printf '%s' "$_cand" | jq -Rsc \
-                --argjson enabled "$_new_en" \
+                --argjson enabled "$_save_en" \
                 --argjson auto_boot "$_cur_ab" \
                 --arg mode "$_new_mode" \
                 --arg protocol "$_new_proto" \
@@ -591,7 +755,7 @@ case "$ACTION" in
                 '{enabled:$enabled,auto_boot:$auto_boot,mode:$mode,protocol:$protocol,edge_ip_version:$edge_ip_version,token:.,quick_target:$quick_target}' 2>/dev/null || true)
         else
             _next_json=$(jq -c \
-                --argjson enabled "$_new_en" \
+                --argjson enabled "$_save_en" \
                 --argjson auto_boot "$_cur_ab" \
                 --arg mode "$_new_mode" \
                 --arg protocol "$_new_proto" \
@@ -605,6 +769,8 @@ case "$ACTION" in
         if [ "$CF_INSTALLED" = "true" ]; then
             if [ "$_new_en" = "true" ]; then
                 start_cf_from_conf || json_err "Failed to start cloudflared service"
+                _en_json=$(jq -c '.enabled = true' "$CONF_FILE" 2>/dev/null || true)
+                [ -n "$_en_json" ] && atomic_write_secret "$CONF_FILE" "$_en_json" || json_err "Failed to persist cloudflared enabled state"
             else
                 stop_all_cf
             fi

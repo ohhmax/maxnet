@@ -232,25 +232,63 @@ snapshot_router_backup_once() {
     if [ "$cur_mode" != "router" ] && [ "$cur_mode" != "wisp" ]; then
         return 0
     fi
-    if [ "$cur_mode" = "wisp" ] && [ -f /tmp/maxnet_repeater_subnet_shifted ]; then
+    if [ -f /tmp/maxnet_repeater_subnet_shifted ]; then
         return 0
     fi
-    local old_ips old_ip old_mask old_ign old_wan_proto old_wan_dis
-    old_ips=$(uci -q get network.lan.ipaddr || echo "10.0.0.1")
-    old_ip=$(printf '%s\n' "$old_ips" | tr ' ' '\n' | grep -v '^10\.0\.0\.254' | head -n1 | cut -d/ -f1)
-    [ -z "$old_ip" ] && old_ip="10.0.0.1"
-    old_mask=$(uci -q get network.lan.netmask || echo "255.255.255.0")
-    old_ign=$(uci -q get dhcp.lan.ignore || echo "0")
-    old_wan_proto=$(uci -q get network.wan.proto || echo "dhcp")
-    old_wan_dis=$(uci -q get network.wan.disabled || echo "0")
+    local old_raw="" old_ip="" old_mask="" old_ign="" old_wan_proto="" old_wan_dis="" tok="" live_cidr=""
+    old_raw=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
+    for tok in $old_raw; do
+        if type is_internal_mgmt_lan_ip >/dev/null 2>&1; then
+            is_internal_mgmt_lan_ip "$tok" && continue
+        else
+            case "${tok%%/*}" in ""|10.0.0.254|192.168.254.1|172.30.254.1|10.254.254.1) continue ;; esac
+        fi
+        old_raw="$tok"
+        old_ip="${tok%%/*}"
+        break
+    done
+    if [ -z "$old_ip" ]; then
+        if type _get_live_br_lan_v4_cidr >/dev/null 2>&1; then
+            live_cidr=$(_get_live_br_lan_v4_cidr 2>/dev/null || true)
+        else
+            live_cidr=$(ip -4 a show dev br-lan scope global primary 2>/dev/null | awk '/inet / {print $2}')
+            [ -n "$live_cidr" ] || live_cidr=$(ip -4 a show dev br-lan scope global 2>/dev/null | awk '/inet / {print $2}')
+        fi
+        for tok in $live_cidr; do
+            if type is_internal_mgmt_lan_ip >/dev/null 2>&1; then
+                is_internal_mgmt_lan_ip "$tok" && continue
+            else
+                case "${tok%%/*}" in ""|10.0.0.254|192.168.254.1|172.30.254.1|10.254.254.1) continue ;; esac
+            fi
+            old_raw="$tok"
+            old_ip="${tok%%/*}"
+            break
+        done
+    fi
+    old_ign=$(uci -q get dhcp.lan.ignore 2>/dev/null || echo "0")
+    old_wan_proto=$(uci -q get network.wan.proto 2>/dev/null || echo "dhcp")
+    old_wan_dis=$(uci -q get network.wan.disabled 2>/dev/null || echo "0")
 
     uci -q set "${CFG}.backup=backup"
-    uci -q set "${CFG}.backup.lan_ip=$old_ip"
     uci -q set "${CFG}.backup.has_alias=0"
-    uci -q set "${CFG}.backup.netmask=$old_mask"
     uci -q set "${CFG}.backup.dhcp_ignore=$old_ign"
     uci -q set "${CFG}.backup.wan_proto=$old_wan_proto"
     uci -q set "${CFG}.backup.wan_disabled=$old_wan_dis"
+    if [ -n "$old_ip" ]; then
+        if type save_real_backup_lan_ip >/dev/null 2>&1; then
+            save_real_backup_lan_ip "$old_raw"
+        else
+            old_mask=$(uci -q get network.lan.netmask 2>/dev/null | awk '{print $1}')
+            if [ -z "$old_mask" ]; then
+                case "$old_raw" in
+                    */*) old_mask=$(type prefix_to_mask >/dev/null 2>&1 && prefix_to_mask "${old_raw#*/}" || echo "255.255.255.0") ;;
+                    *) old_mask="255.255.255.0" ;;
+                esac
+            fi
+            uci -q set "${CFG}.backup.lan_ip=$old_ip"
+            uci -q set "${CFG}.backup.netmask=$old_mask"
+        fi
+    fi
 }
 
 clear_bridge_vlans() {
@@ -356,11 +394,84 @@ apply_upstream_ip_config() {
 }
 
 restore_lan_dhcp_server() {
-    local restore_ip restore_mask
-    restore_ip=$(uci -q get "${CFG}.backup.lan_ip" || echo "10.0.0.1")
-    [ -z "$restore_ip" ] && restore_ip="10.0.0.1"
-    restore_mask=$(uci -q get "${CFG}.backup.netmask" || echo "255.255.255.0")
-    [ -z "$restore_mask" ] && restore_mask="255.255.255.0"
+    local prev_mode="${1:-${CUR_MODE:-$(uci -q get "${CFG}.local.mode" 2>/dev/null || echo "")}}"
+    local bk_ip="" bk_mask="" cur_ip="" cur_mask="" cur_proto="" restore_ip="" restore_mask="" bk_is_mgmt=0
+    local _raw="" _tok="" _live=""
+    bk_ip=$(uci -q get "${CFG}.backup.lan_ip" 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+    bk_mask=$(uci -q get "${CFG}.backup.netmask" 2>/dev/null | awk '{print $1}')
+    cur_proto=$(uci -q get network.lan.proto 2>/dev/null || echo "static")
+
+    if [ "$cur_proto" != "dhcp" ]; then
+        _raw=$(uci -q get network.lan.ipaddr 2>/dev/null || true)
+        for _tok in $_raw; do
+            if type is_internal_mgmt_lan_ip >/dev/null 2>&1; then
+                is_internal_mgmt_lan_ip "$_tok" && continue
+            else
+                case "${_tok%%/*}" in ""|10.0.0.254|192.168.254.1|172.30.254.1|10.254.254.1) continue ;; esac
+            fi
+            cur_ip="${_tok%%/*}"
+            case "$_tok" in
+                */*) cur_mask=$(type prefix_to_mask >/dev/null 2>&1 && prefix_to_mask "${_tok#*/}" || echo "") ;;
+            esac
+            break
+        done
+        if [ -z "$cur_ip" ]; then
+            if type _get_live_br_lan_v4_cidr >/dev/null 2>&1; then
+                _live=$(_get_live_br_lan_v4_cidr 2>/dev/null || true)
+            else
+                _live=$(ip -4 a show dev br-lan scope global primary 2>/dev/null | awk '/inet / {print $2}')
+                [ -n "$_live" ] || _live=$(ip -4 a show dev br-lan scope global 2>/dev/null | awk '/inet / {print $2}')
+            fi
+            for _tok in $_live; do
+                if type is_internal_mgmt_lan_ip >/dev/null 2>&1; then
+                    is_internal_mgmt_lan_ip "$_tok" && continue
+                else
+                    case "${_tok%%/*}" in ""|10.0.0.254|192.168.254.1|172.30.254.1|10.254.254.1) continue ;; esac
+                fi
+                cur_ip="${_tok%%/*}"
+                case "$_tok" in
+                    */*) cur_mask=$(type prefix_to_mask >/dev/null 2>&1 && prefix_to_mask "${_tok#*/}" || echo "") ;;
+                esac
+                break
+            done
+        fi
+        _raw=$(uci -q get network.lan.netmask 2>/dev/null | awk '{print $1}')
+        [ -n "$_raw" ] && cur_mask="$_raw"
+    fi
+
+    if type is_internal_mgmt_lan_ip >/dev/null 2>&1; then
+        is_internal_mgmt_lan_ip "$bk_ip" && bk_is_mgmt=1
+    else
+        case "$bk_ip" in ""|10.0.0.254|192.168.254.1|172.30.254.1|10.254.254.1) bk_is_mgmt=1 ;; esac
+    fi
+
+    if [ -n "$cur_ip" ] && { [ "$bk_is_mgmt" -eq 1 ] || [ "$prev_mode" = "router" ] || [ "$prev_mode" = "wisp" ]; }; then
+        restore_ip="$cur_ip"
+        if [ -n "$cur_mask" ]; then
+            restore_mask="$cur_mask"
+        elif type resolve_lan_mask_fallback >/dev/null 2>&1; then
+            restore_mask=$(resolve_lan_mask_fallback)
+        else
+            restore_mask="${bk_mask:-255.255.255.0}"
+        fi
+    elif [ "$bk_is_mgmt" -eq 0 ]; then
+        restore_ip="$bk_ip"
+        if [ -n "$bk_mask" ]; then
+            restore_mask="$bk_mask"
+        elif type resolve_lan_mask_fallback >/dev/null 2>&1; then
+            restore_mask=$(resolve_lan_mask_fallback)
+        else
+            restore_mask="255.255.255.0"
+        fi
+    elif type resolve_lan_ip_fallback >/dev/null 2>&1; then
+        restore_ip=$(resolve_lan_ip_fallback "")
+        restore_mask=$(resolve_lan_mask_fallback)
+    else
+        restore_ip="10.0.0.1"
+        restore_mask="255.255.255.0"
+    fi
+    [ -n "$restore_ip" ] || restore_ip="10.0.0.1"
+    [ -n "$restore_mask" ] || restore_mask="255.255.255.0"
 
     type remove_lan_failsafe_iface >/dev/null 2>&1 && remove_lan_failsafe_iface
     type flush_relayd_routing_tables >/dev/null 2>&1 && flush_relayd_routing_tables
@@ -410,7 +521,11 @@ restore_lan_dhcp_server() {
     uci -q set dhcp.lan.dhcpv4='server'
     uci -q set dhcp.lan.ra='hybrid'
     uci -q set dhcp.lan.dhcpv6='hybrid'
-    uci -q set dhcp.lan.ndp='hybrid'
+    if [ "$cur_target_mode" = "wisp" ]; then
+        uci -q set dhcp.lan.ndp='hybrid'
+    else
+        uci -q set dhcp.lan.ndp='disabled'
+    fi
     uci -q set dhcp.lan.ra_slaac='1'
     uci -q set dhcp.lan.ra_default='1'
     uci -q set dhcp.lan.ra_mininterval='30'
@@ -419,10 +534,10 @@ restore_lan_dhcp_server() {
     uci -q add_list dhcp.lan.ra_flags='other-config'
     uci -q set dhcp.wan_usb6=dhcp
     uci -q set dhcp.wan_usb6.interface='wan_usb6'
-    uci -q set dhcp.wan_usb6.master='1'
-    uci -q set dhcp.wan_usb6.ra='relay'
-    uci -q set dhcp.wan_usb6.dhcpv6='relay'
-    uci -q set dhcp.wan_usb6.ndp='relay'
+    uci -q delete dhcp.wan_usb6.master 2>/dev/null || true
+    uci -q set dhcp.wan_usb6.ra='disabled'
+    uci -q set dhcp.wan_usb6.dhcpv6='disabled'
+    uci -q set dhcp.wan_usb6.ndp='disabled'
     uci -q set dhcp.wan_usb6.ignore='1'
     uci -q delete dhcp.lan.dns 2>/dev/null || true
     uci -q set dhcp.lan.force='1'
@@ -431,7 +546,7 @@ restore_lan_dhcp_server() {
     else
         uci -q delete dhcp.lan.dhcp_option
         uci -q add_list dhcp.lan.dhcp_option="3,$restore_ip"
-        uci -q add_list dhcp.lan.dhcp_option="6,$restore_ip,1.1.1.1,8.8.8.8"
+        uci -q add_list dhcp.lan.dhcp_option="6,$restore_ip"
     fi
 }
 
@@ -511,18 +626,28 @@ clear_repeater_relay() {
 
 ensure_wan_firewall_nat() {
     local masq_val="$1"
-    local wan_z
-    wan_z=$(uci -q show firewall | sed -n "s/^firewall\.\(@zone\[[0-9]*\]\)\.name='wan'$/\1/p" | head -n1)
-    [ -z "$wan_z" ] && wan_z="@zone[1]"
-    if uci -q get "firewall.${wan_z}" >/dev/null 2>&1; then
-        uci -q set "firewall.${wan_z}.masq=$masq_val"
-        uci -q set "firewall.${wan_z}.masq6=$masq_val"
-        if [ "$masq_val" = "1" ]; then
-            uci -q set "firewall.${wan_z}.mtu_fix=1"
-        fi
-        uci -q commit firewall
+    local wan_z=""
+    if type fw_find_zone_by_name >/dev/null 2>&1; then
+        wan_z=$(fw_find_zone_by_name "wan" 2>/dev/null || true)
     fi
+    [ -n "$wan_z" ] || wan_z=$(uci -q show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.=]*\)\.name='wan'$/\1/p" | head -n1)
+    [ -n "$wan_z" ] && uci -q get "firewall.${wan_z}" >/dev/null 2>&1 || return 0
+    uci -q set "firewall.${wan_z}.masq=$masq_val"
+    uci -q set "firewall.${wan_z}.masq6=$masq_val"
+    if [ "$masq_val" = "1" ]; then
+        uci -q set "firewall.${wan_z}.mtu_fix=1"
+    fi
+    uci -q commit firewall
 }
+
+case "$TARGET_MODE" in
+    set_ap_ip|set_node_ip|set_roaming|set_bridge_vlan|mesh_node|ap|bridge|repeater|wisp|router) ;;
+    *)
+        echo "Error: Unknown operation mode '$TARGET_MODE'" >&2
+        logger -t maxnet_opmode "Rejected unknown mode '$TARGET_MODE'" 2>/dev/null || true
+        exit 1
+        ;;
+esac
 
 ensure_cfg
 acquire_opmode_lock || exit 1
@@ -549,11 +674,41 @@ case "$TARGET_MODE" in
             fi
             [ -x /etc/init.d/relayd ] && /etc/init.d/relayd stop >/dev/null 2>&1 || true
             clear_repeater_relay
-            restore_lan_dhcp_server
+            rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_ifindexes /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_boot_synced /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
+            if type teardown_repeater_to_stage1 >/dev/null 2>&1; then
+                teardown_repeater_to_stage1 "$([ "$AP_IP_MODE" = "static" ] && printf '%s' "$STATIC_IP" || printf '')" >/dev/null 2>&1 || true
+            else
+                restore_lan_dhcp_server "repeater"
+            fi
+            if [ "$AP_IP_MODE" = "static" ] && [ -n "$STATIC_IP" ]; then
+                uci -q set network.lan.proto='static'
+                uci -q set "network.lan.ipaddr=$STATIC_IP"
+                uci -q set "network.lan.netmask=${STATIC_MASK:-255.255.255.0}"
+                if [ -n "$STATIC_GW" ]; then
+                    uci -q set "network.lan.gateway=$STATIC_GW"
+                else
+                    uci -q delete network.lan.gateway
+                fi
+                uci -q delete network.lan.dns
+                if [ -n "$STATIC_DNS" ]; then
+                    for _sd in $STATIC_DNS; do uci -q add_list "network.lan.dns=$_sd"; done
+                fi
+                uci -q set "${CFG}.local=settings"
+                uci -q set "${CFG}.local.ap_ip_mode=static"
+                uci -q set "${CFG}.local.ap_static_ip=$STATIC_IP"
+                type sync_lan_dhcp_options >/dev/null 2>&1 && sync_lan_dhcp_options "$STATIC_IP"
+                type sync_router_identity_hosts >/dev/null 2>&1 && sync_router_identity_hosts "$STATIC_IP" >/dev/null 2>&1 || true
+            else
+                apply_upstream_ip_config "dhcp" "" "${STATIC_MASK:-255.255.255.0}" "" "" "repeater"
+            fi
+            uci -q commit "$CFG"
             uci -q commit network
             uci -q commit dhcp
+            chmod 600 "$CFG_FILE"
             /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+            /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
             /etc/init.d/network reload >/dev/null 2>&1 || true
+            /sbin/wifi reload >/dev/null 2>&1 || true
             exit 0
         fi
         apply_upstream_ip_config "$AP_IP_MODE" "$STATIC_IP" "$STATIC_MASK" "$STATIC_GW" "$STATIC_DNS" "$KEEP_MODE"
@@ -630,6 +785,7 @@ case "$TARGET_MODE" in
         snapshot_router_backup_once "$CUR_MODE"
         clear_bridge_vlans
         clear_repeater_relay
+        rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_ifindexes /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_boot_synced /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
 
         SECRET=$(uci -q get "${CFG}.local.pairing_secret")
         if [ -z "$SECRET" ] || [ "${#SECRET}" -lt 64 ]; then
@@ -678,6 +834,7 @@ case "$TARGET_MODE" in
         snapshot_router_backup_once "$CUR_MODE"
         clear_bridge_vlans
         clear_repeater_relay
+        rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_ifindexes /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_boot_synced /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
 
         ALL_PORTS=$(get_all_physical_ports)
         apply_bridge_ports_list "$DEV_SEC" "$ALL_PORTS"
@@ -724,6 +881,7 @@ case "$TARGET_MODE" in
         snapshot_router_backup_once "$CUR_MODE"
         clear_bridge_vlans
         clear_repeater_relay
+        rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_ifindexes /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_boot_synced /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
 
         ALL_PORTS=$(uci -q get "${CFG}.bridge.ports" || get_all_physical_ports)
         STP_VAL=$(uci -q get "${CFG}.bridge.stp" || echo "0")
@@ -752,11 +910,13 @@ case "$TARGET_MODE" in
 
         # Re-apply saved VLAN config if previously enabled
         if [ "$(uci -q get ${CFG}.bridge.vlan_enabled)" = "1" ]; then
-            "$0" set_bridge_vlan "$STP_VAL" "$ALL_PORTS" "1" \
+            MAXNET_OPMODE_LOCK_HELD=1 "$0" set_bridge_vlan "$STP_VAL" "$ALL_PORTS" "1" \
                 "$(uci -q get ${CFG}.bridge.vlan_id || echo 1)" \
                 "$(uci -q get ${CFG}.bridge.tagged_ports || echo wan)" \
                 "$(uci -q get ${CFG}.bridge.untagged_ports || echo lan1 lan2 lan3 lan4)"
-            exit 0
+            _bv_rc=$?
+            [ "$_bv_rc" -eq 0 ] && commit_opmode_txn
+            exit "$_bv_rc"
         fi
         brctl addif br-lan wan 2>/dev/null || true
         ip link set dev wan up 2>/dev/null || true
@@ -811,12 +971,12 @@ case "$TARGET_MODE" in
             # Stage 1 Safe State: NEVER wipe LAN IP or DHCP before user scans & connects Wi-Fi!
             clear_repeater_relay
             [ -x /etc/init.d/relayd ] && /etc/init.d/relayd stop >/dev/null 2>&1 || true
-            rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_subnet_shifted 2>/dev/null || true
+            rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_ifindexes /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_boot_synced 2>/dev/null || true
             if [ "$CUR_MODE" != "repeater" ] && uci -q get wireless.wwan >/dev/null 2>&1; then
                 uci -q set wireless.wwan.disabled='1'
                 uci -q commit wireless
             fi
-            restore_lan_dhcp_server
+            restore_lan_dhcp_server "$CUR_MODE"
             type set_wwan_firewall_zone >/dev/null 2>&1 && set_wwan_firewall_zone 'wan' '0' || ensure_wan_firewall_nat '0'
             type sync_flow_offload_for_mode >/dev/null 2>&1 && sync_flow_offload_for_mode 'repeater'
             uci -q commit network
@@ -834,11 +994,11 @@ case "$TARGET_MODE" in
         clear_bridge_vlans
         clear_repeater_relay
         [ -x /etc/init.d/relayd ] && /etc/init.d/relayd stop >/dev/null 2>&1 || true
-        rm -f /tmp/maxnet_repeater_active_ip 2>/dev/null || true
+        rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_ifindexes /tmp/maxnet_repeater_boot_synced 2>/dev/null || true
         uci -q set "${CFG}.local=settings"
         uci -q set "${CFG}.local.mode=wisp"
         uci -q commit "$CFG"
-        restore_lan_dhcp_server
+        restore_lan_dhcp_server "$CUR_MODE"
 
         LAN_PORTS=$(get_default_lan_ports)
         apply_bridge_ports_list "$DEV_SEC" "$LAN_PORTS"
@@ -894,11 +1054,13 @@ case "$TARGET_MODE" in
         fi
         ;;
 
-    router|*)
+    router)
         clear_bridge_vlans
         clear_repeater_relay
         [ -x /etc/init.d/relayd ] && /etc/init.d/relayd stop >/dev/null 2>&1 || true
-        rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
+        WAS_SHIFTED=0
+        [ -f /tmp/maxnet_repeater_subnet_shifted ] && WAS_SHIFTED=1
+        rm -f /tmp/maxnet_repeater_active_ip /tmp/maxnet_repeater_ifindexes /tmp/maxnet_repeater_subnet_shifted /tmp/maxnet_repeater_boot_synced /tmp/maxnet_wifi_connect_pending 2>/dev/null || true
         if uci -q get wireless.wwan >/dev/null 2>&1; then
             uci -q set wireless.wwan.disabled='1'
             uci -q commit wireless
@@ -906,7 +1068,11 @@ case "$TARGET_MODE" in
         uci -q set "${CFG}.local=settings"
         uci -q set "${CFG}.local.mode=router"
         uci -q commit "$CFG"
-        restore_lan_dhcp_server
+        if [ "$WAS_SHIFTED" -eq 1 ]; then
+            restore_lan_dhcp_server "shifted"
+        else
+            restore_lan_dhcp_server "$CUR_MODE"
+        fi
 
         LAN_PORTS=$(get_default_lan_ports)
         apply_bridge_ports_list "$DEV_SEC" "$LAN_PORTS"
@@ -948,6 +1114,11 @@ case "$TARGET_MODE" in
         type reconcile_radio_after_mode_leave >/dev/null 2>&1 && reconcile_radio_after_mode_leave >/dev/null 2>&1 || true
         /sbin/wifi reload >/dev/null 2>&1 || true
         type schedule_5g_post_apply_verify >/dev/null 2>&1 && schedule_5g_post_apply_verify
+        ;;
+
+    *)
+        echo "Error: Unknown operation mode '$TARGET_MODE'" >&2
+        exit 1
         ;;
 esac
 

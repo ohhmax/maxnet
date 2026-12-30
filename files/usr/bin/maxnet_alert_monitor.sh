@@ -17,7 +17,7 @@ get_friendly_name() {
     prod="$3"
     case "$prod" in
         *SAMSUNG*|*Galaxy*) echo "Samsung Smartphone"; return ;;
-        *Mi*|*laurel*|*Redmi*|*POCO*) echo "Xiaomi / POCO Phone"; return ;;
+        *Xiaomi*|*"Mi "*|*Redmi*|*POCO*|*laurel*) echo "Xiaomi / POCO Phone"; return ;;
         *iPhone*|*Apple*) echo "Apple iPhone Tether"; return ;;
     esac
     if [ -n "$mfg" ] && [ -n "$prod" ]; then
@@ -75,23 +75,47 @@ usb_dev_proof() {
 }
 
 wan_net_proof() {
-    local def dev gw ip car gw_rtt p1 p8
-    def=$(ip -4 route show default 2>/dev/null | head -n 1)
-    dev=$(printf '%s' "$def" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
-    gw=$(printf '%s' "$def" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+    local def_all nh_list def dev gw ip car gw_rtt p1 p8 ecmp_lbl=""
+    def_all=$(ip -4 route show default 2>/dev/null)
+    nh_list=$(printf '%s\n' "$def_all" | awk '
+        /nexthop/ {
+            d=""; g=""; w=""
+            for(i=1;i<=NF;i++) {
+                if($i=="dev") d=$(i+1)
+                else if($i=="via") g=$(i+1)
+                else if($i=="weight") w=$(i+1)
+            }
+            if(d!="") printf "%s|%s|%s\n", d, g, w
+        }
+    ')
+    if [ -n "$nh_list" ]; then
+        IFS='|' read -r dev gw _ <<EOF_NH
+$nh_list
+EOF_NH
+        ecmp_lbl=$(printf '%s\n' "$nh_list" | awk -F'|' '{printf "%s%s(%s%s)", (NR>1?", ":""), $1, ($2!=""?$2:"direct"), ($3!=""?" w="$3:"")}')
+    else
+        def=$(printf '%s\n' "$def_all" | head -n 1)
+        dev=$(printf '%s' "$def" | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+        gw=$(printf '%s' "$def" | awk '{for(i=1;i<=NF;i++) if($i=="via"){print $(i+1); exit}}')
+    fi
     ip=""
     [ -n "$dev" ] && ip=$(ip -4 addr show dev "$dev" 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1)
     car="?"
     [ -n "$dev" ] && [ -r "/sys/class/net/$dev/carrier" ] && car=$(cat "/sys/class/net/$dev/carrier" 2>/dev/null || echo "?")
     gw_rtt="n/a"
-    [ -n "$gw" ] && gw_rtt=$(ping -c 1 -W 1 "$gw" 2>/dev/null | awk -F'time=' 'NF>1{print $2; exit}' | awk '{print $1"ms"}')
+    [ -n "$gw" ] && gw_rtt=$(ping -c 1 -W 1 -- "$gw" 2>/dev/null | awk -F'time=' 'NF>1{print $2; exit}' | awk '{print $1"ms"}')
     [ -z "$gw_rtt" ] && gw_rtt="timeout"
     p1=$(ping -c 1 -W 1 1.1.1.1 2>/dev/null | awk -F'time=' 'NF>1{print $2; exit}' | awk '{print $1"ms"}')
     [ -z "$p1" ] && p1="timeout"
     p8=$(ping -c 1 -W 1 8.8.8.8 2>/dev/null | awk -F'time=' 'NF>1{print $2; exit}' | awk '{print $1"ms"}')
     [ -z "$p8" ] && p8="timeout"
-    printf "WAN Dev: %s (carrier=%s) | IP: %s\nGateway: %s (ping: %s)\nUpstream: 1.1.1.1=%s | 8.8.8.8=%s" \
-        "${dev:-none}" "$car" "${ip:-none}" "${gw:-none}" "$gw_rtt" "$p1" "$p8"
+    if [ -n "$ecmp_lbl" ]; then
+        printf "WAN ECMP: %s\nPrimary: %s (carrier=%s) | IP: %s | GW: %s (ping: %s)\nUpstream: 1.1.1.1=%s | 8.8.8.8=%s" \
+            "$ecmp_lbl" "${dev:-none}" "$car" "${ip:-none}" "${gw:-none}" "$gw_rtt" "$p1" "$p8"
+    else
+        printf "WAN Dev: %s (carrier=%s) | IP: %s\nGateway: %s (ping: %s)\nUpstream: 1.1.1.1=%s | 8.8.8.8=%s" \
+            "${dev:-none}" "$car" "${ip:-none}" "${gw:-none}" "$gw_rtt" "$p1" "$p8"
+    fi
 }
 
 # 1. Power / Startup Notification
@@ -152,8 +176,10 @@ ALERT_INITIALIZED=0
 CONF_STAMP=""
 CACHED_MASTER_EN="false"
 CACHED_TARGET_IP=""
+PREV_TARGET_IP=""
 MODE_STAMP=""
 CACHED_OP_MODE="router"
+CACHED_PAIRED_CTRL=""
 
 get_file_stamp() {
     local f="$1"
@@ -193,6 +219,7 @@ refresh_op_mode_cache() {
     if [ ! -f /etc/config/maxnet_mesh ]; then
         MODE_STAMP=""
         CACHED_OP_MODE="router"
+        CACHED_PAIRED_CTRL=""
         return 0
     fi
     stamp=$(get_file_stamp /etc/config/maxnet_mesh)
@@ -200,6 +227,7 @@ refresh_op_mode_cache() {
     MODE_STAMP="$stamp"
     CACHED_OP_MODE=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
     [ -n "$CACHED_OP_MODE" ] || CACHED_OP_MODE="router"
+    CACHED_PAIRED_CTRL=$(uci -q get maxnet_mesh.local.paired_controller_id 2>/dev/null || echo "")
 }
 
 while true; do
@@ -281,6 +309,11 @@ while true; do
 
     # ------------------ C. CUSTOM IP WATCHDOG ------------------
     TARGET_IP="$CACHED_TARGET_IP"
+    if [ "$TARGET_IP" != "$PREV_TARGET_IP" ]; then
+        PREV_TARGET_IP="$TARGET_IP"
+        CUSTOM_IP_FAIL_COUNT=0
+        PREV_CUSTOM_IP_STATE=1
+    fi
     if [ -n "$TARGET_IP" ]; then
         _p_out=$(ping -c 1 -W 1 -- "$TARGET_IP" 2>/dev/null)
         if [ $? -eq 0 ]; then
@@ -307,29 +340,31 @@ Route: ${_rt:-unreachable}"
         fi
     fi
 
-    # ------------------ D. WAN / INTERNET WATCHDOG (skip in AP/bridge/repeater modes; multilinkd handles dual-stack when running) ------------------
+    # ------------------ D. WAN / INTERNET WATCHDOG (skip in AP/bridge/repeater/unpaired mesh_node modes; multilinkd handles dual-stack when running) ------------------
+    SKIP_WAN_CHECK=0
     case "$CACHED_OP_MODE" in
-        ap|bridge|repeater)
-            INTERNET_FAIL_COUNT=0
-            ;;
-        *)
-            if pgrep -f '[m]ultilinkd\.sh' >/dev/null 2>&1 && [ -s /tmp/multilink_status.json ]; then
-                INTERNET_FAIL_COUNT=0
-            elif ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1 || ping6 -c 1 -W 1 2606:4700:4700::1111 >/dev/null 2>&1; then
-                INTERNET_FAIL_COUNT=0
-                if [ "$PREV_INTERNET" -eq 0 ]; then
-                    PREV_INTERNET=1
-                    dispatch "Internet Restored" "Your router is back online and internet access is working again." "info" "wan_disconnect" "" ""
-                fi
-            else
-                INTERNET_FAIL_COUNT=$((INTERNET_FAIL_COUNT + 1))
-                if [ "$INTERNET_FAIL_COUNT" -ge 2 ] && [ "$PREV_INTERNET" -eq 1 ]; then
-                    PREV_INTERNET=0
-                    dispatch "Internet Disconnected" "Your router cannot reach the internet right now. Check the phone cable or broadband line." "danger" "wan_disconnect" "" ""
-                fi
-            fi
-            ;;
+        ap|bridge|repeater) SKIP_WAN_CHECK=1 ;;
+        mesh_node) [ -z "$CACHED_PAIRED_CTRL" ] && SKIP_WAN_CHECK=1 ;;
     esac
+    if [ "$SKIP_WAN_CHECK" -eq 1 ]; then
+        INTERNET_FAIL_COUNT=0
+    elif pgrep -f '[m]ultilinkd\.sh' >/dev/null 2>&1 && [ -s /tmp/multilink_status.json ]; then
+        INTERNET_FAIL_COUNT=0
+    elif ping -c 1 -W 1 1.1.1.1 >/dev/null 2>&1 || ping -c 1 -W 1 8.8.8.8 >/dev/null 2>&1 || ping6 -c 1 -W 1 2606:4700:4700::1111 >/dev/null 2>&1; then
+        INTERNET_FAIL_COUNT=0
+        if [ "$PREV_INTERNET" -eq 0 ]; then
+            PREV_INTERNET=1
+            dispatch "Internet Restored" "Your router is back online and internet access is working again." "info" "wan_disconnect" \
+                "Upstream connectivity check succeeded" "$(wan_net_proof)"
+        fi
+    else
+        INTERNET_FAIL_COUNT=$((INTERNET_FAIL_COUNT + 1))
+        if [ "$INTERNET_FAIL_COUNT" -ge 2 ] && [ "$PREV_INTERNET" -eq 1 ]; then
+            PREV_INTERNET=0
+            dispatch "Internet Disconnected" "Your router cannot reach the internet right now. Check the phone cable or broadband line." "danger" "wan_disconnect" \
+                "${INTERNET_FAIL_COUNT} consecutive upstream connectivity checks failed" "$(wan_net_proof)"
+        fi
+    fi
 
     sleep 15
 done

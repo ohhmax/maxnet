@@ -469,6 +469,12 @@ case "$ACTION" in
     clear_pkg_live_meta
     OUT_JSON=$(printf '%s' "$OUT" | jq -Rs .)
     if [ "$RET" -eq 0 ]; then
+        case "$PKG" in
+            https-dns-proxy|stubby|"")
+                . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+                type ensure_encrypted_dns_safe >/dev/null 2>&1 && ensure_encrypted_dns_safe 1 >/dev/null 2>&1 || true
+                ;;
+        esac
         DISC=$(discover_packages_json 2>/dev/null || echo '{"status":"ok"}')
         jq -cn --arg mgr "$MGR" --arg pkg "${PKG:-all}" --arg msg "Upgraded $TARGET_LABEL successfully." --argjson out "$OUT_JSON" --argjson summary "$(printf '%s' "$DISC" | jq '.summary // {}' 2>/dev/null || echo '{}')" \
             '{status:"ok", pkg_manager:$mgr, package:$pkg, message:$msg, output:$out, summary:$summary}'
@@ -504,6 +510,7 @@ case "$ACTION" in
         fi
     done
 
+    DEL_ARGS=""
     if [ "$MGR" = "apk" ]; then
         DEL_ARGS="$PKG"
         # Resolve virtual/provides aliases pinned in /etc/apk/world (e.g. miniupnpd -> miniupnpd-nftables)
@@ -547,6 +554,12 @@ Package '$PKG' is still required by another installed package."
     fi
     OUT_JSON=$(printf '%s' "$OUT" | jq -Rs .)
     if [ "$RET" -eq 0 ]; then
+        case " $PKG ${DEL_ARGS:-} " in
+            *" https-dns-proxy "*|*" stubby "*)
+                . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+                type ensure_encrypted_dns_safe >/dev/null 2>&1 && ensure_encrypted_dns_safe 0 >/dev/null 2>&1 || true
+                ;;
+        esac
         DISC=$(discover_packages_json 2>/dev/null || echo '{"status":"ok"}')
         jq -cn \
             --arg pkg "$PKG" \
@@ -562,6 +575,12 @@ Package '$PKG' is still required by another installed package."
               summary: $summary
             }'
     else
+        case " $PKG ${DEL_ARGS:-} " in
+            *" https-dns-proxy "*|*" stubby "*)
+                . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+                type ensure_encrypted_dns_safe >/dev/null 2>&1 && ensure_encrypted_dns_safe 1 >/dev/null 2>&1 || true
+                ;;
+        esac
         jq -cn --arg mgr "$MGR" --arg pkg "$PKG" --arg output "$OUT" '{status:"error",pkg_manager:$mgr,message:("Failed to uninstall package \u0027" + $pkg + "\u0027."),output:$output}'
     fi
     exit 0

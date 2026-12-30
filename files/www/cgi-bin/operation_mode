@@ -277,7 +277,12 @@ EOF_HELLO
         DHCP_SRV=true
         [ "$(uci -q get dhcp.lan.ignore || echo 0)" = "1" ] && DHCP_SRV=false
         NAT_EN=false
-        WAN_Z=$(uci -q show firewall | sed -n "s/^firewall\.\(@zone\[[0-9]*\]\)\.name='wan'$/\1/p" | head -n1)
+        . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
+        if type fw_find_zone_by_name >/dev/null 2>&1; then
+            WAN_Z=$(fw_find_zone_by_name "wan" 2>/dev/null || true)
+        else
+            WAN_Z=$(uci -q show firewall 2>/dev/null | sed -n "s/^firewall\.\([^.=]*\)\.name='wan'$/\1/p" | head -n1)
+        fi
         [ -n "$WAN_Z" ] && [ "$(uci -q get firewall.${WAN_Z}.masq || echo 0)" = "1" ] && NAT_EN=true
         SQM_EN=false
         [ "$(uci -q get sqm.@queue[0].enabled || echo 0)" = "1" ] && SQM_EN=true
@@ -441,29 +446,71 @@ EOF_HELLO
             fi
         fi
 
+        . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
         HOST_NAME=$(uci -q get system.@system[0].hostname || echo "maxnet")
         TARGET_IP="$S_IP"
-        CUR_ACTIVE_IP=$(uci -q get network.lan.ipaddr | awk '{print $1}' | cut -d/ -f1)
+        CUR_MODE_PRE=$(uci -q get "${CFG}.local.mode" 2>/dev/null || echo "router")
+        CUR_PROTO_PRE=$(uci -q get network.lan.proto 2>/dev/null || echo "static")
+        CUR_ACTIVE_IP=""
+        if [ "$CUR_PROTO_PRE" != "dhcp" ]; then
+            for _tok in $(uci -q get network.lan.ipaddr 2>/dev/null || true); do
+                if type is_internal_mgmt_lan_ip >/dev/null 2>&1 && is_internal_mgmt_lan_ip "$_tok"; then
+                    continue
+                fi
+                CUR_ACTIVE_IP="${_tok%%/*}"
+                break
+            done
+            if [ -z "$CUR_ACTIVE_IP" ]; then
+                if type _get_live_br_lan_v4_cidr >/dev/null 2>&1; then
+                    CUR_ACTIVE_IP=$(_get_live_br_lan_v4_cidr 2>/dev/null | cut -d/ -f1)
+                else
+                    CUR_ACTIVE_IP=$(ip -4 a show dev br-lan scope global primary 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)
+                    [ -n "$CUR_ACTIVE_IP" ] || CUR_ACTIVE_IP=$(ip -4 a show dev br-lan scope global 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)
+                    case "$CUR_ACTIVE_IP" in 10.0.0.254|192.168.254.1|172.30.254.1|10.254.254.1) CUR_ACTIVE_IP="" ;; esac
+                fi
+            fi
+        fi
+        BK_LAN_IP=$(uci -q get "${CFG}.backup.lan_ip" 2>/dev/null | awk '{print $1}' | cut -d/ -f1)
+        if type is_internal_mgmt_lan_ip >/dev/null 2>&1 && is_internal_mgmt_lan_ip "$BK_LAN_IP"; then
+            BK_LAN_IP=""
+        fi
         PRESERVE_UPLINK=false
         if [ "$NEW_MODE" = "router" ] || [ "$NEW_MODE" = "wisp" ]; then
-            TARGET_IP=$(uci -q get "${CFG}.backup.lan_ip" || echo "")
-            [ -n "$TARGET_IP" ] || TARGET_IP="$CUR_ACTIVE_IP"
-            [ -n "$TARGET_IP" ] || TARGET_IP="10.0.0.1"
+            if { [ "$CUR_MODE_PRE" = "router" ] || [ "$CUR_MODE_PRE" = "wisp" ]; } && [ -n "$CUR_ACTIVE_IP" ]; then
+                TARGET_IP="$CUR_ACTIVE_IP"
+            elif [ -n "$BK_LAN_IP" ]; then
+                TARGET_IP="$BK_LAN_IP"
+            elif type resolve_lan_ip_fallback >/dev/null 2>&1; then
+                TARGET_IP=$(resolve_lan_ip_fallback "")
+            else
+                TARGET_IP="${CUR_ACTIVE_IP:-10.0.0.1}"
+            fi
+            if [ "$NEW_MODE" = "router" ] && [ -f /tmp/maxnet_repeater_subnet_shifted ] && [ -n "$BK_LAN_IP" ]; then
+                TARGET_IP="$BK_LAN_IP"
+            fi
             if [ "$NEW_MODE" = "wisp" ]; then
                 W_DIS=$(uci -q get wireless.wwan.disabled || echo "0")
                 W_ACT_IP=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
                 [ "$W_DIS" != "1" ] && [ -n "$W_ACT_IP" ] && [ "$W_ACT_IP" != "null" ] && PRESERVE_UPLINK=true
             fi
         elif [ "$NEW_MODE" = "repeater" ]; then
-            CUR_MODE_PRE=$(uci -q get "${CFG}.local.mode" || echo "router")
             W_ACT_IP=$(ubus -t 2 call network.interface.wwan status 2>/dev/null | jq -r '.["ipv4-address"][0].address // empty' 2>/dev/null)
             W_DIS=$(uci -q get wireless.wwan.disabled || echo "0")
-            if { [ "$CUR_MODE_PRE" = "wisp" ] || [ "$CUR_MODE_PRE" = "repeater" ] || [ "$CUR_MODE_PRE" = "router" ]; } && [ "$W_DIS" != "1" ] && [ -n "$W_ACT_IP" ] && [ "$W_ACT_IP" != "null" ]; then
+            if { [ "$CUR_MODE_PRE" = "wisp" ] || [ "$CUR_MODE_PRE" = "repeater" ] || [ "$CUR_MODE_PRE" = "router" ]; } && \
+               [ "$W_DIS" != "1" ] && [ -n "$W_ACT_IP" ] && [ "$W_ACT_IP" != "null" ] && \
+               command -v relayd >/dev/null 2>&1; then
                 TARGET_IP="$W_ACT_IP"
                 PRESERVE_UPLINK=true
             else
-                TARGET_IP="$CUR_ACTIVE_IP"
-                [ -n "$TARGET_IP" ] || TARGET_IP=$(uci -q get "${CFG}.backup.lan_ip" || echo "10.0.0.1")
+                if [ -n "$CUR_ACTIVE_IP" ]; then
+                    TARGET_IP="$CUR_ACTIVE_IP"
+                elif [ -n "$BK_LAN_IP" ]; then
+                    TARGET_IP="$BK_LAN_IP"
+                elif type resolve_lan_ip_fallback >/dev/null 2>&1; then
+                    TARGET_IP=$(resolve_lan_ip_fallback "")
+                else
+                    TARGET_IP="${CUR_ACTIVE_IP:-10.0.0.1}"
+                fi
             fi
         fi
 

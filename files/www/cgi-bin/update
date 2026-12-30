@@ -154,41 +154,77 @@ if [ "$ACTION" = "upload" ] || [ "$ACTION" = "upload_bin" ]; then
     UPLOAD_DEST="/tmp/sysupgrade_manual.bin"
     UPLOAD_SIG="/tmp/sysupgrade_manual.sig"
     RELEASE_PUB="/etc/maxnet_release.pub"
+    # Always trust the immutable SquashFS ROM key when present so stale/overlay copies never break upgrades
+    [ -s /rom/etc/maxnet_release.pub ] && RELEASE_PUB="/rom/etc/maxnet_release.pub"
     KEEP_CFG=$(echo "$QUERY_STRING" | sed -n 's/^.*keep=\([^&]*\).*$/\1/p')
     [ -z "$KEEP_CFG" ] && KEEP_CFG="1"
-
-    # Fail closed before staging upload: require usign, embedded pubkey, and detached signature header
-    if ! command -v usign >/dev/null 2>&1 || [ ! -s "$RELEASE_PUB" ]; then
-        echo '{"status": "error", "message": "Security error: usign verifier or /etc/maxnet_release.pub is missing. Signed upload cannot be verified."}'
-        exit 0
-    fi
+    FORCE_FLASH=$(echo "$QUERY_STRING" | sed -n 's/^.*force_flash=\([^&]*\).*$/\1/p')
+    [ "$FORCE_FLASH" = "1" ] || FORCE_FLASH="0"
     SIG_B64=$(printf '%s' "${HTTP_X_MAXNET_SIGNATURE:-}" | tr -d ' \r\n\t')
+    HAVE_VALID_SIG=0
+    SKIP_SIG_VERIFY=0
+
+    # Check detached signature header before buffering up to 100 MB (allows instant Force Continue prompt)
     if [ -z "$SIG_B64" ]; then
-        echo '{"status": "error", "message": "Missing detached firmware signature (.sig). MAXNET WebUI upgrades require a valid usign signature (initial OEM/OpenWrt installs use factory.ubi/TFTP)."}'
-        exit 0
-    fi
-    case "$SIG_B64" in
-        *[!A-Za-z0-9+/=]*)
-            echo '{"status": "error", "message": "Invalid signature header encoding."}'
+        if [ "$FORCE_FLASH" = "1" ]; then
+            SKIP_SIG_VERIFY=1
+        else
+            echo '{"status": "warning", "code": "sig_missing", "can_force": true, "message": "No detached signature (.sig) selected. Add the matching .sig to verify, or click Force Continue to flash anyway (sysupgrade -T hardware check still runs)."}'
             exit 0
-            ;;
-    esac
-    if [ "${#SIG_B64}" -gt 4096 ]; then
-        echo '{"status": "error", "message": "Signature header exceeds maximum allowed size."}'
-        exit 0
-    fi
-    if command -v base64 >/dev/null 2>&1; then
-        printf '%s' "$SIG_B64" | base64 -d > "$UPLOAD_SIG" 2>/dev/null || rm -f "$UPLOAD_SIG"
-    elif command -v openssl >/dev/null 2>&1; then
-        printf '%s' "$SIG_B64" | openssl base64 -d -A > "$UPLOAD_SIG" 2>/dev/null || rm -f "$UPLOAD_SIG"
+        fi
+    elif ! command -v usign >/dev/null 2>&1 || [ ! -s "$RELEASE_PUB" ]; then
+        if [ "$FORCE_FLASH" = "1" ]; then
+            SKIP_SIG_VERIFY=1
+        else
+            echo "{\"status\": \"warning\", \"code\": \"sig_missing\", \"can_force\": true, \"message\": \"usign verifier or $RELEASE_PUB is missing. Click Force Continue to flash anyway (sysupgrade -T hardware check still runs).\"}"
+            exit 0
+        fi
     else
-        echo '{"status": "error", "message": "Base64 decoder unavailable on device."}'
-        exit 0
-    fi
-    if [ ! -s "$UPLOAD_SIG" ] || ! head -n 1 "$UPLOAD_SIG" 2>/dev/null | grep -q '^untrusted comment:'; then
-        rm -f "$UPLOAD_SIG"
-        echo '{"status": "error", "message": "Malformed detached usign signature (.sig)."}'
-        exit 0
+        case "$SIG_B64" in
+            *[!A-Za-z0-9+/=]*)
+                if [ "$FORCE_FLASH" = "1" ]; then
+                    SKIP_SIG_VERIFY=1
+                else
+                    echo '{"status": "warning", "code": "sig_mismatch", "can_force": true, "message": "Invalid signature header encoding. Click Force Continue to flash anyway."}'
+                    exit 0
+                fi
+                ;;
+        esac
+        if [ "$SKIP_SIG_VERIFY" -eq 0 ] && [ "${#SIG_B64}" -gt 4096 ]; then
+            if [ "$FORCE_FLASH" = "1" ]; then
+                SKIP_SIG_VERIFY=1
+            else
+                echo '{"status": "warning", "code": "sig_mismatch", "can_force": true, "message": "Signature header exceeds maximum allowed size. Click Force Continue to flash anyway."}'
+                exit 0
+            fi
+        fi
+        if [ "$SKIP_SIG_VERIFY" -eq 0 ]; then
+            if command -v base64 >/dev/null 2>&1; then
+                printf '%s' "$SIG_B64" | base64 -d > "$UPLOAD_SIG" 2>/dev/null || rm -f "$UPLOAD_SIG"
+            elif command -v openssl >/dev/null 2>&1; then
+                printf '%s' "$SIG_B64" | openssl base64 -d -A > "$UPLOAD_SIG" 2>/dev/null || rm -f "$UPLOAD_SIG"
+            else
+                if [ "$FORCE_FLASH" = "1" ]; then
+                    SKIP_SIG_VERIFY=1
+                else
+                    echo '{"status": "warning", "code": "sig_missing", "can_force": true, "message": "Base64 decoder unavailable on device. Click Force Continue to flash anyway."}'
+                    exit 0
+                fi
+            fi
+        fi
+        if [ "$SKIP_SIG_VERIFY" -eq 0 ]; then
+            if [ ! -s "$UPLOAD_SIG" ] || ! head -n 1 "$UPLOAD_SIG" 2>/dev/null | grep -q '^untrusted comment:'; then
+                rm -f "$UPLOAD_SIG"
+                if [ "$FORCE_FLASH" = "1" ]; then
+                    SKIP_SIG_VERIFY=1
+                else
+                    echo '{"status": "warning", "code": "sig_mismatch", "can_force": true, "message": "Malformed detached usign signature (.sig). Click Force Continue to flash anyway."}'
+                    exit 0
+                fi
+            else
+                HAVE_VALID_SIG=1
+            fi
+        fi
     fi
 
     # Pre-check /tmp space & enforce 100 MB ceiling before buffering upload
@@ -239,11 +275,18 @@ if [ "$ACTION" = "upload" ] || [ "$ACTION" = "upload_bin" ]; then
         exit 0
     fi
 
-    # Mandatory Cryptographic usign Signature Check BEFORE sysupgrade -T or flashing
-    if ! usign -V -q -p "$RELEASE_PUB" -m "$UPLOAD_DEST" -x "$UPLOAD_SIG" >/dev/null 2>&1; then
-        rm -f "$UPLOAD_DEST" "$UPLOAD_SIG"
-        echo '{"status": "error", "message": "Security error: Invalid firmware signature! Upload failed usign verification and was rejected."}'
-        exit 0
+    # Cryptographic usign Signature Check BEFORE sysupgrade -T (warns with Force Continue unless force_flash=1)
+    if [ "$HAVE_VALID_SIG" -eq 1 ] && [ "$SKIP_SIG_VERIFY" -eq 0 ]; then
+        if ! usign -V -q -p "$RELEASE_PUB" -m "$UPLOAD_DEST" -x "$UPLOAD_SIG" >/dev/null 2>&1; then
+            _loc_fp=$(usign -F -p "$RELEASE_PUB" 2>/dev/null | tr -cd '0-9a-fA-F')
+            _sig_fp=$(usign -F -x "$UPLOAD_SIG" 2>/dev/null | tr -cd '0-9a-fA-F')
+            rm -f "$UPLOAD_SIG"
+            if [ "$FORCE_FLASH" != "1" ]; then
+                rm -f "$UPLOAD_DEST"
+                echo "{\"status\": \"warning\", \"code\": \"sig_mismatch\", \"can_force\": true, \"message\": \"Security warning: Signature verification failed (local=${_loc_fp:-unknown}, sig=${_sig_fp:-unknown}). Click Force Continue to flash anyway (sysupgrade -T hardware check still runs).\"}"
+                exit 0
+            fi
+        fi
     fi
     rm -f "$UPLOAD_SIG"
 
@@ -460,13 +503,21 @@ if [ "$ACTION" = "flash" ] || [ "$ACTION" = "flash_clean" ]; then
         echo '{"status":"error","message":"Security error: Firmware URL must use HTTPS on an approved GitHub release host."}'
         exit 0
     fi
+    FORCE_FLASH=$(echo "$QUERY_STRING" | sed -n 's/^.*force_flash=\([^&]*\).*$/\1/p')
+    [ "$FORCE_FLASH" = "1" ] || FORCE_FLASH="0"
     if [ -z "$SIG_URL" ] || ! is_allowed_ota_url "$SIG_URL"; then
-        echo '{"status":"error","message":"Security error: Release manifest is missing a valid HTTPS .sig signature URL. Unsigned OTA updates are rejected."}'
-        exit 0
+        if [ "$FORCE_FLASH" != "1" ]; then
+            echo '{"status":"warning","code":"sig_missing","can_force":true,"message":"Release manifest is missing a valid HTTPS .sig signature URL. Click Force Continue to proceed anyway."}'
+            exit 0
+        fi
     fi
-    if ! command -v usign >/dev/null 2>&1 || [ ! -s /etc/maxnet_release.pub ]; then
-        echo '{"status":"error","message":"Security error: usign verifier or /etc/maxnet_release.pub is missing on router."}'
-        exit 0
+    RELEASE_PUB="/etc/maxnet_release.pub"
+    [ -s /rom/etc/maxnet_release.pub ] && RELEASE_PUB="/rom/etc/maxnet_release.pub"
+    if ! command -v usign >/dev/null 2>&1 || [ ! -s "$RELEASE_PUB" ]; then
+        if [ "$FORCE_FLASH" != "1" ]; then
+            echo "{\"status\":\"warning\",\"code\":\"sig_missing\",\"can_force\":true,\"message\":\"usign verifier or $RELEASE_PUB is missing on router. Click Force Continue to proceed anyway.\"}"
+            exit 0
+        fi
     fi
     if [ -n "$SUMS_URL" ] && ! is_allowed_ota_url "$SUMS_URL"; then
         echo '{"status":"error","message":"Security error: Release sha256sums URL outside HTTPS GitHub allowlist."}'
@@ -477,8 +528,8 @@ if [ "$ACTION" = "flash" ] || [ "$ACTION" = "flash_clean" ]; then
         exit 0
     fi
     rm -f /tmp/ota_status.json
-    MAXNET_OTA_SOURCE="manual" MAXNET_OTA_SIG_URL="$SIG_URL" MAXNET_OTA_SUMS_URL="$SUMS_URL" MAXNET_OTA_SUMS_SIG_URL="$SUMS_SIG_URL" /usr/bin/maxnet_ota_worker.sh "$ACTION" "$BIN_URL" "$EXPECTED_SUM" "$FILE_SIZE" "$LATEST_VER" "$LATEST_BUILD" "$MIN_VER" "$DEV_KEY" "$SIG_URL" </dev/null >/dev/null 2>&1 &
-    jq -cn --arg action "$ACTION" --arg target "$RESOLVED_FILE" --arg latest "$LATEST_VER" --arg channel "$ACTIVE_CHANNEL" '{status:"started",action:$action,target:$target,latest:$latest,channel:$channel,message:"Verified signed firmware upgrade started in background"}'
+    MAXNET_OTA_SOURCE="manual" MAXNET_OTA_FORCE="$FORCE_FLASH" MAXNET_OTA_SIG_URL="$SIG_URL" MAXNET_OTA_SUMS_URL="$SUMS_URL" MAXNET_OTA_SUMS_SIG_URL="$SUMS_SIG_URL" /usr/bin/maxnet_ota_worker.sh "$ACTION" "$BIN_URL" "$EXPECTED_SUM" "$FILE_SIZE" "$LATEST_VER" "$LATEST_BUILD" "$MIN_VER" "$DEV_KEY" "$SIG_URL" </dev/null >/dev/null 2>&1 &
+    jq -cn --arg action "$ACTION" --arg target "$RESOLVED_FILE" --arg latest "$LATEST_VER" --arg channel "$ACTIVE_CHANNEL" --argjson forced "$([ "$FORCE_FLASH" = "1" ] && echo true || echo false)" '{status:"started",action:$action,target:$target,latest:$latest,channel:$channel,forced:$forced,message:(if $forced then "Firmware upgrade started in background (Force Continue)" else "Verified signed firmware upgrade started in background" end)}'
     exit 0
 fi
 
@@ -553,7 +604,8 @@ jq -n \
         url: $url,
         sig_url: $sig_url,
         sig_key_fp: $sig_key_fp,
-        signature_required: true,
+        signature_required: false,
+        signature_forceable: true,
         signature_present: ($sig_url != ""),
         sha256: $sha256,
         min_supported_version: $min_ver,

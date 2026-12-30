@@ -70,6 +70,8 @@ type ipv4RepeaterManager struct {
 	lastGwCheckAt       time.Time
 	lastGwRenewAt       time.Time
 	gwFailCount         int
+	lastGwBounceAt      time.Time
+	gwBounceFailCount   int
 	lastV6CheckAt       time.Time
 	lastWwan6KickAt     time.Time
 	wwan6KickCount      int
@@ -180,7 +182,7 @@ func openRawIPv4Socket(ifIndex int, filter []bpfInsn) (int, error) {
 	if err != nil {
 		return -1, err
 	}
-	_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 2, Usec: 0})
+	_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 0, Usec: 250000})
 	if err := attachBPFFilter(fd, filter); err != nil {
 		_ = syscall.Close(fd)
 		return -1, err
@@ -401,18 +403,18 @@ func (m *ipv4RepeaterManager) stopListeners() {
 		close(m.stopCh)
 		m.stopCh = nil
 	}
+	// Wait for raw-socket reader/sender goroutines to exit before closing FDs so FD reuse cannot race.
+	m.wg.Wait()
 	m.brMu.Lock()
-	oldBr := m.brFD
-	m.brFD = -1
-	if oldBr >= 0 {
-		_ = syscall.Close(oldBr)
+	if m.brFD >= 0 {
+		_ = syscall.Close(m.brFD)
+		m.brFD = -1
 	}
 	m.brMu.Unlock()
 	if m.staFD >= 0 {
 		_ = syscall.Close(m.staFD)
 		m.staFD = -1
 	}
-	m.wg.Wait()
 	m.activeKey = ""
 }
 
@@ -571,8 +573,12 @@ func (m *ipv4RepeaterManager) rescueUpstreamUnicastReplies(staFD, brFD, brIdx in
 			copy(out[6:12], brMAC)
 		}
 		m.brMu.RLock()
-		if m.brFD == brFD && brFD >= 0 {
-			_ = syscall.Sendto(brFD, out, 0, outSA)
+		select {
+		case <-stopCh:
+		default:
+			if m.brFD == brFD && brFD >= 0 {
+				_ = syscall.Sendto(brFD, out, 0, outSA)
+			}
 		}
 		m.brMu.RUnlock()
 	}
@@ -781,13 +787,6 @@ func (m *ipv4RepeaterManager) ensureDropbearReachable(mode string) {
 		secMod = st.ModTime().UnixNano()
 	}
 	effectiveMode := mode
-	allowRepeaterWildcardSSH := false
-	if mode == "repeater" {
-		allowRepeaterWildcardSSH = isRepeaterPairedRFC1918LAN()
-		if !allowRepeaterWildcardSSH {
-			effectiveMode = "lan_scoped"
-		}
-	}
 	curSig := fmt.Sprintf("%s|%t|%d|%d", effectiveMode, sshEnabled, dbMod, secMod)
 
 	rawTCPBytes, _ := os.ReadFile("/proc/net/tcp")
@@ -870,9 +869,9 @@ func (m *ipv4RepeaterManager) ensureDropbearReachable(mode string) {
 			_ = runCmdTimeout(3*time.Second, "uci", "-q", "set", "dropbear."+sec+".enable=1")
 			changed = true
 		}
-		if mode == "repeater" && allowRepeaterWildcardSSH {
-			// Only strip Dropbear Interface restriction when paired to a trusted RFC1918 LAN controller;
-			// fw4 RFC1918-only guards block untrusted upstream traffic. Never strip on unpaired/non-RFC1918 hotspots.
+		if mode == "repeater" {
+			// Match operation_mode.sh / net_helpers.sh: always clear Interface/DirectInterface in repeater mode
+			// so Dropbear never thrash-restarts every 15s on unpaired repeaters.
 			if val, err := outputCmdTimeout(3*time.Second, "uci", "-q", "get", "dropbear."+sec+".Interface"); err == nil && strings.TrimSpace(string(val)) != "" {
 				_ = runCmdTimeout(3*time.Second, "uci", "-q", "delete", "dropbear."+sec+".Interface")
 				changed = true
@@ -989,7 +988,7 @@ func (m *ipv4RepeaterManager) ensureRepeaterUpstreamChannel() {
 			if liveCh > 0 {
 				chStr := strconv.Itoa(liveCh)
 				needReload := false
-				if curUCICh := uciGet("wireless." + wwanDev + ".channel"); curUCICh != chStr {
+				if curUCICh := uciGet("wireless." + wwanDev + ".channel"); curUCICh != "" && curUCICh != "auto" && curUCICh != chStr {
 					_ = runCmdTimeout(3*time.Second, "uci", "-q", "set", "wireless."+wwanDev+".channel="+chStr)
 					_ = runCmdTimeout(5*time.Second, "uci", "-q", "commit", "wireless")
 				}
@@ -1046,7 +1045,7 @@ func (m *ipv4RepeaterManager) ensureRepeaterUpstreamChannel() {
 	}
 	m.chanScanFailCount = 0
 	chStr := strconv.Itoa(newCh)
-	if curUCICh := uciGet("wireless." + wwanDev + ".channel"); curUCICh != chStr {
+	if curUCICh := uciGet("wireless." + wwanDev + ".channel"); curUCICh != "auto" && curUCICh != chStr {
 		_ = runCmdTimeout(3*time.Second, "uci", "-q", "set", "wireless."+wwanDev+".channel="+chStr)
 		_ = runCmdTimeout(5*time.Second, "uci", "-q", "commit", "wireless")
 		_ = runCmdTimeout(15*time.Second, "/sbin/wifi", "reload", wwanDev)
@@ -1171,11 +1170,13 @@ func (m *ipv4RepeaterManager) ensureRepeaterGatewayReachable(staName, wIP string
 	}
 	if err := runCmdTimeout(3*time.Second, "ping", "-c", "1", "-W", "1", "-I", staName, gw); err == nil {
 		m.gwFailCount = 0
+		m.gwBounceFailCount = 0
 		return
 	}
 	// If ICMP was blocked by upstream firewall, confirm whether L2 ARP still resolves gateway MAC.
 	if neighOut, err := outputCmdTimeout(3*time.Second, "ip", "-4", "neigh", "show", "to", gw, "dev", staName); err == nil && hasReachableNeighEntry(string(neighOut)) {
 		m.gwFailCount = 0
+		m.gwBounceFailCount = 0
 		return
 	}
 
@@ -1184,6 +1185,9 @@ func (m *ipv4RepeaterManager) ensureRepeaterGatewayReachable(staName, wIP string
 		return
 	}
 	m.gwFailCount = 0
+	if uciGet("network.wwan.proto") == "static" {
+		return
+	}
 	m.lastGwRenewAt = time.Now()
 
 	pidFile := "/var/run/udhcpc-" + staName + ".pid"
@@ -1195,6 +1199,16 @@ func (m *ipv4RepeaterManager) ensureRepeaterGatewayReachable(staName, wIP string
 			return
 		}
 	}
+	shift := m.gwBounceFailCount
+	if shift > 3 {
+		shift = 3
+	}
+	bounceCooldown := (30 * time.Second) << shift
+	if time.Since(m.lastGwBounceAt) < bounceCooldown {
+		return
+	}
+	m.lastGwBounceAt = time.Now()
+	m.gwBounceFailCount++
 	_ = runCmdTimeout(10*time.Second, "/sbin/ifup", "wwan")
 }
 

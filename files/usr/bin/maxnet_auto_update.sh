@@ -201,8 +201,11 @@ if [ -z "$SIG_URL" ] || ! is_allowed_ota_url "$SIG_URL"; then
     logger -t maxnet_auto_update "Skipping unsigned or invalid-sig auto-update v${LATEST_VER} (b${LATEST_BUILD}): valid HTTPS .sig URL required."
     exit 0
 fi
-if ! command -v usign >/dev/null 2>&1 || [ ! -s /etc/maxnet_release.pub ]; then
-    logger -t maxnet_auto_update "Skipping auto-update v${LATEST_VER} (b${LATEST_BUILD}): usign verifier or /etc/maxnet_release.pub missing."
+RELEASE_PUB="/etc/maxnet_release.pub"
+# Always trust the immutable SquashFS ROM key when present so stale/overlay copies never break OTA
+[ -s /rom/etc/maxnet_release.pub ] && RELEASE_PUB="/rom/etc/maxnet_release.pub"
+if ! command -v usign >/dev/null 2>&1 || [ ! -s "$RELEASE_PUB" ]; then
+    logger -t maxnet_auto_update "Skipping auto-update v${LATEST_VER} (b${LATEST_BUILD}): usign verifier or $RELEASE_PUB missing."
     exit 0
 fi
 if [ -n "$SUMS_URL" ] && ! is_allowed_ota_url "$SUMS_URL"; then

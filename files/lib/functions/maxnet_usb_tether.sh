@@ -19,17 +19,19 @@ usb_tether_find_dev_dir() {
             [ "$_s" = "$_ser" ] && { printf '%s' "$_d"; return 0; }
         fi
     done
-    # Fallback: match single attached smartphone gadget if serial not provided
+    # Fallback: match single attached smartphone gadget if serial not provided (restrict e0 to RNDIS e0/01/03, never BT e0/01/01)
+    local _cls _sub _pro
     for _d in /sys/bus/usb/devices/*; do
         [ -d "$_d" ] || continue
         for _if in "$_d"/*:*/bInterfaceClass; do
             [ -r "$_if" ] || continue
-            case "$(usb_tether_sys_val "$_if" "")" in
-                02|e0)
-                    printf '%s' "$_d"
-                    return 0
-                    ;;
-            esac
+            _cls=$(usb_tether_sys_val "$_if" "")
+            _sub=$(usb_tether_sys_val "${_if%/*}/bInterfaceSubClass" "")
+            _pro=$(usb_tether_sys_val "${_if%/*}/bInterfaceProtocol" "")
+            if [ "$_cls" = "02" ] || { [ "$_cls" = "e0" ] && [ "$_sub" = "01" ] && [ "$_pro" = "03" ]; }; then
+                printf '%s' "$_d"
+                return 0
+            fi
         done
     done
     return 1
@@ -133,7 +135,7 @@ usb_tether_prepare_android_ncm() {
     local _ser="$1" _ncm_profile="$2" _cur_force _safe_ser
     [ "$_ncm_profile" = "samsung_force" ] || return 0
     _safe_ser=$(printf '%s' "$_ser" | tr -cd 'A-Za-z0-9.:_-')
-    case "$_safe_ser" in ''|-*) _safe_ser="default" ;; esac
+    case "$_safe_ser" in ''|-*|default) return 1 ;; esac
     _cur_force=$(timeout 3 adb -s "$_safe_ser" shell settings get global tether_force_usb_functions 2>/dev/null | tr -d '\r\n ')
     if [ "$_cur_force" != "1" ]; then
         timeout 4 adb -s "$_safe_ser" shell settings put global tether_force_usb_functions 1 >/dev/null 2>&1 || return 1
@@ -145,7 +147,7 @@ usb_tether_prepare_android_ncm() {
 usb_tether_clear_forced_ncm() {
     local _ser="$1" _safe_ser
     _safe_ser=$(printf '%s' "$_ser" | tr -cd 'A-Za-z0-9.:_-')
-    case "$_safe_ser" in ''|-*) _safe_ser="default" ;; esac
+    case "$_safe_ser" in ''|-*|default) return 0 ;; esac
     if [ -f "/tmp/usb_ncm_forced_${_safe_ser}" ]; then
         timeout 4 adb -s "$_safe_ser" shell settings delete global tether_force_usb_functions >/dev/null 2>&1 || true
         rm -f "/tmp/usb_ncm_forced_${_safe_ser}" 2>/dev/null || true
@@ -155,7 +157,7 @@ usb_tether_clear_forced_ncm() {
 usb_tether_rollback_to_rndis() {
     local _ser="$1" _safe_ser
     _safe_ser=$(printf '%s' "$_ser" | tr -cd 'A-Za-z0-9.:_-')
-    case "$_safe_ser" in ''|-*) _safe_ser="default" ;; esac
+    case "$_safe_ser" in ''|-*|default) return 1 ;; esac
     touch "/tmp/usb_ncm_unsupported_${_safe_ser}" 2>/dev/null || true
     usb_tether_clear_forced_ncm "$_safe_ser"
     timeout 4 adb -s "$_safe_ser" shell 'svc usb setFunctions ""' >/dev/null 2>&1 || true
@@ -168,6 +170,15 @@ usb_tether_iface_section() {
     case "$1" in
         usb0) printf 'wan_usb' ;;
         usb[1-5]) printf 'wan_%s' "$1" ;;
+        ncm*|rndis*|wwan*)
+            if command -v uci >/dev/null 2>&1 && uci -q get "network.wan_${1}" >/dev/null 2>&1; then
+                printf 'wan_%s' "$1"
+            elif [ "$1" = "wwan0" ] && command -v uci >/dev/null 2>&1 && uci -q get network.wwan >/dev/null 2>&1; then
+                printf 'wwan'
+            else
+                printf 'wan_usb'
+            fi
+            ;;
         *) printf 'wan_usb' ;;
     esac
 }

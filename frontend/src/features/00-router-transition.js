@@ -554,14 +554,14 @@ async function _probeCandidate(host, proto, expectedBootId, sawOffline, startMs,
     if (!res || !res.ok) return { ok: false, reason: 'http' };
     let data = null;
     try { data = await res.json(); } catch (e) { return { ok: false, reason: 'json' }; }
-    if (!data || data.status !== 'ok') return { ok: false, reason: 'status' };
+    if (!data || (data.brand !== 'MAXNET' && data.status !== 'ok')) return { ok: false, reason: 'status' };
 
     if (sameOrigin && expectedBootId) {
+      const up = Number(data.uptime_seconds);
       if (data.boot_id) {
-        const up = Number(data.uptime_seconds);
         const rebooted = String(data.boot_id).trim() !== String(expectedBootId).trim() || (Number.isFinite(up) && up < 90);
         if (!rebooted) return { ok: false, reason: 'same_boot', stillOld: true };
-      } else if (!sawOffline && (Date.now() - startMs) < Math.max(minWaitMs + 6000, 20000)) {
+      } else if (!(Number.isFinite(up) && up < 90) && !sawOffline && (Date.now() - startMs) < Math.max(minWaitMs + 6000, 20000)) {
         return { ok: false, reason: 'awaiting_reboot', stillOld: true };
       }
     }
