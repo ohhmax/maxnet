@@ -53,7 +53,7 @@
 - [Build from source](#-build-from-source)
 - [Contributing](#-contributing)
 - [Licenses](#-licenses)
-- [Disclaimer](#%EF%B8%8F-disclaimer)
+- [Disclaimer](#-disclaimer)
 
 ---
 
@@ -125,7 +125,9 @@ Instead of relying on the vendor interface, MaxNet provides a custom Preact WebU
 - **Memory management:** 256 MB ZRAM using `zstd` with `lzo-rle` fallback, plus memory and conntrack tuning.
 - **USB device networking:** Multi-uplink management through `multilinkd.sh` (`fib_multipath_hash_policy=1`) and supported USB network drivers.
 - **ADB networking:** USB Android devices can be mapped to virtual addresses in the `10.200.0.1`–`10.200.0.64` range through the ADB multiplexer (`:15600`).
-- **OTA framework:** Model-specific manifests in `updates/<model>.json`, with SHA-256 checking in the runtime update worker (`maxnet_ota_worker.sh`).
+- **OTA framework:** Model-specific manifests in `updates/<model>.json`, with CI `usign` `.sig` artifact signing, HTTPS/SHA-256 checking, hardware target matching, and `sysupgrade -T` in `maxnet_ota_worker.sh` (with optional `.sig` / Force Continue override for manual cross-key upgrades and downgrades).
+- **WebUI & diagnostics:** Unified **Speed Test** (Online real-internet + Offline LAN/router, Router vs This Device, Fast vs Deep), interactive **Topology** (auto `Kbps`/`Mbps`/`Gbps` & `KB/s`/`MB/s`/`GB/s`, load-scaled wire thickness, zoom/pan persistence), **Activity Log** under Security & Controls (default **OFF**, RAM-only ring buffer, 20-row scroll pagination, CSV export), and a dedicated **About** page.
+- **Health & resilience:** Pre-auth `/cgi-bin/health` returns compact 8-field JSON (`brand`, `firmware`, `model`, `soc`, `hostname`, `mac4`, `role`, `uptime_seconds`); `maxnet_wsd` skips `/32` 464XLAT/CLAT stub routes (`464-*`) for accurate live uplink speed, preserves live `network.lan.ipaddr` across WAN mode flips, and serves simplified MaxNet-themed `403`/`404` pages (blocking `/cgi-bin/` directory access).
 
 Feature availability depends on the router model, hardware, connected devices, and firmware build.
 
@@ -442,8 +444,8 @@ Fresh installation defaults are designed for initial onboarding, not for a perma
 | **High** | Web terminal | `ttyd` listens on `@lan:7681` with `/bin/login -f root` behind MaxNet daemon token checks | Disable it if it is not needed |
 | **High** | DuFS / Samba | Storage credentials are generated and stored in configuration files; Samba share configuration uses `force_root` | Change storage credentials and avoid sharing on untrusted LANs |
 | **High** | ADB keys | The WebUI has an authenticated action (`export_keys`) that exports `/root/.android/adbkey` | Restrict administrator access and rotate keys if sessions are shared |
-| **Medium** | TLS / cookies | Per-device self-signed RSA-2048 certificate; `maxnet_token` cookie uses `SameSite=Lax` without `HttpOnly`/`Secure` | Verify certificate fingerprints and keep access on trusted LAN/VPN |
-| **High** | OTA verification | Runtime updater enforces HTTPS, SHA-256 checksums, hardware target match, and `sysupgrade -T` (no detached signature files); manual `.bin` upload checks size and `sysupgrade -T` only | Verify image hashes independently before flashing |
+| **Medium** | TLS / cookies | Per-device self-signed RSA-2048 certificate; `maxnet_token` and storage session cookies use `HttpOnly; SameSite=Strict` (plus `Secure` over HTTPS) | Verify certificate fingerprints and keep access on trusted LAN/VPN |
+| **High** | OTA verification | CI signs release artifacts with `usign` (`.sig`); runtime updater enforces HTTPS, SHA-256 checksums, hardware target match, and `sysupgrade -T`, while allowing optional `.sig` / Force Continue override for manual cross-key flashing | Verify image hashes and `.sig` files independently before manual flashing |
 
 ### Disable the Web terminal if unused
 
@@ -467,9 +469,9 @@ uci commit ttyd
 
 The following repository-level limitations should be understood before deployment:
 
-1. **OTA signatures:** The runtime update path enforces HTTPS, SHA-256 verification, hardware model checks, and `sysupgrade -T` without detached signature files. Manual WebUI uploads validate size (>= 10 MB) and `sysupgrade -T` without an external SHA-256 manifest.
+1. **OTA signatures:** Release builds are signed with `usign` (`.sig`) in CI. The runtime updater verifies HTTPS, SHA-256 checksums, hardware model checks, and `sysupgrade -T`, and supports `.sig` verification with an optional Force Continue override for manual cross-key upgrades or downgrades.
 2. **Initial security defaults:** Clean installs start with an empty root password and open Wi-Fi until the administrator changes them.
-3. **Hardware validation:** Hardware coverage in the current test cycle is for `JIDU6911` and `JIDU6801`. The remaining 11 of 13 configured profiles (`JIDU6811`, `JIDU6711`, `JIDU6611`, `JIDU6411`, `JIDU6111`, `JIDU6101`, `JIDU6201`, `JIDU6401`, `JIDU6601`, `JIDU6701`, `JIDU6J01`) are CI/DTS-configured and gate new builds behind `beta: true, tested: false, push_update: false`.
+3. **Hardware validation & release gating:** Hardware coverage in the current test cycle is for `JIDU6911` and `JIDU6801`. `v2.2.70` remains the current public stable release; newer `v3.7.72` builds stay gated behind opt-in Beta (`beta: true, tested: false, push_update: false`) unlocked via 7-tap on the topbar **Update** title. The remaining 11 of 13 configured profiles (`JIDU6811`, `JIDU6711`, `JIDU6611`, `JIDU6411`, `JIDU6111`, `JIDU6101`, `JIDU6201`, `JIDU6401`, `JIDU6601`, `JIDU6701`, `JIDU6J01`) are CI/DTS-configured.
 4. **Regulatory country fallback:** `wifi_defaults.sh` falls back to country `US` when the country is unset (`00`). Configure the correct local regulatory country after boot.
 5. **Stale source comment:** `.github/scripts/add_device.py` contains a comment saying Wi-Fi is removed; Wi-Fi is enabled in `.github/scripts/write_config.py`.
 6. **Committed build outputs:** Compiled binaries (`files/usr/bin/dufs`, `files/usr/bin/maxnet_wsd`, `files/usr/bin/checkpass`) and compiled frontend assets (`files/www/index.html`, `files/www/assets/`) are committed directly to the repository (`files/www/dist/` is generated during build and ignored).
@@ -493,7 +495,14 @@ Install or prepare:
 ```bash
 cd frontend
 npm ci
+npm run verify
 npm run build
+```
+
+Run repository header/integrity checks from the root:
+
+```bash
+python3 scripts/check_headers.py
 ```
 
 ### Build the Go daemon
@@ -546,11 +555,11 @@ Before opening a pull request:
    go test ./...
    ```
 
-5. Build the frontend:
+5. Verify and build the frontend:
 
    ```bash
    cd frontend
-   npm run build
+   npm run verify && npm run build
    ```
 
 ### Reporting a bug

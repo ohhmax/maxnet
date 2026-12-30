@@ -313,7 +313,7 @@
             <div class="editorial-entry">
               <h3 class="entry-title">Custom Preact WebUI, Repeater &amp; VPN</h3>
               <p class="entry-text">
-                Replaces LuCI with a Preact WebUI and Go daemon (<code>maxnet_wsd</code>) for topology mapping (<code>/tmp/topology_tree.json</code>), Router/Mesh/AP/Bridge/Repeater switching (<code>relayd</code> + <code>wwan6</code> NDP relay recovery), Tailscale + Funnel, and browser terminal access.
+                Replaces LuCI with a Preact WebUI and Go daemon (<code>maxnet_wsd</code>) for interactive topology mapping (auto <code>Mbps</code>/<code>MB/s</code>, load-scaled links, zoom persistence), unified Speed Test (Online &amp; Offline), RAM-only Activity Log (default OFF), Router/Mesh/AP/Bridge/Repeater switching (<code>relayd</code> + <code>wwan6</code> NDP relay recovery), Tailscale + Funnel, compact <code>/cgi-bin/health</code> status, and browser terminal access.
               </p>
             </div>
 
@@ -327,7 +327,7 @@
             <div class="editorial-entry">
               <h3 class="entry-title">First-Boot Defaults &amp; Known Security Notes</h3>
               <p class="entry-text">
-                Clean factory flashes boot with an empty <code>root</code> password, open <code>MAXNET</code> / <code>MAXNET-5G</code> Wi-Fi, and a self-signed TLS cert for initial setup. Set a <code>root</code> password and WPA2/WPA3 key immediately after boot; note runtime OTA enforces HTTPS, SHA-256 checksums, hardware target matching, and <code>sysupgrade -T</code> (without separate detached signature files).
+                Clean factory flashes boot with an empty <code>root</code> password, open <code>MAXNET</code> / <code>MAXNET-5G</code> Wi-Fi, and a self-signed TLS cert for initial setup. Set a <code>root</code> password and WPA2/WPA3 key immediately after boot; CI signs release artifacts with <code>usign</code> (<code>.sig</code>), and runtime OTA enforces HTTPS, SHA-256 checksums, hardware target matching, and <code>sysupgrade -T</code> (with optional <code>.sig</code> / Force Continue override for manual cross-key flashing).
               </p>
             </div>
           </div>
@@ -688,7 +688,7 @@
             <div class="qa-entry">
               <div class="qa-q">Q: How do OTA updates work?</div>
               <div class="qa-a">
-                Existing MaxNet installs check per-model manifests in <code>updates/&lt;model&gt;.json</code> via WebUI Updates and verify HTTPS download, <code>sha256sum</code>, hardware board match, and <code>sysupgrade -T</code> compatibility before flashing (no separate detached signature file is used; verify manual uploads independently before flashing).
+                Existing MaxNet installs check per-model manifests in <code>updates/&lt;model&gt;.json</code> via WebUI Updates and verify HTTPS download, <code>sha256sum</code>, hardware board match, and <code>sysupgrade -T</code> compatibility before flashing. Release artifacts are signed with <code>usign</code> (<code>.sig</code>) in CI, while manual WebUI uploads support optional <code>.sig</code> verification with a Force Continue override for cross-key upgrades or downgrades.
               </div>
             </div>
           </div>
