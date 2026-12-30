@@ -17,7 +17,7 @@
 
 <br>
 
-<img src="https://img.shields.io/badge/STABLE-v2.2.70-059669?style=flat-square&labelColor=09090B" alt="Stable v2.2.70">
+<img src="https://img.shields.io/badge/STABLE-v3.7.72-059669?style=flat-square&labelColor=09090B" alt="Stable v3.7.72">
 <img src="https://img.shields.io/badge/OPENWRT-Linux%206.18-27272A?style=flat-square&labelColor=09090B" alt="OpenWrt Linux 6.18">
 
 </div>
@@ -228,7 +228,7 @@ Real measurements recorded on `10.0.0.1`.
 1. Pick your exact router model on the MaxNet Portal
 2. Connect via LAN or Wi-Fi (`MAXNET-<MAC4>`) and open `https://10.0.0.1`
 3. Set your admin password and WPA2/WPA3 Wi-Fi security
-4. Stay current with one-click stable updates (`v2.2.70`)
+4. Stay current with one-click stable updates (`v3.7.72`)
 
 </details>
 
