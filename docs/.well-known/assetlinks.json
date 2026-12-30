@@ -8,5 +8,15 @@
         "6C:00:99:47:A4:CE:68:5A:F0:87:34:80:26:1D:95:24:3D:08:51:E5:D3:8B:0A:78:C1:B7:C3:B6:DB:28:A9:84"
       ]
     }
+  },
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.maxnet.flasher",
+      "sha256_cert_fingerprints": [
+        "6C:00:99:47:A4:CE:68:5A:F0:87:34:80:26:1D:95:24:3D:08:51:E5:D3:8B:0A:78:C1:B7:C3:B6:DB:28:A9:84"
+      ]
+    }
   }
 ]
