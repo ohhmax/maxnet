@@ -48,7 +48,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="alternate icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" href="./favicon.svg">
-  <link rel="stylesheet" href="./assets/css/style.css?v=20261230-03">
+  <link rel="stylesheet" href="./assets/css/style.css?v=20261231-01">
 
   <!-- Structured Data JSON-LD for Search Engines -->
   <script type="application/ld+json">
@@ -263,56 +263,46 @@
       </div>
     </div>
 
-    <!-- SECTION 1: OVERVIEW (Clean, Minimal, Public-Facing) -->
+    <!-- SECTION 1: OVERVIEW (Simple, Mobile-First, Mirrors README) -->
     <section id="sectionWhatIs" class="tab-content active">
       <article class="about-maxnet-flow">
 
-        <!-- Hero Header -->
-        <header class="about-hero-header">
-          <span class="about-badge">COMMUNITY FIRMWARE &bull; OPENWRT (LINUX 6.18)</span>
-          <p class="about-tagline">Fast, clean firmware for Jio AirFiber IDU routers</p>
-          <p class="about-byline">Maintained by <strong>Mahendra Mali (Max)</strong></p>
-          <div class="docs-release-badges" aria-label="Release Status">
+        <!-- Hero -->
+        <header class="about-hero-header" style="align-items:center; text-align:center;">
+          <div class="overview-logo-hero">
+            <img src="./images/maxnet-logo-dark.svg" alt="MaxNet" class="overview-logo-dark" width="340" height="90">
+            <img src="./images/maxnet-logo-light.svg" alt="MaxNet" class="overview-logo-light" width="340" height="90">
+          </div>
+          <div class="docs-release-badges" style="justify-content:center;" aria-label="Release Info">
             <span class="docs-meta-pill">STABLE: v2.2.70</span>
-            <span class="docs-meta-pill">BETA: v3.7.72</span>
-            <span class="docs-meta-pill">LINUX 6.18</span>
-            <span class="docs-meta-pill">13 MODELS</span>
+            <span class="docs-meta-pill">OPENWRT: Linux 6.18</span>
           </div>
         </header>
 
+        <!-- What is MaxNet -->
         <div class="about-highlight-block">
           <p class="about-lead-para">
-            <strong>MaxNet</strong> is an unofficial community firmware built on OpenWrt (<code>Linux 6.18</code>) for Qualcomm and MediaTek Jio AirFiber IDU routers. It adds a modern Dark/Light dashboard, multi-WAN USB tethering, Android phone integration, mesh and repeater modes, VPNs, and built-in ad blocking.
+            A fast, clean community firmware built on OpenWrt (<code>Linux 6.18</code>) for Qualcomm and MediaTek Jio AirFiber IDU routers. Designed for speed, simplicity, and full control from both mobile and desktop.
           </p>
         </div>
 
-        <!-- 01: Why MaxNet is Different -->
+        <!-- 01: Highlights -->
         <div class="about-section-group">
           <div class="about-subhead-row">
             <span class="about-subhead-num">01</span>
-            <h2 class="about-section-heading">WHY MAXNET IS DIFFERENT</h2>
+            <h2 class="about-section-heading">HIGHLIGHTS</h2>
           </div>
 
-          <div class="docs-table-wrap">
-            <table class="docs-table">
-              <thead>
-                <tr>
-                  <th>Feature</th>
-                  <th>Stock Firmware</th>
-                  <th>Vanilla OpenWrt</th>
-                  <th>MaxNet</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr><td><strong>Interface</strong></td><td>Basic vendor page</td><td>Standard LuCI</td><td>Modern Dark/Light UI &amp; live topology</td></tr>
-                <tr><td><strong>Speed &amp; Latency</strong></td><td>Default settings</td><td>Manual tuning</td><td>Pre-tuned BBR, low-latency QoS &amp; Speed Test</td></tr>
-                <tr><td><strong>USB &amp; Multi-WAN</strong></td><td>Basic</td><td>Manual setup</td><td>Plug-and-play phone tethering, failover &amp; load balancing</td></tr>
-                <tr><td><strong>Phone Control</strong></td><td>None</td><td>None</td><td>Live battery, 5G signal, SMS/OTP &amp; remote ADB tools</td></tr>
-                <tr><td><strong>Modes &amp; Privacy</strong></td><td>Limited</td><td>Manual setup</td><td>Router, Mesh, Repeater, Ad Blocker, Tailscale, Cloudflare, V2Ray</td></tr>
-                <tr><td><strong>Updates &amp; Safety</strong></td><td>Forced vendor push</td><td>Manual flash</td><td>One-click OTA, config backup &amp; auto-restore guard</td></tr>
-              </tbody>
-            </table>
-          </div>
+          <ul class="simple-list-card">
+            <li><strong>Modern Dashboard:</strong> Adaptive Dark &amp; Light UI with live network topology and custom widgets</li>
+            <li><strong>Speed &amp; Low Latency:</strong> Pre-tuned BBR, CAKE QoS, and built-in online/offline Speed Test</li>
+            <li><strong>USB Multi-WAN:</strong> Plug-and-play phone tethering with failover and load balancing</li>
+            <li><strong>Phone Integration:</strong> Live battery, 5G signal, SMS/OTP viewer, and LAN ADB tools</li>
+            <li><strong>Privacy &amp; VPNs:</strong> Built-in Ad Blocker, Encrypted DNS, Tailscale, Cloudflare Tunnel, and V2Ray</li>
+            <li><strong>Mesh &amp; Modes:</strong> Router, Mesh Node, AP, Repeater, Bridge, and WISP in a few taps</li>
+            <li><strong>USB Storage:</strong> Turn any USB drive into a web cloud and Samba 4 share</li>
+            <li><strong>Smart Updates:</strong> One-click OTA updates with backups and automatic recovery guard</li>
+          </ul>
         </div>
 
         <!-- 02: Live Benchmarks -->
@@ -321,131 +311,186 @@
             <span class="about-subhead-num">02</span>
             <h2 class="about-section-heading">LIVE BENCHMARKS</h2>
           </div>
+          <p class="entry-text">Real measurements recorded on <code>10.0.0.1</code>.</p>
 
-          <div class="docs-table-wrap">
-            <table class="docs-table">
-              <thead>
-                <tr>
-                  <th>Router</th>
-                  <th>Test</th>
-                  <th>Result</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr><td><strong>JIDU6801</strong> (MediaTek)</td><td>Gateway Ping / Jitter</td><td><code>0.55 ms</code> / <code>0.10 ms</code></td></tr>
-                <tr><td><strong>JIDU6801</strong> (MediaTek)</td><td>DNS Cached / Cold</td><td><code>0.20 ms</code> / <code>67.60 ms</code> (15/15 OK)</td></tr>
-                <tr><td><strong>JIDU6801</strong> (MediaTek)</td><td>iperf3 1-Stream (DL / UL)</td><td><code>931.06</code> / <code>935.52 Mbps</code></td></tr>
-                <tr><td><strong>JIDU6801</strong> (MediaTek)</td><td>iperf3 4-Stream (DL / UL)</td><td><code>937.27</code> / <code>943.96 Mbps</code></td></tr>
-                <tr><td><strong>JIDU6801</strong> (MediaTek)</td><td>60s Sustained Soak (DL / UL)</td><td><code>924.84</code> / <code>936.10 Mbps</code></td></tr>
-                <tr><td><strong>JIDU6801</strong> (MediaTek)</td><td>Temp / Available RAM</td><td><code>34.53&deg;C</code> / <code>278.3 MB</code></td></tr>
-                <tr><td><strong>JIDU6911</strong> (Qualcomm)</td><td>Ethernet Ceiling</td><td><code>939-942 Mbps</code></td></tr>
-                <tr><td><strong>JIDU6911</strong> (Qualcomm)</td><td>Routed Phone Path (USB)</td><td><code>891.44 Mbps</code> (1P) / <code>887.43</code> DL, <code>452.65</code> UL (4P)</td></tr>
-                <tr><td><strong>JIDU6911</strong> (Qualcomm)</td><td>5 GHz Wi-Fi (HE80, Mi A3)</td><td><code>433 Mbps</code>, 0% loss, <code>8.2 ms</code></td></tr>
-                <tr><td><strong>JIDU6911</strong> (Qualcomm)</td><td>Live Jio 5G Speed Test</td><td>FAST <code>200.67 / 18.96</code> &bull; DEEP <code>292.25 / 21.29 Mbps</code></td></tr>
-              </tbody>
-            </table>
+          <div class="guide-groups-stack">
+            <details class="guide-group-accordion" open>
+              <summary class="guide-group-summary"><span>JIDU6801 &middot; MediaTek MT7986A</span><span class="guide-group-summary-meta">937 Mbps</span></summary>
+              <div class="guide-group-body">
+                <ul class="simple-list-card">
+                  <li><strong>1-Stream iperf3:</strong> <code>931.06</code> DL / <code>935.52</code> UL Mbps</li>
+                  <li><strong>4-Stream iperf3:</strong> <code>937.27</code> DL / <code>943.96</code> UL Mbps</li>
+                  <li><strong>60s Soak (4P):</strong> <code>924.84</code> DL / <code>936.10</code> UL Mbps</li>
+                  <li><strong>Gateway Ping / Jitter:</strong> <code>0.55 ms</code> / <code>0.10 ms</code></li>
+                  <li><strong>DNS Cached / Cold:</strong> <code>0.20 ms</code> / <code>67.60 ms</code> (15/15 OK)</li>
+                  <li><strong>Thermals / Avail RAM:</strong> <code>34.53&deg;C</code> avg / <code>278.3 MB</code> avg</li>
+                </ul>
+              </div>
+            </details>
+
+            <details class="guide-group-accordion">
+              <summary class="guide-group-summary"><span>JIDU6911 &middot; Qualcomm IPQ9574</span><span class="guide-group-summary-meta">942 Mbps</span></summary>
+              <div class="guide-group-body">
+                <ul class="simple-list-card">
+                  <li><strong>Ethernet Ceiling:</strong> <code>939-942 Mbps</code></li>
+                  <li><strong>Routed Phone (USB):</strong> <code>891.44 Mbps</code> (1P) / <code>887.43</code> DL, <code>452.65</code> UL (4P)</li>
+                  <li><strong>5 GHz Wi-Fi (HE80, Mi A3):</strong> <code>433 Mbps</code>, 0% loss, <code>8.2 ms</code> avg</li>
+                  <li><strong>Live Jio 5G Speed Test:</strong> FAST <code>200.67 / 18.96</code> &middot; DEEP <code>292.25 / 21.29 Mbps</code></li>
+                </ul>
+              </div>
+            </details>
           </div>
         </div>
 
-        <!-- 03: Screenshots (Folded) -->
+        <!-- 03: Preview (Dark & Light) -->
         <div class="about-section-group">
           <div class="about-subhead-row">
             <span class="about-subhead-num">03</span>
-            <h2 class="about-section-heading">SCREENSHOTS</h2>
+            <h2 class="about-section-heading">PREVIEW</h2>
           </div>
 
-          <details class="showcase-accordion">
-            <summary class="showcase-accordion-summary">
-              <div class="showcase-summary-left">
-                <svg class="showcase-summary-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
-                <div class="showcase-summary-text">
-                  <span class="showcase-summary-title">WebUI Preview (Dark &amp; Light)</span>
-                  <span class="showcase-summary-sub">Follows site Light/Dark toggle</span>
+          <div class="guide-groups-stack">
+            <details class="showcase-accordion">
+              <summary class="showcase-accordion-summary">
+                <div class="showcase-summary-left">
+                  <svg class="showcase-summary-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+                  <div class="showcase-summary-text">
+                    <span class="showcase-summary-title">Core Screens</span>
+                    <span class="showcase-summary-sub">Follows site Dark/Light toggle</span>
+                  </div>
+                </div>
+                <div class="showcase-summary-right">
+                  <span class="showcase-count-pill">6</span>
+                  <svg class="showcase-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </div>
+              </summary>
+              <div class="showcase-accordion-body">
+                <div class="desktop-showcase-single">
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/desktop_dark.png" data-dark="./images/desktop_dark.png" data-light="./images/desktop_light.png" alt="Topology" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Topology</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/settings_hub_dark.png" data-dark="./images/settings_hub_dark.png" data-light="./images/settings_hub_light.png" alt="Settings Hub" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Settings Hub</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/speed_test_dark.png" data-dark="./images/speed_test_dark.png" data-light="./images/speed_test_light.png" alt="Speed Test" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Speed Test</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/gaming_qos_dark.png" data-dark="./images/gaming_qos_dark.png" data-light="./images/gaming_qos_light.png" alt="Gaming and QoS" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Gaming &amp; QoS</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/adblock_dark.png" data-dark="./images/adblock_dark.png" data-light="./images/adblock_light.png" alt="Ad Blocker" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Ad Blocker</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/about_dark.png" data-dark="./images/about_dark.png" data-light="./images/about_light.png" alt="About" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">About</h3></div></article>
                 </div>
               </div>
-              <div class="showcase-summary-right">
-                <span class="showcase-count-pill">16 PAIRS</span>
-                <svg class="showcase-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
-              </div>
-            </summary>
+            </details>
 
-            <div class="showcase-accordion-body">
-              <div class="desktop-showcase-container">
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/desktop_dark.png" data-dark="./images/desktop_dark.png" data-light="./images/desktop_light.png" alt="Topology" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Topology</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/settings_hub_dark.png" data-dark="./images/settings_hub_dark.png" data-light="./images/settings_hub_light.png" alt="Settings Hub" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Settings Hub</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/speed_test_dark.png" data-dark="./images/speed_test_dark.png" data-light="./images/speed_test_light.png" alt="Speed Test" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Speed Test</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/activity_log_dark.png" data-dark="./images/activity_log_dark.png" data-light="./images/activity_log_light.png" alt="Activity Log" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Activity Log</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/about_dark.png" data-dark="./images/about_dark.png" data-light="./images/about_light.png" alt="About" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">About</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/firmware_upgrade_dark.png" data-dark="./images/firmware_upgrade_dark.png" data-light="./images/firmware_upgrade_light.png" alt="Update" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Update</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/gaming_qos_dark.png" data-dark="./images/gaming_qos_dark.png" data-light="./images/gaming_qos_light.png" alt="Gaming and QoS" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Gaming &amp; QoS</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/adblock_dark.png" data-dark="./images/adblock_dark.png" data-light="./images/adblock_light.png" alt="Ad Blocker" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Ad Blocker</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/daypart_dark.png" data-dark="./images/daypart_dark.png" data-light="./images/daypart_light.png" alt="Traffic Rules" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Traffic Rules</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/usb_wan_dark.png" data-dark="./images/usb_wan_dark.png" data-light="./images/usb_wan_light.png" alt="USB Multi-WAN" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">USB Multi-WAN</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/adb_device_dark.png" data-dark="./images/adb_device_dark.png" data-light="./images/adb_device_light.png" alt="ADB Devices" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">ADB Devices</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/wifi_settings_dark.png" data-dark="./images/wifi_settings_dark.png" data-light="./images/wifi_settings_light.png" alt="Wi-Fi Settings" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">Wi-Fi Settings</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/tailscale_dark.png" data-dark="./images/tailscale_dark.png" data-light="./images/tailscale_light.png" alt="Tailscale" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">Tailscale</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/smb_storage_dark.png" data-dark="./images/smb_storage_dark.png" data-light="./images/smb_storage_light.png" alt="USB Storage" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">USB Storage</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/terminal_dark.png" data-dark="./images/terminal_dark.png" data-light="./images/terminal_light.png" alt="Web Terminal" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">Web Terminal</h3></div></article>
-                <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/hardware_gestures_dark.png" data-dark="./images/hardware_gestures_dark.png" data-light="./images/hardware_gestures_light.png" alt="Hardware and LEDs" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">Hardware &amp; LEDs</h3></div></article>
+            <details class="showcase-accordion">
+              <summary class="showcase-accordion-summary">
+                <div class="showcase-summary-left">
+                  <svg class="showcase-summary-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+                  <div class="showcase-summary-text">
+                    <span class="showcase-summary-title">More Screens</span>
+                    <span class="showcase-summary-sub">Rules, Logs, USB WAN, ADB, Wi-Fi, VPN, Storage, Terminal</span>
+                  </div>
+                </div>
+                <div class="showcase-summary-right">
+                  <span class="showcase-count-pill">10</span>
+                  <svg class="showcase-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </div>
+              </summary>
+              <div class="showcase-accordion-body">
+                <div class="desktop-showcase-single">
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/daypart_dark.png" data-dark="./images/daypart_dark.png" data-light="./images/daypart_light.png" alt="Traffic Rules" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Traffic Rules</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/activity_log_dark.png" data-dark="./images/activity_log_dark.png" data-light="./images/activity_log_light.png" alt="Activity Log" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Activity Log</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/usb_wan_dark.png" data-dark="./images/usb_wan_dark.png" data-light="./images/usb_wan_light.png" alt="USB Multi-WAN" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">USB Multi-WAN</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/adb_device_dark.png" data-dark="./images/adb_device_dark.png" data-light="./images/adb_device_light.png" alt="ADB Devices" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">ADB Devices</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/wifi_settings_dark.png" data-dark="./images/wifi_settings_dark.png" data-light="./images/wifi_settings_light.png" alt="Wi-Fi Settings" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">Wi-Fi Settings</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/tailscale_dark.png" data-dark="./images/tailscale_dark.png" data-light="./images/tailscale_light.png" alt="Tailscale" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">Tailscale</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/smb_storage_dark.png" data-dark="./images/smb_storage_dark.png" data-light="./images/smb_storage_light.png" alt="USB Storage" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">USB Storage</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/terminal_dark.png" data-dark="./images/terminal_dark.png" data-light="./images/terminal_light.png" alt="Web Terminal" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">Web Terminal</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/firmware_upgrade_dark.png" data-dark="./images/firmware_upgrade_dark.png" data-light="./images/firmware_upgrade_light.png" alt="Update" class="desktop-screen-img" loading="lazy" width="1280" height="760"></div><div class="desktop-screen-details"><h3 class="details-title">Update</h3></div></article>
+                  <article class="desktop-showcase-panel"><div class="desktop-window-canvas"><img src="./images/hardware_gestures_dark.png" data-dark="./images/hardware_gestures_dark.png" data-light="./images/hardware_gestures_light.png" alt="Hardware and LEDs" class="desktop-screen-img" loading="lazy" width="1280" height="720"></div><div class="desktop-screen-details"><h3 class="details-title">Hardware &amp; LEDs</h3></div></article>
+                </div>
               </div>
-            </div>
-          </details>
+            </details>
+          </div>
         </div>
 
-        <!-- 04: Settings & Supported Models (Folded) -->
+        <!-- 04: Quick Info -->
         <div class="about-section-group">
           <div class="about-subhead-row">
             <span class="about-subhead-num">04</span>
-            <h2 class="about-section-heading">DETAILS</h2>
+            <h2 class="about-section-heading">QUICK INFO</h2>
           </div>
 
           <div class="guide-groups-stack">
             <details class="guide-group-accordion">
-              <summary class="guide-group-summary"><span>Settings Guide</span><span class="guide-group-summary-meta">10 Groups</span></summary>
+              <summary class="guide-group-summary"><span>Supported Models</span><span class="guide-group-summary-meta">13</span></summary>
               <div class="guide-group-body">
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Group</th><th>What You Can Control</th></tr></thead>
-                    <tbody>
-                      <tr><td><strong>Home Screen</strong></td><td>Switch between Live Topology and Custom Widgets; toggle <code>Mbps</code> / <code>MB/s</code> and layers</td></tr>
-                      <tr><td><strong>Network &amp; Internet</strong></td><td>Operation Mode (Router, Mesh, AP, Repeater, Bridge, WISP), LAN/WAN, Encrypted DNS, USB Tethering, PPPoE, Gaming QoS</td></tr>
-                      <tr><td><strong>Wireless &amp; Devices</strong></td><td>Dual-band Wi-Fi 6 settings, Connected Device Manager, Android ADB phone dashboard</td></tr>
-                      <tr><td><strong>Monitoring</strong></td><td>Live traffic analytics, Device thermals, Performance monitor, LED quiet hours &amp; button gestures</td></tr>
-                      <tr><td><strong>VPN &amp; Remote</strong></td><td>Tailscale (+ Funnel), Cloudflare Tunnel, V2Ray proxy &amp; subscriptions</td></tr>
-                      <tr><td><strong>Security &amp; Controls</strong></td><td>Admin password, HTTPS, Firewall, Ad Blocker, Traffic Rules (quotas &amp; schedules), Activity Log (off by default)</td></tr>
-                      <tr><td><strong>Storage &amp; Software</strong></td><td>USB NAS (Web Cloud + Samba 4), Service Manager, Package Manager</td></tr>
-                      <tr><td><strong>Alerts &amp; Theme</strong></td><td>In-app inbox, Telegram / Discord / ntfy webhooks, Event triggers, Dark/Light/Lite UI options</td></tr>
-                      <tr><td><strong>System</strong></td><td>Time &amp; NTP, Speed Test &amp; Diagnostics, Logs, Web Terminal, Updates, Backup/Reset, Help, About</td></tr>
-                      <tr><td><strong>Session</strong></td><td>View and revoke active logins, Sign out</td></tr>
-                    </tbody>
-                  </table>
-                </div>
+                <ul class="simple-list-card">
+                  <li><strong>Qualcomm:</strong> <code>JIDU6911</code>, <code>JIDU6811</code>, <code>JIDU6711</code>, <code>JIDU6611</code>, <code>JIDU6411</code>, <code>JIDU6111</code></li>
+                  <li><strong>MediaTek:</strong> <code>JIDU6801</code>, <code>JIDU6401</code>, <code>JIDU6101</code>, <code>JIDU6J01</code> (<code>6601</code> / <code>6701</code> / <code>6201</code>)</li>
+                </ul>
               </div>
             </details>
 
             <details class="guide-group-accordion">
-              <summary class="guide-group-summary"><span>Supported Models</span><span class="guide-group-summary-meta">13 Profiles</span></summary>
+              <summary class="guide-group-summary"><span>Settings Groups</span><span class="guide-group-summary-meta">10</span></summary>
               <div class="guide-group-body">
-                <div class="docs-table-wrap">
-                  <table class="docs-table">
-                    <thead><tr><th>Status</th><th>Models</th><th>Platform</th></tr></thead>
-                    <tbody>
-                      <tr><td><strong>Tested</strong></td><td><code>JIDU6911</code></td><td>Qualcomm <code>IPQ95xx</code></td></tr>
-                      <tr><td><strong>Tested</strong></td><td><code>JIDU6801</code></td><td>MediaTek <code>MT7986A</code></td></tr>
-                      <tr><td><strong>Community Profiles</strong></td><td><code>JIDU6811</code>, <code>6711</code>, <code>6611</code>, <code>6411</code>, <code>6111</code></td><td>Qualcomm <code>IPQ95xx</code></td></tr>
-                      <tr><td><strong>Community Profiles</strong></td><td><code>JIDU6101</code>, <code>6401</code>, <code>6J01</code> (<code>6601/6701/6201</code>)</td><td>MediaTek <code>MT7986A</code></td></tr>
-                    </tbody>
-                  </table>
-                </div>
+                <ul class="simple-list-card">
+                  <li><strong>1. Home Screen</strong> &middot; Topology, Widgets, <code>Mbps</code> / <code>MB/s</code> toggle</li>
+                  <li><strong>2. Network &amp; Internet</strong> &middot; Modes, LAN/WAN, DNS, USB Tethering, PPPoE, QoS</li>
+                  <li><strong>3. Wireless &amp; Devices</strong> &middot; Wi-Fi 6, Device Manager, ADB Devices</li>
+                  <li><strong>4. Monitoring</strong> &middot; Live Traffic, Thermals, Perf Monitor, LEDs &amp; Buttons</li>
+                  <li><strong>5. VPN &amp; Remote</strong> &middot; Tailscale, Cloudflare, V2Ray</li>
+                  <li><strong>6. Security &amp; Controls</strong> &middot; Password, HTTPS, Firewall, Ad Blocker, Traffic Rules, Activity Log</li>
+                  <li><strong>7. Storage &amp; Software</strong> &middot; USB Storage, Services, Packages</li>
+                  <li><strong>8. Alerts &amp; Theme</strong> &middot; Notifications, Webhooks, Triggers, Dark/Light/Lite UI</li>
+                  <li><strong>9. System</strong> &middot; Time, Diagnostics, Logs, Terminal, Update, Backup, Help, About</li>
+                  <li><strong>10. Session</strong> &middot; Active logins &amp; Sign out</li>
+                </ul>
+              </div>
+            </details>
+
+            <details class="guide-group-accordion">
+              <summary class="guide-group-summary"><span>Getting Started</span><span class="guide-group-summary-meta">4 Steps</span></summary>
+              <div class="guide-group-body">
+                <ul class="simple-list-card">
+                  <li><strong>1.</strong> Pick your exact router model in the Firmware tab</li>
+                  <li><strong>2.</strong> Connect via LAN or Wi-Fi (<code>MAXNET-&lt;MAC4&gt;</code>) and open <code>https://10.0.0.1</code></li>
+                  <li><strong>3.</strong> Set your admin password and WPA2/WPA3 Wi-Fi security</li>
+                  <li><strong>4.</strong> Stay current with one-click stable updates (<code>v2.2.70</code>)</li>
+                </ul>
+              </div>
+            </details>
+
+            <details class="guide-group-accordion">
+              <summary class="guide-group-summary"><span>Credits &amp; License</span><span class="guide-group-summary-meta">MIT / GPL-2.0</span></summary>
+              <div class="guide-group-body">
+                <p class="entry-text" style="margin-top:12px;">
+                  MaxNet is an independent community project based on OpenWrt, not affiliated with Jio, Reliance, or OpenWrt. Original MaxNet work &copy; 2026 Mahendra Mali (Max) under MIT; OpenWrt and kernel components follow upstream licenses (GPL-2.0 / upstream).
+                </p>
               </div>
             </details>
           </div>
         </div>
 
-        <!-- 05: Disclaimer -->
+        <!-- 05: Help & Support (Dignified, 1-Tap Copy UPI) -->
         <div class="about-section-group">
-          <div class="disclaimer-callout-box">
-            <strong>Disclaimer:</strong> MaxNet is an independent community project based on OpenWrt. Not affiliated with, endorsed by, or supported by Jio, Reliance, or OpenWrt. Use at your own risk. Original MaxNet work &copy; 2026 Mahendra Mali (Max) under MIT; OpenWrt components keep upstream licenses.
+          <div class="about-subhead-row">
+            <span class="about-subhead-num">05</span>
+            <h2 class="about-section-heading">HELP &amp; SUPPORT</h2>
+          </div>
+
+          <div class="support-upi-card">
+            <p>
+              MaxNet is built and maintained independently on real test routers. If it powers your network or saves you time, your contribution directly funds testing hardware, server costs, and future releases.
+            </p>
+            <div>
+              <span class="support-upi-label">UPI (tap copy)</span>
+              <div class="cmd-box-3d" style="margin-top:6px;">
+                <code>9824584454@ybl</code>
+                <button type="button" class="cmd-copy-3d" onclick="copySnippet(this)" aria-label="Copy UPI ID">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                  <span>Copy</span>
+                </button>
+              </div>
+            </div>
+            <div class="support-links-inline">
+              <a href="https://t.me/the_max_lab" target="_blank" rel="noopener" class="support-pill-link">Telegram @the_max_lab</a>
+            </div>
           </div>
         </div>
 
@@ -545,6 +590,6 @@
     </div>
   </dialog>
 
-  <script src="./assets/js/app.js?v=20261230-03"></script>
+  <script src="./assets/js/app.js?v=20261231-01"></script>
 </body>
 </html>

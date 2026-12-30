@@ -3535,3 +3535,118 @@ button.btn-3d:disabled svg {
   color: var(--text-main);
   margin-top: 8px;
 }
+
+/* ==================== SIMPLE MOBILE-FIRST OVERVIEW & SUPPORT ==================== */
+.simple-list-card {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+}
+
+.simple-list-card li {
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.simple-list-card li strong {
+  color: var(--text-main);
+}
+
+.simple-list-card li code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-recessed);
+  border: 1px solid var(--border);
+  color: var(--text-main);
+}
+
+.guide-group-body .simple-list-card {
+  margin-top: 12px;
+}
+
+.support-upi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border-radius: 14px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+}
+
+.support-upi-card p {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.support-upi-label {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.support-links-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.support-pill-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-recessed);
+  color: var(--text-main);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+}
+
+.support-pill-link:hover {
+  border-color: var(--border-focus);
+}
+
+.desktop-showcase-single {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.overview-logo-hero {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 4px;
+}
+
+.overview-logo-hero img {
+  width: 100%;
+  max-width: 340px;
+  height: auto;
+  display: block;
+}
+
+[data-theme="dark"] .overview-logo-light,
+[data-theme="light"] .overview-logo-dark {
+  display: none !important;
+}
