@@ -17,10 +17,6 @@
 
 <br>
 
-<img src="https://img.shields.io/badge/SUPPORT%20UPI-9824584454%40ybl-059669?style=flat-square&labelColor=09090B" alt="Support UPI 9824584454@ybl">
-
-<br>
-
 <img src="https://img.shields.io/badge/STABLE-v2.2.70-059669?style=flat-square&labelColor=09090B" alt="Stable v2.2.70">
 <img src="https://img.shields.io/badge/OPENWRT-Linux%206.18-27272A?style=flat-square&labelColor=09090B" alt="OpenWrt Linux 6.18">
 
@@ -244,8 +240,21 @@ MaxNet is an independent community project based on OpenWrt, not affiliated with
 
 </details>
 
+### Help &amp; Support
+
+MaxNet is built and maintained independently on real test routers. If it powers your network or saves you time, your contribution directly funds testing hardware, server costs, and future releases.
+
+**UPI** (tap to copy)
+
+```text
+9824584454@ybl
+```
+
+- **Community &amp; Help:** [Telegram `@the_max_lab`](https://t.me/the_max_lab)
+- **Portal &amp; Guides:** [ohhmax.github.io/maxnet](https://ohhmax.github.io/maxnet)
+
 ---
 
 <div align="center">
-  <sub>Support UPI: <code>9824584454@ybl</code> &middot; Made by <b>Mahendra Mali (Max)</b></sub>
+  <sub>Made by <b>Mahendra Mali (Max)</b> &middot; MaxNet</sub>
 </div>
