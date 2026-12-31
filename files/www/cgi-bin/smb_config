@@ -9,6 +9,11 @@
 . /usr/lib/maxnet/net_helpers.sh 2>/dev/null || true
 require_auth
 
+QUERY_ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
+if [ "$QUERY_ACTION" = "toggle" ]; then
+    require_post_method
+fi
+
 printf "Content-Type: application/json\r\nCache-Control: no-cache, no-store, must-revalidate\r\n\r\n"
 
 [ -r /usr/lib/maxnet/storage_auth.sh ] && . /usr/lib/maxnet/storage_auth.sh 2>/dev/null || true
@@ -55,7 +60,7 @@ if [ -n "$STORAGE_MOUNT_LINE" ]; then
     MOUNTED=true
     MOUNT_POINT=$(printf '%s' "$STORAGE_MOUNT_LINE" | awk '{print $2}')
     FS_TYPE=$(printf '%s' "$STORAGE_MOUNT_LINE" | awk '{print $3}')
-    DF_OUT=$(df -h "$MOUNT_POINT" 2>/dev/null | tail -n1)
+    DF_OUT=$(df -Ph "$MOUNT_POINT" 2>/dev/null | tail -n1)
     DEV_NAME=$(echo "$DF_OUT" | awk '{print $1}')
     TOTAL_SPACE=$(echo "$DF_OUT" | awk '{print $2}')
     FREE_SPACE=$(echo "$DF_OUT" | awk '{print $4}')
@@ -81,8 +86,8 @@ elif [ -s /tmp/storage_status.json ] && [ "$(jq -r '.total_drives // 0' /tmp/sto
     SHARE_NAME=$(jq -r '.drives[0].share_name // .drives[0].partition // "sda"' /tmp/storage_status.json 2>/dev/null | tr -cd 'A-Za-z0-9._- ')
     [ -n "$SHARE_NAME" ] || SHARE_NAME="storage"
 else
-    DF_OUT=$(df -h /mnt/storage 2>/dev/null | tail -n1)
-    [ -z "$DF_OUT" ] && DF_OUT=$(df -h / 2>/dev/null | tail -n1)
+    DF_OUT=$(df -Ph /mnt/storage 2>/dev/null | tail -n1)
+    [ -z "$DF_OUT" ] && DF_OUT=$(df -Ph / 2>/dev/null | tail -n1)
     DEV_NAME="No USB Drive"
     SHARE_NAME="storage"
     TOTAL_SPACE=$(echo "$DF_OUT" | awk '{print $2}')
@@ -230,10 +235,8 @@ if [ "$REQUEST_METHOD" = "POST" ]; then
     fi
 fi
 
-# Support POST action=toggle (reject GET to prevent cross-site CSRF)
-QUERY_ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
+# Support POST action=toggle (enforced before headers above)
 if [ "$QUERY_ACTION" = "toggle" ]; then
-    require_post_method
     if pgrep smbd >/dev/null; then
         uci set samba4.@samba[0].enabled="0" 2>/dev/null
         uci commit samba4 2>/dev/null

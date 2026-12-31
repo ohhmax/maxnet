@@ -158,8 +158,15 @@ export async function requestDuckDnsSsl() {
           }
           if (typeof showToast === 'function') showToast(`Public Green Padlock issued for ${result.domain}!`, 'success');
           loadSslCertificateStatus();
+        } else if (result && result.status === 'pending') {
+          const msg = result.message || 'ACME certificate issuance is already running in the background.';
+          if (statusMsg) {
+            statusMsg.style.color = '#f59e0b';
+            statusMsg.textContent = msg;
+          }
+          if (typeof showToast === 'function') showToast(msg, 'info');
         } else {
-          const err = (result && result.error) ? result.error : 'Issuance failed. Check subdomain and token.';
+          const err = (result && (result.error || result.message)) ? (result.error || result.message) : 'Issuance failed. Check subdomain and token.';
           if (statusMsg) {
             statusMsg.style.color = '#ef4444';
             statusMsg.textContent = `Error: ${err}`;

@@ -54,6 +54,13 @@ config dhcp 'wan'
 	option interface 'wan'
 	option ignore '1'
 
+config dhcp 'wan6'
+	option interface 'wan6'
+	option ra 'disabled'
+	option dhcpv6 'disabled'
+	option ndp 'disabled'
+	option ignore '1'
+
 config dhcp 'wan_usb6'
 	option interface 'wan_usb6'
 	option ra 'disabled'

@@ -1082,7 +1082,11 @@ func handleBenchNodeRun(w http.ResponseWriter, r *http.Request) {
 	ulDeadline := ulStart.Add(time.Duration(durS) * time.Second)
 	var ulTotal int64
 	chunk := make([]byte, 512*1024)
-	copy(chunk, benchPayloadBuf)
+	if len(benchPayloadBuf) > 0 {
+		for off := 0; off < len(chunk); off += len(benchPayloadBuf) {
+			copy(chunk[off:], benchPayloadBuf)
+		}
+	}
 	for time.Now().Before(ulDeadline) {
 		ct := time.Now()
 		reqUp, _ := http.NewRequest(http.MethodPost, baseURL+"/bench/peer/upload", bytes.NewReader(chunk))

@@ -1071,10 +1071,15 @@ export function renderHardwareTelemetry(hw) {
           const cVals = hist.map(p => Number(p.curr_ma) || 0);
           _buildMiniLineSvg('hwCurrChartSvg', cVals, '#06b6d4', Math.max(500, ...cVals) * 1.2);
         } else {
-          if (cTitle) cTitle.textContent = 'USB Power Budget';
-          if (cNote) cNote.textContent = 'Negotiated USB bMaxPower budget (mA); inline board current/wattage meter is not exposed by hardware.';
           const curBudget = Number(hw.usb_power_budget_ma) || 0;
-          setTxt('hwCurrLatestVal', `${curBudget} mA`);
+          const hasExtUsb = (usbs || []).some(u => u && !u.is_root_hub);
+          if (cTitle) cTitle.textContent = 'USB Power Budget';
+          if (cNote) {
+            cNote.textContent = (hasExtUsb && curBudget === 0)
+              ? 'No inline current sensor on this router board; connected USB device reported 0 mA bMaxPower (common for HDD enclosures / self-powered drives).'
+              : 'Max negotiated USB budget (bMaxPower mA), not live current draw; router hardware has no inline current/wattage meter.';
+          }
+          setTxt('hwCurrLatestVal', (hasExtUsb && curBudget === 0) ? 'N/A (No sensor)' : `${curBudget} mA`);
           const cVals = hist.map(p => Number(p.usb_ma) || 0);
           _buildMiniLineSvg('hwCurrChartSvg', cVals, '#06b6d4', Math.max(500, ...cVals, curBudget) * 1.25);
         }

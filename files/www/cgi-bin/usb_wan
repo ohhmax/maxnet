@@ -17,7 +17,7 @@ CONFIG_FILE="/etc/config/usb_wan"
 _uw_act=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$_uw_act" ] && _uw_act=$(echo "$POST_DATA" | jq -r '.action // empty' 2>/dev/null)
 case "$_uw_act" in
-    set_pin|delete_pin|save|save_config|add_device|delete_device|set_tether_proto|reconnect|reset_stats)
+    set_pin|delete_pin|save|save_config|add_device|delete_device|set_tether_proto|reconnect|reset_stats|vbus_power|power_cycle|restart|restart_modems|recover)
         require_post_method
         ;;
 esac
@@ -693,9 +693,10 @@ if [ "$ACTION" = "save" ] || [ "$ACTION" = "save_config" ]; then
     fi
 
     # Per device weights, priorities & metrics (single jq pass, pure jq - no Oniguruma)
-    DEVS_TSV=$(printf '%s' "$POST_DATA" | jq -r '.devices[]? | [(.id // ""), (.enabled // 1 | tostring), (.weight // 50 | tostring), (.metric // 100 | tostring), (.mtu // 1400 | tostring), (.priority // "" | tostring), ((.name // "") | tostring | split("\t") | join(" ") | split("\r") | join(" ") | split("\n") | join(" "))] | @tsv' 2>/dev/null)
+    _US="$(printf '\037')"
+    DEVS_TSV=$(printf '%s' "$POST_DATA" | jq -r '.devices[]? | [(.id // ""), (.enabled // 1 | tostring), (.weight // 50 | tostring), (.metric // 100 | tostring), (.mtu // 1400 | tostring), (.priority // "" | tostring), ((.name // "") | tostring | split("\u001f") | join(" ") | split("\t") | join(" ") | split("\r") | join(" ") | split("\n") | join(" "))] | join("\u001f")' 2>/dev/null)
     if [ -n "$DEVS_TSV" ]; then
-        while IFS='	' read -r D_ID D_EN D_WEIGHT D_METRIC D_MTU D_PRIO D_NAME; do
+        while IFS="$_US" read -r D_ID D_EN D_WEIGHT D_METRIC D_MTU D_PRIO D_NAME; do
             D_ID=$(printf '%s' "$D_ID" | tr -cd 'a-zA-Z0-9_')
             case "$D_ID" in
                 wan|lan[1-4]|usb[0-9]|usb[0-9][0-9]|eth[0-9]|eth[0-9][0-9]|ncm[0-9]|wwan[0-9]) ;;
@@ -747,6 +748,13 @@ if [ "$ACTION" = "save" ] || [ "$ACTION" = "save_config" ]; then
                     uci -q set network.wan_usb.mtu="$D_MTU"
                     uci -q set network.wan_usb.metric="$D_METRIC"
                     uci -q set network.wan_usb6.metric="$D_METRIC" 2>/dev/null
+                    ;;
+                lan[1-4])
+                    _o_m=$(uci -q get network.wan_lan.metric 2>/dev/null || echo "")
+                    _o_mtu=$(uci -q get network.wan_lan.mtu 2>/dev/null || echo "")
+                    { [ "$_o_m" != "$D_METRIC" ] || [ "$_o_mtu" != "$D_MTU" ]; } && NET_CHANGED=1
+                    uci -q set network.wan_lan.mtu="$D_MTU" 2>/dev/null
+                    uci -q set network.wan_lan.metric="$D_METRIC" 2>/dev/null
                     ;;
                 *)
                     _o_m=$(uci -q get "network.wan_${D_ID}.metric" 2>/dev/null || echo "")
@@ -869,7 +877,11 @@ if [ "$ACTION" = "add_device" ]; then
     uci commit usb_wan
 
     # Create network interface and bind into WAN firewall zone if not present
-    IFNAME="wan_${NEW_DEV}"
+    case "$NEW_DEV" in
+        usb0) IFNAME="wan_usb" ;;
+        lan[1-4]) IFNAME="wan_lan" ;;
+        *) IFNAME="wan_${NEW_DEV}" ;;
+    esac
     if ! uci -q get "network.$IFNAME" >/dev/null; then
         uci -q set "network.$IFNAME=interface"
         uci -q set "network.$IFNAME.device=$NEW_DEV"
@@ -1081,16 +1093,17 @@ for dev in $ALL_DEVS; do
 
     LAT_MS=0; JIT_MS=0; LOSS_PCT=0; UP_SEC=0; RX_MBPS=0; TX_MBPS=0
     V4_UP=false; V6_UP=false; H_STATE=""; H_REASON=""; EFF_W=0
+    _US="$(printf '\037')"
     _ml_row=$(printf '%s' "$ML_RAW" | jq -r --arg d "$dev" '
         ((.links // []) | map(select((.id == $d) or (.iface == $d))) | .[0]) as $l |
         if $l then
             [($l.latency_ms // 0), ($l.jitter_ms // 0), ($l.loss_pct // 0), ($l.uptime_sec // 0),
              ($l.rx_mbps // 0), ($l.tx_mbps // 0), (if $l.ipv4_up == true then "true" else "false" end),
              (if $l.ipv6_up == true then "true" else "false" end), ($l.status // $l.state // ""),
-             (($l.reason // "") | tostring | split("\t") | join(" ") | split("\r") | join(" ") | split("\n") | join(" ")), ($l.effective_weight // 0)] | @tsv
+             (($l.reason // "") | tostring | split("\u001f") | join(" ") | split("\t") | join(" ") | split("\r") | join(" ") | split("\n") | join(" ")), ($l.effective_weight // 0)] | map(tostring) | join("\u001f")
         else empty end' 2>/dev/null)
     if [ -n "$_ml_row" ]; then
-        IFS='	' read -r LAT_MS JIT_MS LOSS_PCT UP_SEC RX_MBPS TX_MBPS V4_UP V6_UP H_STATE H_REASON EFF_W <<EOF_MLL
+        IFS="$_US" read -r LAT_MS JIT_MS LOSS_PCT UP_SEC RX_MBPS TX_MBPS V4_UP V6_UP H_STATE H_REASON EFF_W <<EOF_MLL
 $_ml_row
 EOF_MLL
     fi

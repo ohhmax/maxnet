@@ -8,6 +8,7 @@ import { openSettingPage } from './02-settings-shell.js';
 import { fetchData, switchTab } from './04-navigation-search.js';
 import { applyDashboardMode, buildUsbBwSvg, closeModalOverlay, openModalOverlay, setTopoLoadingState } from './05-topology.js';
 import { fetchTopologyLayers, normalizeTopologyTree } from './07-topology-layers.js';
+import { stopActLogLivePoll } from './10-security-sessions.js';
 import { stopDiagExecution } from './11-diagnostics-bench.js';
 import { checkForSystemFirmwareUpdates, notifyNewBrowserAlerts, updateNotificationBadge } from './14-notifications-webhooks.js';
 import { stopLogAutoRefresh, stopPkgProgressPolling, stopServicesLivePoll } from './15-logs-services-packages.js';
@@ -502,15 +503,43 @@ export function pemSpkiToArrayBuffer(pem) {
       return buf.buffer;
     }
 
-export async function encryptCredentials(user, pass) {
-      if (!window.crypto || !window.crypto.subtle) return null;
-      try {
-        const challengeRes = await fetch('/cgi-bin/auth?action=challenge', { cache: 'no-store' });
-        const challenge = await challengeRes.json();
-        if (!challenge || challenge.status !== 'ok' || !challenge.public_key || !challenge.nonce) {
-          return null;
+async function encryptCredentialsWithDetail(user, pass) {
+      if (!window.crypto || !window.crypto.subtle) {
+        const isHttp = window.location && window.location.protocol === 'http:';
+        const host = (window.location && window.location.hostname) || '';
+        const isLocalhost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+        if (isHttp && !isLocalhost) {
+          return { payload: null, error: 'insecure_http' };
         }
+        return { payload: null, error: 'no_subtle_crypto' };
+      }
 
+      let challenge = null;
+      let lastHttpStatus = 0;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const challengeRes = await fetch('/cgi-bin/auth?action=challenge', { cache: 'no-store' });
+          lastHttpStatus = challengeRes.status || 0;
+          if (challengeRes.ok) {
+            const parsed = await challengeRes.json();
+            if (parsed && parsed.status === 'ok' && parsed.public_key && parsed.nonce) {
+              challenge = parsed;
+              break;
+            }
+          }
+        } catch (err) {
+          console.warn('Login challenge fetch attempt failed:', err);
+        }
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 350));
+        }
+      }
+
+      if (!challenge) {
+        return { payload: null, error: 'challenge_failed', status: lastHttpStatus };
+      }
+
+      try {
         const spkiBuf = pemSpkiToArrayBuffer(challenge.public_key);
         const rsaKey = await window.crypto.subtle.importKey(
           'spki',
@@ -542,14 +571,22 @@ export async function encryptCredentials(user, pass) {
         const b64Cipher = window.btoa(binary);
 
         return {
-          action: 'login_encrypted',
-          payload: b64Cipher,
-          nonce: challenge.nonce
+          payload: {
+            action: 'login_encrypted',
+            payload: b64Cipher,
+            nonce: challenge.nonce
+          },
+          error: null
         };
       } catch (err) {
-        console.warn('Asymmetric credential encryption fell back:', err);
-        return null;
+        console.warn('Asymmetric credential encryption failed:', err);
+        return { payload: null, error: 'crypto_error' };
       }
+    }
+
+export async function encryptCredentials(user, pass) {
+      const res = await encryptCredentialsWithDetail(user, pass);
+      return res.payload || null;
     }
 
 export async function submitLogin() {
@@ -592,13 +629,24 @@ export async function submitLogin() {
           window._rootHasPassword = true;
         }
 
-        let authPayload = null;
+        let encResult = { payload: null, error: 'challenge_failed' };
         try {
-          authPayload = await encryptCredentials(u, p);
+          encResult = await encryptCredentialsWithDetail(u, p);
         } catch (e) {}
 
+        const authPayload = encResult.payload;
         if (!authPayload) {
-          errMsg.innerText = 'Encrypted login challenge unavailable. Reload and retry.';
+          if (encResult.error === 'insecure_http') {
+            const safeHost = (window.location && window.location.host) ? window.location.host : '10.0.0.1';
+            errMsg.innerText = 'Secure HTTPS is required to sign in. Open https://' + safeHost + ' and retry.';
+          } else if (encResult.error === 'no_subtle_crypto') {
+            errMsg.innerText = 'Browser does not support Web Crypto login encryption. Use an updated browser over HTTPS.';
+          } else if (encResult.error === 'crypto_error') {
+            errMsg.innerText = 'Encrypted login failed to process router key. Reload (Ctrl+Shift+R) and retry.';
+          } else {
+            const st = encResult.status ? ' (HTTP ' + encResult.status + ')' : '';
+            errMsg.innerText = 'Encrypted login challenge unavailable' + st + '. Reload and retry.';
+          }
           errMsg.style.display = 'block';
           return;
         }
@@ -816,7 +864,7 @@ export function initCoreAuth() {
   S._apiGetCache = new Map();
   S._apiAuthGen = 0;
   S._apiDedupMatch = /^\/cgi-bin\/(update$|system_settings(?:\?action=get)?$|webhooks\?action=(?:get|get_retention|get_local_config|get_notifications)$|cloudflare\?action=status$|v2ray\?action=status$)/;
-  S._apiLongTimeoutMatch = /(upload|install|update|scan|restore|flash|diagnostics|speedtest|benchmark|opkg|backup|format)/i;
+  S._apiLongTimeoutMatch = /(upload|install|update|scan|restore|flash|diagnostics|speedtest|benchmark|opkg|backup|format|bench\/node_run|test_phase)/i;
   window.safeHttpUrl = safeHttpUrl;
   window.fmtUrlHost = fmtUrlHost;
   if (S.currentTheme === 'light') {

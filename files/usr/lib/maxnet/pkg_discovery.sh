@@ -48,10 +48,10 @@ pkg_repo_cache_ready() {
 pkg_repo_update() {
     mgr="${1:-$(detect_pkg_manager)}"
     if [ "$mgr" = "apk" ]; then
-        timeout 90 apk update 2>&1
+        timeout 90 apk update </dev/null 9>&- 2>&1
         return $?
     elif [ "$mgr" = "opkg" ]; then
-        timeout 90 opkg update 2>&1
+        timeout 90 opkg update </dev/null 9>&- 2>&1
         return $?
     fi
     echo "No supported package manager found."

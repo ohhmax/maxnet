@@ -360,7 +360,8 @@ fetch_github_json() {
     _cur="$1"; _dest="$2"; _hdr="${2}.hdr"; _hops=0
     while [ "$_hops" -lt 5 ]; do
         is_allowed_ota_url "$_cur" || { rm -f "$_hdr" "$_dest"; return 1; }
-        _code=$(curl -sS --proto '=https' --max-redirs 0 --connect-timeout 4 --max-time 8 -D "$_hdr" -o "$_dest" -w '%{http_code}' -- "$_cur" 2>/dev/null || echo "000")
+        _code=$(curl -sS --proto '=https' --max-redirs 0 --connect-timeout 4 --max-time 8 -D "$_hdr" -o "$_dest" -w '%{http_code}' -- "$_cur" 2>/dev/null) || true
+        [ -n "$_code" ] || _code="000"
         case "$_code" in
             200) rm -f "$_hdr"; return 0 ;;
             301|302|303|307|308)

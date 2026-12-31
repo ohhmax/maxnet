@@ -609,7 +609,7 @@ emit_status() {
     fi
 
     if [ -r "$_log_src" ]; then
-        _tail=$(tail -n 80 "$_log_src" 2>/dev/null || true)
+        _tail=$(tail -n 500 "$_log_src" 2>/dev/null || true)
         _reg_lines=$(printf '%s\n' "$_tail" | grep 'Registered tunnel connection' || true)
         if [ -n "$_reg_lines" ] && [ "$_running" = "true" ]; then
             _conn=true

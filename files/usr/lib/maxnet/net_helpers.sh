@@ -1875,6 +1875,7 @@ apply_repeater_bridge_live() {
     uci -q set network.wwan6.device='@wwan'
     uci -q set network.wwan6.reqaddress='try'
     uci -q set network.wwan6.reqprefix='no'
+    uci -q set network.wwan6.iface_464xlat='0'
     if [ "$(uci -q get network.wwan.proto 2>/dev/null || echo dhcp)" = "dhcp" ]; then
         _cur_wh=$(uci -q get network.wwan.hostname 2>/dev/null || echo "")
         case "$(printf '%s' "$_cur_wh" | tr 'A-Z' 'a-z')" in

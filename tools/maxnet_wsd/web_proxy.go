@@ -36,7 +36,7 @@ const (
 
 var (
 	httpsListenerReady atomic.Bool
-	cgiConcurrencySem  = make(chan struct{}, 16)
+	cgiConcurrencySem  = make(chan struct{}, 32)
 
 	secPolicyCacheMu   sync.RWMutex
 	secPolicyCacheInit bool
@@ -230,9 +230,29 @@ func sanitizeRedirectHost(hostport string) string {
 	return res
 }
 
+func isLoopbackHostHeader(hostHdr string) bool {
+	h := strings.TrimSpace(hostHdr)
+	if h == "" {
+		return false
+	}
+	if parsed, _, err := net.SplitHostPort(h); err == nil {
+		h = parsed
+	}
+	h = strings.Trim(strings.ToLower(h), "[]")
+	return h == "127.0.0.1" || h == "::1" || h == "localhost"
+}
+
 func isLoopbackClientOrHost(r *http.Request) bool {
 	ip := clientHostOnly(r.RemoteAddr)
-	return ip == "127.0.0.1" || ip == "::1"
+	if ip != "127.0.0.1" && ip != "::1" {
+		return false
+	}
+	// Userspace Tailscale proxies remote clients (e.g. http://100.x.y.z/) from 127.0.0.1;
+	// only skip HTTPS redirect when the Host header itself is loopback (or upstream already terminated TLS).
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
+		return true
+	}
+	return isLoopbackHostHeader(r.Host)
 }
 
 func shouldRedirectHTTPToHTTPS(r *http.Request) bool {
@@ -413,9 +433,14 @@ func serveCGIRequest(w http.ResponseWriter, r *http.Request, cgiDir string) bool
 	cgiTimeout := 45 * time.Second
 	if name == "update" {
 		cgiTimeout = 300 * time.Second
+	} else if name == "packages" {
+		act := r.URL.Query().Get("action")
+		if r.Method == http.MethodPost || act == "preflight" || act == "search" || act == "install" || act == "update" || act == "upgrade" || act == "remove" || act == "uninstall" {
+			cgiTimeout = 300 * time.Second
+		}
 	} else if name == "pppoe" || name == "encrypted_dns" {
 		act := r.URL.Query().Get("action")
-		if (name == "pppoe" && act == "install_server") || (name == "encrypted_dns" && act == "install_engine") {
+		if r.Method == http.MethodPost || (name == "pppoe" && act == "install_server") || (name == "encrypted_dns" && act == "install_engine") {
 			cgiTimeout = 150 * time.Second
 		}
 	}

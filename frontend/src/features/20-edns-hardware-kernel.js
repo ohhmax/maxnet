@@ -300,7 +300,7 @@ export function buildResetGestureOptionsHtml(selectedAct) {
 
 export async function fetchHwGesturesConfig() {
       try {
-        const res = await fetch('/cgi-bin/hardware_gestures?action=get');
+        const res = await apiFetch('/cgi-bin/hardware_gestures?action=get');
         const data = await res.json();
         if (!data || data.status !== 'ok') return;
 
@@ -391,16 +391,21 @@ export async function fetchHwGesturesConfig() {
 
 export async function toggleHwLedAuto(checked) {
       try {
-        const res = await fetch('/cgi-bin/hardware_gestures', {
+        const res = await apiFetch('/cgi-bin/hardware_gestures', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'set_led', led_auto: checked })
         });
-        const data = await res.json();
-        showToast(checked ? 'Intelligent LED automation enabled' : 'Manual LED mode enabled', 'success');
+        const data = await res.json().catch(() => null);
+        if (!res.ok || (data && data.status !== 'ok')) {
+          showToast((data && data.message) || 'Failed to update LED mode', 'error');
+        } else {
+          showToast(checked ? 'Intelligent LED automation enabled' : 'Manual LED mode enabled', 'success');
+        }
         fetchHwGesturesConfig();
       } catch (e) {
         showToast('LED config error: ' + e.message, 'error');
+        fetchHwGesturesConfig();
       }
     }
 
@@ -411,8 +416,8 @@ export async function toggleMultiModeSwitch(checked) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'set_gestures', reset_gestures: { multi_mode_switch: !!checked } })
         });
-        const data = await res.json();
-        if (data && data.status === 'ok') {
+        const data = await res.json().catch(() => null);
+        if (res.ok && data && data.status === 'ok') {
           showToast(checked ? 'Multi-Push Mode Switcher enabled (1x–6x)' : 'Multi-Push Mode Switcher disabled', 'success');
         } else {
           showToast((data && data.message) || 'Failed to update gesture setting', 'error');
@@ -420,6 +425,7 @@ export async function toggleMultiModeSwitch(checked) {
         fetchHwGesturesConfig();
       } catch (e) {
         showToast('Gesture config error: ' + e.message, 'error');
+        fetchHwGesturesConfig();
       }
     }
 
@@ -642,7 +648,7 @@ export async function openDhcpHistoryModal() {
       openModalOverlay(overlay);
 
       try {
-        const res = await fetch('/cgi-bin/hardware_gestures?action=get_dhcp_history');
+        const res = await apiFetch('/cgi-bin/hardware_gestures?action=get_dhcp_history');
         const data = await res.json();
         const devices = data.devices || {};
         const macs = Object.keys(devices);

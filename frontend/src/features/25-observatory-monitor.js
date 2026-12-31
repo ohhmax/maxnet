@@ -2077,7 +2077,7 @@ export function renderLoHome(d) {
       const tempTxt = h.temp_c > 0 ? ` · ${h.temp_c}°C` : '';
       setTxt('obsRowSysDesc', `CPU ${Math.round(Number(h.cpu_pct) || 0)}% · RAM ${h.mem_pct || 0}%${tempTxt}`);
       setTxt('obsRowWanDesc', `${h.wan_ip || '--'} · Gateway ${h.gateway_ip || '--'}`);
-      setTxt('loRouterFoot', `MAXNET OS · ${h.maxnet_version || window._lastDataCache?.system?.version || S._lastFirmwareUpdateData?.current || 'v3.7.71'}`);
+      setTxt('loRouterFoot', `MAXNET OS · ${h.maxnet_version || window._lastDataCache?.system?.version || S._lastFirmwareUpdateData?.current || 'v3.7.75'}`);
 
       const aps = Array.isArray(d.access_points) ? d.access_points : [];
       const apsSec = document.getElementById('loApsSection');

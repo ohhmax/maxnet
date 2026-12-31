@@ -41,9 +41,9 @@ on:
         default: true
         type: boolean
       version:
-        description: 'Semantic version override (defaults to v3.7.72)'
+        description: 'Semantic version override (defaults to v3.7.75)'
         required: false
-        default: 'v3.7.72'
+        default: 'v3.7.75'
         type: string
 
 permissions:
@@ -130,7 +130,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_CHANNEL: ${{ inputs.channel }}
-          DEFAULT_VERSION: "v3.7.72"
+          DEFAULT_VERSION: "v3.7.75"
           MIN_BUILD: "75"
           RUN_NUM: ${{ github.run_number }}
           BRANCH: ${{ github.ref_name }}

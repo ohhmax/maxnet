@@ -496,6 +496,9 @@ switch_to_profile() {
         uci set network.wwan6.proto='dhcpv6'
         uci set network.wwan6.reqaddress='try'
         uci set network.wwan6.reqprefix='auto'
+        uci set network.wwan6.iface_464xlat='0'
+    else
+        uci set network.wwan6.iface_464xlat='0'
     fi
     uci commit network
 

@@ -1288,7 +1288,7 @@ func handleFileDiskFormat(w http.ResponseWriter, r *http.Request) {
 	if fmtErr == nil {
 		_ = os.Remove(ejectedSentinelPath(devName))
 		_, mountErr = mountPartitionToContainer(target.DevPath, devName, fsLow)
-	} else {
+	} else if target.Mounted {
 		_, _ = mountPartitionToContainer(target.DevPath, devName, strings.ToLower(target.FSType))
 	}
 	restoreStorageServicesAfterDiskOp()

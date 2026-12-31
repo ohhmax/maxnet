@@ -570,7 +570,15 @@ ${PART}
             gsub(/https?:\/\/hooks\.slack\.com\/[^ \t\x27"]+/, "[REDACTED-WEBHOOK]", line)
             gsub(/https?:\/\/ntfy\.sh\/[^ \t\x27"]+/, "[REDACTED-NTFY-URL]", line)
             gsub(/https?:\/\/[^:@\/ \t\x27"]+:[^@\/ \t\x27"]+@/, "https://[REDACTED]@", line)
-            gsub(/([?&](token|t|session|auth_token|key|apikey|api_key|authkey|auth_key|chat_id|secret|pass|password|psk)=)[^& \t\x27"]+/, "\\1[REDACTED]", line)
+            _out_ln = ""
+            _rest = line
+            while (match(_rest, /[?&](token|t|session|auth_token|key|apikey|api_key|authkey|auth_key|chat_id|secret|pass|password|psk)=[^& \t\047"]+/)) {
+                _seg = substr(_rest, RSTART, RLENGTH)
+                _eq = index(_seg, "=")
+                _out_ln = _out_ln substr(_rest, 1, RSTART - 1) substr(_seg, 1, _eq) "[REDACTED]"
+                _rest = substr(_rest, RSTART + RLENGTH)
+            }
+            line = _out_ln _rest
             # Redact HTTP auth headers
             if (low ~ /(authorization|cookie|set-cookie|x-auth-token|x-session-token|bearer):/) {
                 sub(/:.*/, ": [REDACTED]", line)

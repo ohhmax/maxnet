@@ -552,28 +552,39 @@ export async function startFirmwareFlash(isClean = false, force = false) {
       if (pTimer) pTimer.textContent = 'Contacting release mirror...';
 
       // 1. Trigger background OTA worker via CGI and handle warning (Force Continue) or error
+      let startFailedMsg = '';
       try {
         const flashUrl = '/cgi-bin/update?action=' + (isClean ? 'flash_clean' : 'flash') + (force ? '&force_flash=1' : '');
-        const startRes = await apiFetch(flashUrl, { method: 'POST' });
-        const startData = await startRes.json().catch(() => null);
-        if (startData && startData.status === 'warning' && startData.can_force) {
-          _showFlashForcePrompt({ pTitle, pDesc, pBar, pTimer, footer }, startData.message, isClean, false);
-          return;
-        }
-        if (startData && startData.status === 'error') {
-          S._isFlashingActive = false;
-          if (pTitle) pTitle.textContent = 'Upgrade Blocked';
-          if (pDesc) pDesc.textContent = startData.message || 'Firmware failed security verification.';
-          if (pBar) { pBar.style.width = '100%'; pBar.style.background = '#ef4444'; }
-          if (pTimer) pTimer.textContent = 'Rejected';
-          if (footer) {
-            footer.style.display = 'flex';
-            footer.innerHTML = '<button type="button" class="mh-btn btn-ghost" onclick="closeFirmwareFlashModal()" style="padding:7px 18px; font-size:12px; font-weight:700;">CLOSE</button>';
+        const startRes = await apiFetch(flashUrl, { method: 'POST', timeoutMs: 30000 });
+        if (!startRes.ok) {
+          const errBody = await startRes.json().catch(() => null);
+          startFailedMsg = (errBody && errBody.message) ? errBody.message : `Failed to start upgrade (HTTP ${startRes.status}).`;
+        } else {
+          const startData = await startRes.json().catch(() => null);
+          if (startData && startData.status === 'warning' && startData.can_force) {
+            _showFlashForcePrompt({ pTitle, pDesc, pBar, pTimer, footer }, startData.message, isClean, false);
+            return;
           }
-          showToast(startData.message || 'OTA upgrade rejected', 'error');
-          return;
+          if (!startData || startData.status === 'error') {
+            startFailedMsg = (startData && startData.message) || 'Firmware failed security verification.';
+          }
         }
-      } catch (e) {}
+      } catch (e) {
+        startFailedMsg = (e && e.message) ? `Failed to contact router: ${e.message}` : 'Failed to start firmware upgrade.';
+      }
+      if (startFailedMsg) {
+        S._isFlashingActive = false;
+        if (pTitle) pTitle.textContent = 'Upgrade Blocked';
+        if (pDesc) pDesc.textContent = startFailedMsg;
+        if (pBar) { pBar.style.width = '100%'; pBar.style.background = '#ef4444'; }
+        if (pTimer) pTimer.textContent = 'Rejected';
+        if (footer) {
+          footer.style.display = 'flex';
+          footer.innerHTML = '<button type="button" class="mh-btn btn-ghost" onclick="closeFirmwareFlashModal()" style="padding:7px 18px; font-size:12px; font-weight:700;">CLOSE</button>';
+        }
+        showToast(startFailedMsg, 'error');
+        return;
+      }
 
       // 2. Poll /cgi-bin/update?action=status every 1000ms
       let pollCount = 0;
@@ -677,7 +688,14 @@ export async function startFirmwareFlash(isClean = false, force = false) {
         if (pollCount > 120 && !isRebooting) {
           clearInterval(pollTimer);
           S._isFlashingActive = false;
-          if (footer) footer.style.display = 'flex';
+          if (pTitle) pTitle.textContent = 'Upgrade Timed Out';
+          if (pDesc) pDesc.textContent = 'No progress update received from the router. Please check network status and retry.';
+          if (pBar) { pBar.style.width = '100%'; pBar.style.background = '#f59e0b'; }
+          if (pTimer) pTimer.textContent = 'Timed out';
+          if (footer) {
+            footer.style.display = 'flex';
+            footer.innerHTML = '<button type="button" class="mh-btn btn-ghost" onclick="closeFirmwareFlashModal()" style="padding:7px 18px; font-size:12px; font-weight:700;">CLOSE</button>';
+          }
         }
       }, 1000);
     }
@@ -882,17 +900,24 @@ export async function checkLatestFirmwareUpdate(force = false) {
       try {
         let updateAvailable = false;
         let updateData = null;
+        let fetchFailed = false;
         try {
           const url = force ? '/cgi-bin/update?force=1' : '/cgi-bin/update';
           const res = await apiFetch(url);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();
           if (data && (data.status === 'update_available' || data.is_update === 1 || data.is_update === true)) {
             updateAvailable = true;
             updateData = data;
-          } else if (data) {
+          } else if (data && data.status !== 'error') {
             updateData = data;
+          } else {
+            fetchFailed = true;
+            updateData = data || null;
           }
-        } catch (e) {}
+        } catch (e) {
+          fetchFailed = true;
+        }
 
         setTimeout(() => {
           if (icon) icon.classList.remove('spinning');
@@ -944,7 +969,7 @@ export async function checkLatestFirmwareUpdate(force = false) {
             if (hwRevEl && updateData.hw_rev) hwRevEl.textContent = `${updateData.hw_rev} (Validated)`;
           }
 
-          const fallbackCurVer = window._lastDataCache?.system?.version || S._lastFirmwareUpdateData?.current || 'v3.7.71';
+          const fallbackCurVer = window._lastDataCache?.system?.version || S._lastFirmwareUpdateData?.current || 'v3.7.75';
           const resolvedCurVer = (updateData && updateData.current) || fallbackCurVer;
           if (fwBadge) fwBadge.textContent = resolvedCurVer;
           const aboutSubEl = document.getElementById('aboutMenuVerSub');
@@ -1017,6 +1042,25 @@ export async function checkLatestFirmwareUpdate(force = false) {
                   action: () => openFirmwareFlashModal(updateData)
                 });
               }
+            }
+          } else if (fetchFailed) {
+            const curVer = (updateData && updateData.current) || fallbackCurVer;
+            if (pulseEl) {
+              pulseEl.style.background = '#f59e0b';
+              pulseEl.style.boxShadow = '0 0 8px #f59e0b';
+            }
+            if (rowUpgrade) rowUpgrade.style.display = 'none';
+            if (fwStatusSub) {
+              fwStatusSub.innerHTML = `Installed: <strong id="fwCurrentVerBadge" style="font-weight:700; color:var(--text-main); font-family:var(--font-mono);">${escapeHtml(curVer)}</strong> &bull; <span style="color:#f59e0b; font-weight:600;">Unable to check updates</span>`;
+            }
+            if (pill) { pill.className = 'setting-pill pill-amber'; pill.textContent = 'CHECK FAILED'; }
+            if (sub) sub.textContent = 'Could not reach update server. Tap refresh to retry.';
+            if (fwPill) { fwPill.className = 'setting-pill pill-amber'; fwPill.textContent = 'OFFLINE'; }
+            if (btn) {
+              btn.className = 'round-action-btn';
+              btn.title = 'Retry Firmware Update Check';
+              btn.onclick = () => checkLatestFirmwareUpdate(true);
+              btn.innerHTML = `<svg id="iconCheckUpdate" viewBox="0 0 24 24"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>`;
             }
           } else {
             const curVer = (updateData && updateData.current) || fallbackCurVer;
@@ -1239,7 +1283,7 @@ export function openManualFlashModal() {
       const filEl = document.getElementById('flashFileName');
       const sizEl = document.getElementById('flashFileSize');
 
-      const curVer = S._lastFirmwareUpdateData?.current || window._lastDataCache?.system?.version || 'v3.7.71';
+      const curVer = S._lastFirmwareUpdateData?.current || window._lastDataCache?.system?.version || 'v3.7.75';
       if (curEl) curEl.textContent = curVer;
       if (latEl) latEl.textContent = 'Manual Flash (.bin)';
       if (filEl) filEl.textContent = S._selectedManualFwFile.name;

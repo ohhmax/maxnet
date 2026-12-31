@@ -442,26 +442,37 @@ case "$ACTION" in
             dot) PKG="stubby" ;;
             *) json_error "Invalid engine (use doh or dot)" ;;
         esac
-        LOCK_DIR="/tmp/maxnet_edns_install.lock"
-        if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-            json_error "Another encrypted DNS engine installation is already in progress."
-        fi
-        trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM HUP
+        LOCK_DIR="/tmp/maxnet_pkg_mgr.dir.lock"
+        _lk_i=0
+        while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+            _op=$(tr -cd '0-9' < "$LOCK_DIR/pid" 2>/dev/null || true)
+            if [ -n "$_op" ] && ! kill -0 "$_op" 2>/dev/null; then rm -rf "$LOCK_DIR" 2>/dev/null || true; continue; fi
+            _lk_i=$((_lk_i + 1))
+            if [ "$_lk_i" -ge 20 ]; then
+                json_error "Another package operation is already in progress."
+            fi
+            sleep 1
+        done
+        printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
+        trap 'rm -rf "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM HUP
         if command -v apk >/dev/null 2>&1; then
-            OUT=$(_run_bounded 120 apk add "$PKG" 2>&1) || {
+            if ! ls /var/cache/apk/APKINDEX.* /var/cache/apk/*.adb >/dev/null 2>&1; then
+                _run_bounded 60 apk update </dev/null >/dev/null 2>&1 || true
+            fi
+            OUT=$(_run_bounded 120 apk add "$PKG" </dev/null 2>&1) || {
                 SHORT=$(printf '%s' "$OUT" | tail -n 5 | tr '\n' ' ')
                 json_error "Install $PKG failed: $SHORT"
             }
         elif command -v opkg >/dev/null 2>&1; then
-            _run_bounded 60 opkg update >/dev/null 2>&1 || true
-            OUT=$(_run_bounded 120 opkg install "$PKG" 2>&1) || {
+            _run_bounded 60 opkg update </dev/null >/dev/null 2>&1 || true
+            OUT=$(_run_bounded 120 opkg install "$PKG" </dev/null 2>&1) || {
                 SHORT=$(printf '%s' "$OUT" | tail -n 5 | tr '\n' ' ')
                 json_error "Install $PKG failed: $SHORT"
             }
         else
             json_error "No package manager (apk/opkg) found"
         fi
-        rmdir "$LOCK_DIR" 2>/dev/null || true
+        rm -rf "$LOCK_DIR" 2>/dev/null || true
         trap - EXIT INT TERM HUP
         emit_status
         ;;

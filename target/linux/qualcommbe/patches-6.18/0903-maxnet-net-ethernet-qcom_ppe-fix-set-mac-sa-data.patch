@@ -1,0 +1,32 @@
+From: Mahendra Mali (Max) <max@maxnet.lan>
+Date: Thu, 31 Dec 2026 02:36:00 +0530
+Subject: [PATCH] net: ethernet: qualcomm: ppe: pass addr->sa_data to ppe_port_set_mac_address
+
+================================================================================
+MAXNET High-Performance Kernel Engine & Hardware Architecture Optimization
+Engineered & Developed by Mahendra Mali (Max) for MAXNET Router OS
+Copyright (c) 2026 Mahendra Mali - Max. All Rights Reserved.
+================================================================================
+
+edma_port_set_mac_address() previously passed `(u8 *)addr` (a `struct sockaddr *`
+beginning with the 2-byte `sa_family` field `0x01, 0x00`) directly to
+ppe_port_set_mac_address(). ppe_port.c reads bytes [0..5], programming a
+corrupted multicast hardware MAC (`01:00:m0:m1:m2:m3`) into GMAC/XGMAC whenever
+netifd or userspace applies a custom MAC clone (e.g., PPPoE WAN MAC binding) or
+per-port UCI macaddr.
+
+Pass `(u8 *)addr->sa_data` so the real 6-byte Ethernet address is programmed.
+
+Signed-off-by: Mahendra Mali (Max) <max@maxnet.lan>
+---
+--- a/drivers/net/ethernet/qualcomm/ppe/edma_port.c
++++ b/drivers/net/ethernet/qualcomm/ppe/edma_port.c
+@@ -302,7 +302,7 @@ static int edma_port_set_mac_address(struct net_device *netdev, void *macaddr)
+ 	if (ret)
+ 		return ret;
+ 
+-	if (ppe_port_set_mac_address(port_priv->ppe_port, (u8 *)addr)) {
++	if (ppe_port_set_mac_address(port_priv->ppe_port, (u8 *)addr->sa_data)) {
+ 		netdev_err(netdev, "set mac address failed for dev: %s\n", netdev->name);
+ 		return -EINVAL;
+ 	}

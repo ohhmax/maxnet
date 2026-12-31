@@ -397,10 +397,14 @@ func (m *adblockManager) buildRulesLocked() []string {
 	for _, d := range m.cfg.CustomBlocked {
 		add(d)
 	}
+	presetKeys := make([]string, 0, len(m.cfg.Presets))
 	for key, on := range m.cfg.Presets {
-		if !on {
-			continue
+		if on {
+			presetKeys = append(presetKeys, key)
 		}
+	}
+	sort.Strings(presetKeys)
+	for _, key := range presetKeys {
 		for _, d := range builtinAdblockPresets[key] {
 			add(d)
 		}

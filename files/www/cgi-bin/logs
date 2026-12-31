@@ -78,7 +78,7 @@ else
 fi
 
 RAW_JSON=$(printf '%s' "$RAW" | jq -Rs .)
-LINE_COUNT=$(printf '%s\n' "$RAW" | grep -c '^')
+LINE_COUNT=$(printf '%s' "$RAW" | grep -c '^')
 [ -z "$RAW" ] && LINE_COUNT=0
 
 jq -cn --arg type "$TYPE" --arg filter "$FILTER" --argjson total "$LINE_COUNT" --argjson raw "${RAW_JSON:-\"\"}" \

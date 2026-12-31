@@ -132,6 +132,22 @@
     "transmission-web-control": {
       "merge_into": "transmission"
     },
+    "cloudflared": {
+      "id": "cloudflared",
+      "name": "Cloudflare Tunnel",
+      "category": "vpn",
+      "init_script": "cloudflared",
+      "uci_package": "cloudflared",
+      "config_files": [
+        "/etc/cloudflared/config.yml",
+        "/etc/config/cloudflared"
+      ],
+      "capabilities": [
+        "service_control",
+        "vpn_tunnel",
+        "config_file"
+      ]
+    },
     "wireguard-tools": {
       "id": "wireguard",
       "name": "WireGuard VPN",
@@ -197,6 +213,18 @@
         "/etc/sing-box/config.json",
         "/etc/config/sing-box"
       ],
+      "capabilities": [
+        "service_control",
+        "vpn_tunnel",
+        "config_file"
+      ]
+    },
+    "xray-core": {
+      "id": "xray",
+      "name": "Xray Core",
+      "category": "vpn",
+      "init_script": "xray",
+      "uci_package": "xray",
       "capabilities": [
         "service_control",
         "vpn_tunnel",

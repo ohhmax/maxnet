@@ -916,6 +916,7 @@ case "$TARGET_MODE" in
                 "$(uci -q get ${CFG}.bridge.untagged_ports || echo lan1 lan2 lan3 lan4)"
             _bv_rc=$?
             [ "$_bv_rc" -eq 0 ] && commit_opmode_txn
+            [ "$_bv_rc" -eq 0 ] && ( sleep 2; [ "$(uci -q get dropbear.main.enable 2>/dev/null || echo 1)" != "0" ] && /etc/init.d/dropbear restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
             exit "$_bv_rc"
         fi
         brctl addif br-lan wan 2>/dev/null || true
@@ -1009,6 +1010,7 @@ case "$TARGET_MODE" in
         uci -q set network.wwan6.proto='dhcpv6'
         uci -q set network.wwan6.reqaddress='try'
         uci -q set network.wwan6.reqprefix='auto'
+        uci -q set network.wwan6.iface_464xlat='0'
         if [ "$(uci -q get network.wwan.proto 2>/dev/null || echo dhcp)" = "dhcp" ] && type get_node_dhcp_hostname >/dev/null 2>&1; then
             uci -q set "network.wwan.hostname=$(get_node_dhcp_hostname wisp)"
         fi
@@ -1123,6 +1125,8 @@ case "$TARGET_MODE" in
 esac
 
 commit_opmode_txn
+# Restart dropbear after network reload/br-lan rebuild so DirectInterface (-l br-lan) never stays bound to a stale socket/ifindex
+( sleep 2; [ "$(uci -q get dropbear.main.enable 2>/dev/null || echo 1)" != "0" ] && /etc/init.d/dropbear restart >/dev/null 2>&1 || true ) </dev/null >/dev/null 2>&1 &
 type sync_router_identity_hosts >/dev/null 2>&1 && ( sleep 2; sync_router_identity_hosts ) </dev/null >/dev/null 2>&1 &
 
 exit 0

@@ -248,13 +248,50 @@ send_json_str() {
 }
 
 ensure_auth_keys() {
-    if [ ! -f "$PRIV_KEY" ] || [ ! -f "$PUB_KEY" ]; then
-        mkdir -p /etc
-        openssl genpkey -algorithm RSA -out "$PRIV_KEY" -pkeyopt rsa_keygen_bits:2048 2>/dev/null
-        chmod 600 "$PRIV_KEY"
-        openssl rsa -in "$PRIV_KEY" -pubout -out "$PUB_KEY" 2>/dev/null
-        chmod 644 "$PUB_KEY"
+    if [ -s "$PRIV_KEY" ] && [ -s "$PUB_KEY" ] && grep -q 'BEGIN.*PRIVATE KEY' "$PRIV_KEY" 2>/dev/null && grep -q 'BEGIN PUBLIC KEY' "$PUB_KEY" 2>/dev/null; then
+        return 0
     fi
+    mkdir -p /etc 2>/dev/null || true
+    _ak_lock="/tmp/maxnet_auth_keygen.lock"
+    find "$_ak_lock" -maxdepth 0 -mmin +1 -exec rmdir {} \; 2>/dev/null || true
+    _ak_got=0
+    _ak_i=0
+    while [ "$_ak_i" -lt 20 ]; do
+        if mkdir "$_ak_lock" 2>/dev/null; then
+            _ak_got=1
+            break
+        fi
+        sleep 1
+        if [ -s "$PRIV_KEY" ] && [ -s "$PUB_KEY" ] && grep -q 'BEGIN PUBLIC KEY' "$PUB_KEY" 2>/dev/null; then
+            return 0
+        fi
+        _ak_i=$((_ak_i + 1))
+    done
+    if [ "$_ak_got" -eq 1 ]; then
+        if [ ! -s "$PRIV_KEY" ] || [ ! -s "$PUB_KEY" ] || ! grep -q 'BEGIN.*PRIVATE KEY' "$PRIV_KEY" 2>/dev/null || ! grep -q 'BEGIN PUBLIC KEY' "$PUB_KEY" 2>/dev/null; then
+            _pk_tmp="${PRIV_KEY}.tmp.$$"
+            _pub_tmp="${PUB_KEY}.tmp.$$"
+            (
+                umask 077
+                openssl genpkey -algorithm RSA -out "$_pk_tmp" -pkeyopt rsa_keygen_bits:2048 2>/dev/null
+            )
+            if [ -s "$_pk_tmp" ] && grep -q 'BEGIN.*PRIVATE KEY' "$_pk_tmp" 2>/dev/null; then
+                openssl rsa -in "$_pk_tmp" -pubout -out "$_pub_tmp" 2>/dev/null
+                if [ -s "$_pub_tmp" ] && grep -q 'BEGIN PUBLIC KEY' "$_pub_tmp" 2>/dev/null; then
+                    chmod 600 "$_pk_tmp" 2>/dev/null || true
+                    chmod 644 "$_pub_tmp" 2>/dev/null || true
+                    mv -f "$_pk_tmp" "$PRIV_KEY" 2>/dev/null || true
+                    mv -f "$_pub_tmp" "$PUB_KEY" 2>/dev/null || true
+                else
+                    rm -f "$_pk_tmp" "$_pub_tmp" 2>/dev/null || true
+                fi
+            else
+                rm -f "$_pk_tmp" "$_pub_tmp" 2>/dev/null || true
+            fi
+        fi
+        rmdir "$_ak_lock" 2>/dev/null || true
+    fi
+    [ -s "$PRIV_KEY" ] && [ -s "$PUB_KEY" ] && grep -q 'BEGIN PUBLIC KEY' "$PUB_KEY" 2>/dev/null
 }
 
 dispatch_login_alert() {
@@ -300,12 +337,19 @@ require_valid_session() {
 
 # ==================== ACTION: CHALLENGE / PUBLIC_KEY ====================
 if [ "$ACTION" = "challenge" ] || [ "$ACTION" = "public_key" ]; then
-    ensure_auth_keys
+    if ! ensure_auth_keys; then
+        send_json_str '{"status": "error", "message": "Auth key generation failed. Check /etc storage space and openssl."}'
+        exit 0
+    fi
     find "$NONCE_DIR" -type f -mmin +5 -delete 2>/dev/null
     NONCE=$(head -c 16 /dev/urandom | hexdump -ve '1/1 "%02x"')
-    touch "$NONCE_DIR/$NONCE"
+    [ -n "$NONCE" ] && touch "$NONCE_DIR/$NONCE"
 
-    PUB_KEY_JSON=$(jq -Rs . "$PUB_KEY" 2>/dev/null)
+    PUB_KEY_JSON=$(jq -Rs . "$PUB_KEY" 2>/dev/null || true)
+    if [ -z "$PUB_KEY_JSON" ] || [ "$PUB_KEY_JSON" = '""' ]; then
+        send_json_str '{"status": "error", "message": "Public key unavailable. Reload and retry."}'
+        exit 0
+    fi
     RESP=$(jq -n \
         --arg status "ok" \
         --arg nonce "$NONCE" \

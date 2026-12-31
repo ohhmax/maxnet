@@ -25,7 +25,7 @@ fi
 if [ "$ACTION" = "reboot" ]; then
     rm -f /var/run/maxnet_reboot_required /var/run/maxnet_reboot_reason /var/run/maxnet_reboot_boot_id 2>/dev/null || true
     echo '{"status": "ok", "message": "Reboot initiated. Gateway restarting..."}'
-    ( sleep 1 && /etc/init.d/trafficd stop && sync && sleep 1 && reboot ) >/dev/null 2>&1 &
+    ( sleep 1; /etc/init.d/trafficd stop || true; sync; sleep 1; reboot ) >/dev/null 2>&1 &
     exit 0
 fi
 MAX_BYTES=8388608
@@ -123,6 +123,20 @@ if [ -s "$RESTORE_FILE" ]; then
             etc/maxnet_hardware.json) ;;
             etc/maxnet_security.json) ;;
             etc/maxnet_wifi_blocked_macs) ;;
+            etc/maxnet_cloudflared.json) ;;
+            etc/cloudflared|etc/cloudflared/*) ;;
+            etc/maxnet_v2ray.json) ;;
+            etc/v2ray|etc/v2ray/*) ;;
+            etc/pppoe-server.json) ;;
+            etc/pppoe-subscribers.json) ;;
+            etc/ppp|etc/ppp/*) ;;
+            etc/maxnet_adblock.json) ;;
+            etc/maxnet_device_blocks.json) ;;
+            etc/maxnet_daypart.json) ;;
+            etc/maxnet_kernel_tuning.json) ;;
+            etc/maxnet_wifi_hotspots.json) ;;
+            etc/maxnet_device_quotas.json) ;;
+            etc/maxnet_device_net_sched.json) ;;
             etc/topology_layers.json) ;;
             etc/tailscale_funnel.json) ;;
             *)

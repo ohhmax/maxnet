@@ -19,7 +19,7 @@ export async function fetchLogs(type = S.currentLogType, filter = S.currentLogFi
       const linesBadge = document.getElementById('logViewerLinesBadge');
 
       try {
-        const res = await fetch(`/cgi-bin/logs?type=${encodeURIComponent(type)}&filter=${encodeURIComponent(filter)}&lines=250`);
+        const res = await apiFetch(`/cgi-bin/logs?type=${encodeURIComponent(type)}&filter=${encodeURIComponent(filter)}&lines=250`);
         const data = await res.json();
         S.currentRawLogText = data.raw || '';
         if (linesBadge) linesBadge.textContent = `${data.total_lines || 0} LINES`;
@@ -176,7 +176,7 @@ export function closeLogsMoreMenu() {
 export async function downloadBootTraceLog() {
       try {
         showToast('Fetching 3-boot trace...', 'info');
-        const res = await fetch('/cgi-bin/logs?type=boot&lines=1000');
+        const res = await apiFetch('/cgi-bin/logs?type=boot&lines=1000');
         const data = await res.json();
         const blob = new Blob([data.raw || ''], { type: 'text/plain' });
         const url = URL.createObjectURL(blob);
@@ -250,12 +250,14 @@ export function downloadCurrentLog() {
         return;
       }
       const blob = new Blob([S.currentRawLogText], { type: 'text/plain' });
+      const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
+      a.href = blobUrl;
       a.download = `maxnet-${S.currentLogType}-log-${Date.now()}.txt`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+      setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch (e) {} }, 1000);
     }
 
 export function formatBytesCompact(bytes) {
@@ -1208,6 +1210,16 @@ export async function fetchDiscoveredIntegrations(force = false) {
       return p;
     }
 
+function _pkgErrMsg(data, fallback) {
+  const base = (data && data.message) ? String(data.message).trim() : fallback;
+  const rawOut = (data && data.output) ? String(data.output).trim() : '';
+  if (!rawOut) return base;
+  const lines = rawOut.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const hint = lines.slice().reverse().find(l => /(error|fail|untrusted|locked|space|cannot|unable|timeout|denied|refused|conflict|missing|not found|corrupt)/i.test(l)) || lines[lines.length - 1] || '';
+  if (!hint || base.includes(hint)) return base;
+  return `${base} (${hint.slice(0, 110)})`;
+}
+
 export async function upgradePackage(pkgName = '') {
       if (S._pkgMutationInflight) {
         showToast('Another package operation is already in progress.', 'warning');
@@ -1219,15 +1231,16 @@ export async function upgradePackage(pkgName = '') {
       const btn = document.getElementById('btnUpgradePkgs');
       if (btn) { btn.disabled = true; btn.textContent = 'Upgrading...'; }
       try {
-        const res = await apiFetch('/cgi-bin/packages', {
+        const res = await apiFetch('/cgi-bin/packages?action=upgrade', {
           method: 'POST',
+          timeoutMs: 240000,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'upgrade', pkg: pkgName || '' })
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const ok = data && data.status === 'ok';
-        showToast((data && data.message) || (ok ? 'Upgrade completed.' : 'Upgrade failed.'), ok ? 'success' : 'error');
+        showToast(ok ? ((data && data.message) || 'Upgrade completed.') : _pkgErrMsg(data, 'Upgrade failed.'), ok ? 'success' : 'error');
         await fetchDiscoveredIntegrations(true);
         await fetchPackages(document.getElementById('pkgSearchInput')?.value || '');
       } catch (e) {
@@ -1292,7 +1305,7 @@ export async function fetchPackages(query = '', forceMode = '') {
           availCont.innerHTML = `<div class="mn-surface-group">${getMaxnetLoaderHtml('Loading...')}</div>`;
         }
         try {
-          const res = await apiFetch(`/cgi-bin/packages?action=search&query=${encodeURIComponent(q)}`);
+          const res = await apiFetch(`/cgi-bin/packages?action=search&query=${encodeURIComponent(q)}`, { timeoutMs: 120000 });
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const data = await res.json();
           if (!data || data.status !== 'ok') throw new Error((data && data.message) || 'Package search failed');
@@ -1628,16 +1641,23 @@ export async function loadPkgDetailMetadata(pkgName) {
             if (d && d.status === 'ok') S._pkgInspectCache[pkgName] = d;
           }
         } else {
-          const r = await apiFetch(`/cgi-bin/packages?action=preflight&pkg=${encodeURIComponent(pkgName)}`);
+          const r = await apiFetch(`/cgi-bin/packages?action=preflight&pkg=${encodeURIComponent(pkgName)}`, { timeoutMs: 120000 });
           if (r.ok) {
             const d = await r.json();
             if (d && d.status === 'ok') S._pkgPreflightCache[pkgName] = d;
+            else if (d && d.status === 'error') {
+              const detSub = document.getElementById('pkgDetailStatusSub');
+              if (detSub && window._pkgSubView === 'detail' && window._pkgDetailTarget === pkgName) detSub.textContent = _pkgErrMsg(d, 'Preflight check failed.');
+            }
           }
         }
         if (window._pkgSubView === 'detail' && window._pkgDetailTarget === pkgName) {
           renderPkgDetailView(pkgName);
         }
-      } catch (e) {}
+      } catch (e) {
+        const detSub = document.getElementById('pkgDetailStatusSub');
+        if (detSub && window._pkgSubView === 'detail' && window._pkgDetailTarget === pkgName) detSub.textContent = 'Preflight error: ' + (e && e.message ? e.message : 'unavailable');
+      }
     }
 
 export function openPkgSubView(view, opts = {}) {
@@ -1762,7 +1782,7 @@ export function handlePackageSearchInput(query) {
         const container = document.getElementById('pkgListContainer');
         if (container) container.innerHTML = '<div style="text-align:center; padding:22px; color:var(--text-dim); font-size:12px;">Searching catalog...</div>';
         try {
-          const response = await apiFetch(`/cgi-bin/packages?action=search&query=${encodeURIComponent(term || '*')}`);
+          const response = await apiFetch(`/cgi-bin/packages?action=search&query=${encodeURIComponent(term || '*')}`, { timeoutMs: 120000 });
           const data = await response.json();
           if (requestId !== S._pkgListReqId) return;
           if (!response.ok || data.status !== 'ok') throw new Error(data.message || 'Package search failed');
@@ -1837,18 +1857,21 @@ export async function runInlinePkgUpdate() {
       });
 
       try {
-        const res = await apiFetch('/cgi-bin/packages', {
+        const res = await apiFetch('/cgi-bin/packages?action=update', {
           method: 'POST',
+          timeoutMs: 120000,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'update' })
         });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         stopPkgProgressPolling();
         const ok = data && data.status === 'ok';
+        const errMsg = ok ? '' : _pkgErrMsg(data, 'Update failed.');
         if (fill) fill.style.width = ok ? '100%' : '0%';
-        if (live) live.textContent = ok ? 'Repository lists updated.' : ((data && data.message) || 'Update failed.');
+        if (live) live.textContent = ok ? 'Repository lists updated.' : errMsg;
         if (sub) sub.textContent = ok ? 'Repositories up to date' : 'Update failed';
-        showToast((data && data.message) || (ok ? 'Repositories updated' : 'Update failed'), ok ? 'success' : 'error');
+        showToast(ok ? ((data && data.message) || 'Repositories updated') : errMsg, ok ? 'success' : 'error');
         S.cachedSearchPkgs = [];
         await fetchPackages();
       } catch (e) {
@@ -1883,18 +1906,21 @@ export async function runInlinePkgUpgrade() {
       });
 
       try {
-        const res = await apiFetch('/cgi-bin/packages', {
+        const res = await apiFetch('/cgi-bin/packages?action=upgrade', {
           method: 'POST',
+          timeoutMs: 240000,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'upgrade', pkg: '' })
         });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         stopPkgProgressPolling();
         const ok = data && data.status === 'ok';
+        const errMsg = ok ? '' : _pkgErrMsg(data, 'Upgrade failed.');
         if (fill) fill.style.width = ok ? '100%' : '0%';
-        if (live) live.textContent = ok ? 'All upgradable packages processed.' : ((data && data.message) || 'Upgrade failed.');
+        if (live) live.textContent = ok ? 'All upgradable packages processed.' : errMsg;
         if (sub) sub.textContent = ok ? 'Packages upgraded' : 'Upgrade failed';
-        showToast((data && data.message) || (ok ? 'Packages upgraded' : 'Upgrade failed'), ok ? 'success' : 'error');
+        showToast(ok ? ((data && data.message) || 'Packages upgraded') : errMsg, ok ? 'success' : 'error');
         await fetchDiscoveredIntegrations(true);
         await fetchPackages();
       } catch (e) {
@@ -1944,8 +1970,9 @@ export async function installPackage(pkgName) {
       });
 
       try {
-        const res = await apiFetch('/cgi-bin/packages', {
+        const res = await apiFetch('/cgi-bin/packages?action=install', {
           method: 'POST',
+          timeoutMs: 240000,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'install', pkg: pkgName })
         });
@@ -1954,7 +1981,7 @@ export async function installPackage(pkgName) {
         stopPkgProgressPolling();
         const ok = data && data.status === 'ok';
         if (ok) updatePkgPlayRing(pkgName, 100);
-        showToast((data && data.message) || (ok ? `Package "${pkgName}" installed successfully!` : 'Installation failed.'), ok ? 'success' : 'error');
+        showToast(ok ? ((data && data.message) || `Package "${pkgName}" installed successfully!`) : _pkgErrMsg(data, 'Installation failed.'), ok ? 'success' : 'error');
         window._pkgInstallingName = null;
         window._pkgInstallPct = 0;
         await fetchDiscoveredIntegrations(true);
@@ -2006,15 +2033,16 @@ export async function uninstallPackage(pkgName, knownSizeBytes = 0) {
       if (detSub) detSub.textContent = `Removing "${pkgName}"...`;
 
       try {
-        const res = await apiFetch('/cgi-bin/packages', {
+        const res = await apiFetch('/cgi-bin/packages?action=remove', {
           method: 'POST',
+          timeoutMs: 120000,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'remove', pkg: pkgName })
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const ok = Boolean(data && data.status === 'ok');
-        showToast((data && data.message) || (ok ? `Package "${pkgName}" uninstalled successfully!` : 'Removal failed.'), ok ? 'success' : 'error');
+        showToast(ok ? ((data && data.message) || `Package "${pkgName}" uninstalled successfully!`) : _pkgErrMsg(data, 'Removal failed.'), ok ? 'success' : 'error');
         delete S._pkgInspectCache[pkgName];
         await fetchDiscoveredIntegrations(true);
         await fetchPackages();

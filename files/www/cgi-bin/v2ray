@@ -765,13 +765,14 @@ case "$ACTION" in
                     --max-time 12 --max-filesize 524288 \
                     --proto '=http,https' --max-redirs 0 \
                     --resolve "$_resolve_arg" \
-                    -A 'v2rayN/6.0' -- "$_cur_url" 2>/dev/null || echo "000")
+                    -A 'v2rayN/6.0' -- "$_cur_url" 2>/dev/null) || true
             else
                 _code=$(curl -sS -D "$_hdr_tmp" -o "$_body_tmp" -w '%{http_code}' \
                     --max-time 12 --max-filesize 524288 \
                     --proto '=http,https' --max-redirs 0 \
-                    -A 'v2rayN/6.0' -- "$_cur_url" 2>/dev/null || echo "000")
+                    -A 'v2rayN/6.0' -- "$_cur_url" 2>/dev/null) || true
             fi
+            [ -n "$_code" ] || _code="000"
             case "$_code" in
                 200) _ok=1; break ;;
                 301|302|303|307|308)

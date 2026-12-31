@@ -335,8 +335,16 @@ ensure_usb_ipv6() {
                         ;;
                 esac
             fi
+            _sync_ok=0
             (
-                flock -w 5 9 || exit 0
+                if command -v flock >/dev/null 2>&1; then
+                    _flk_i=0
+                    while ! flock -n 9 2>/dev/null; do
+                        _flk_i=$((_flk_i + 1))
+                        [ "$_flk_i" -ge 5 ] && exit 1
+                        sleep 1
+                    done
+                fi
                 printf '%s\n' "$_cur_pfx" > "$_pfx_file" 2>/dev/null || true
                 sysctl -w net.ipv6.conf.br-lan.proxy_ndp=1 >/dev/null 2>&1 || true
                 sysctl -w net.ipv6.conf.br-lan.accept_untracked_na=1 >/dev/null 2>&1 || true
@@ -345,9 +353,11 @@ ensure_usb_ipv6() {
                 else
                     /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
                 fi
-            ) 9>/tmp/maxnet_odhcpd_sync.lock
-            ip -6 neigh flush dev br-lan nud failed 2>/dev/null || true
-            logger -t usb_watchdog "Synced odhcpd IPv6 relay for prefix $_cur_pfx on $_if"
+            ) 9>/tmp/maxnet_odhcpd_sync.lock && _sync_ok=1
+            if [ "$_sync_ok" -eq 1 ]; then
+                ip -6 neigh flush dev br-lan nud failed 2>/dev/null || true
+                logger -t usb_watchdog "Synced odhcpd IPv6 relay for prefix $_cur_pfx on $_if"
+            fi
         fi
         # Always prune stale proto static /128 br-lan routes whose /64 prefix is no longer active on any non-LAN interface
         if [ -n "$_active_pfxs" ]; then

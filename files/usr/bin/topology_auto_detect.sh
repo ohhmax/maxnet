@@ -573,16 +573,18 @@ EOF
   device_type="client"
   is_end_host=false
   case "$name_lower" in
-    *homedrive*|*nas*|*synology*|*qnap*|*truenas*|*esp*|*tasmota*|*wled*|*shelly*|*sonoff*|*tuya*|*plug*|*bulb*|*sensor*|*workstation*|*desktop*|*tower*|*minipc*|*ubuntu*|*fedora*|*debian*|*arch*|*linux*|*windows*|*imac*|*laptop*|*macbook*|*thinkpad*|*phone*|*mobile*|*android*|*iphone*|*ipad*|*galaxy*|*sm-*|*poco*|*redmi*|*xiaomi*|*mi-*|*vivo*|*oppo*|*cph*|*realme*|*rmx*|*oneplus*|*pixel*|*moto*|*iqoo*|*infinix*|*tecno*|*nothing*|*honor*|*huawei*|*nokia*|*xperia*|*os)
+    *homedrive*|*nas*|*synology*|*qnap*|*truenas*|*esp*|*tasmota*|*wled*|*shelly*|*sonoff*|*tuya*|*plug*|*bulb*|*sensor*|*workstation*|*desktop*|*tower*|*minipc*|*ubuntu*|*fedora*|*debian*|*arch*|*linux*|*windows*|*imac*|*laptop*|*macbook*|*thinkpad*|*phone*|*mobile*|*android*|*iphone*|*ipad*|*galaxy*|*sm-*|*poco*|*redmi*|*xiaomi*|*mi-*|*vivo*|*oppo*|*cph*|*realme*|*rmx*|*oneplus*|*pixel*|*moto*|*iqoo*|*infinix*|*tecno*|*nothing*|*honor*|*huawei*|*nokia*|*xperia*|*os|tv|*tv|tv-*|*-tv|*_tv|*tv_*|*smarttv*|*television*|*webos*|*tizen*|*roku*|*firetv*|*firestick*|*chromecast*|*androidtv*|*appletv*|*mitv*|*mibox*|*bravia*|*vizio*|*hisense*|*tcl-*|*lgtv*|*lg-*|*samsung*|*playstation*|*ps4*|*ps5*|*xbox*|*nintendo*|*shield*|*sonos*|*soundbar*|*homepod*|*alexa*|*echo-*|*printer*|*epson*|*canon*|*brother*|*cctv*|*ipcam*|*hikvision*|*dahua*|*reolink*|*dvr*|*nvr*)
       case "$name_lower" in
         *router*|*gateway*|*switch*|*ap) ;;
         *) is_end_host=true ;;
       esac
       ;;
   esac
-  if [ "$vendor" = "Synology Inc." ] || [ "$vendor" = "Espressif Inc." ]; then
-    is_end_host=true
-  fi
+  case "$vendor" in
+    "Synology Inc."|"Espressif Inc."|"LG Electronics"*|"Samsung"*|"Sony"*|"Roku"*|"Vizio"*|"Hisense"*|"Nintendo"*|"Sonos"*|"Epson"*|"Canon"*|"Brother"*|"Hikvision"*|"Dahua"*|"Reolink"*)
+      is_end_host=true
+      ;;
+  esac
 
   if [ "$is_maxnet_ap" = "true" ]; then
     role="ap"
@@ -602,6 +604,9 @@ EOF
   final_role="$role"
   if [ "$is_maxnet_ap" = "true" ]; then
     final_role="ap"
+    role_cnt=3
+  elif [ "$is_end_host" = "true" ]; then
+    final_role="device"
     role_cnt=3
   elif [ -n "$prev_role" ] && [ "$prev_role" != "$role" ]; then
     if [ "$role_cnt" -lt 3 ]; then
@@ -805,11 +810,18 @@ FINAL_JSON=$(jq -n \
      ((($m | length >= 2) and (($m[1:2]) as $c2 | ($c2 == "2" or $c2 == "6" or $c2 == "a" or $c2 == "e")) and ($d.is_maxnet_ap != true) and (($d.has_web // false) != true) and (is_desktop_or_pc($d) | not) and (is_iot_dev($d) | not) and ($l | contains("router") or contains("switch") or contains("gateway") or contains("maxnet") or contains("nas") or contains("synology") or contains("printer") | not)) or
       ($l | contains("poco") or contains("motorola") or contains("moto") or contains("vivo") or contains("oppo") or contains("phone") or contains("mobile") or contains("android") or contains("iphone") or contains("ipad") or contains("galaxy") or contains("samsung") or contains("pixel") or contains("xiaomi") or contains("redmi") or startswith("mi-") or startswith("mi_") or startswith("sm-") or startswith("cph") or startswith("rmx") or contains("oneplus") or contains("realme") or contains("iqoo") or contains("infinix") or contains("tecno") or contains("itel") or contains("nothing") or contains("huawei") or contains("honor") or contains("nokia") or contains("xperia") or contains("zenfone") or contains("rog-phone") or contains("tablet") or (startswith("v2") and (length >= 4 and length <= 8)))));
 
+  def is_media_or_tv(d):
+    d as $d |
+    (($d.name // "") | ascii_downcase) as $l |
+    (($d.vendor // "") | ascii_downcase) as $v |
+    (($v | contains("lg electronics") or contains("samsung") or contains("sony") or contains("roku") or contains("vizio") or contains("hisense") or contains("nintendo") or contains("sonos") or contains("epson") or contains("canon") or contains("brother") or contains("hikvision") or contains("dahua") or contains("reolink")) or
+     ($l == "tv" or ($l | endswith("tv") or startswith("tv-") or contains("-tv") or contains("_tv") or contains("tv_") or contains("smarttv") or contains("television") or contains("webos") or contains("tizen") or contains("roku") or contains("firetv") or contains("firestick") or contains("chromecast") or contains("androidtv") or contains("appletv") or contains("mitv") or contains("mibox") or contains("bravia") or contains("vizio") or contains("hisense") or contains("tcl-") or contains("lgtv") or contains("lg-") or contains("samsung") or contains("playstation") or contains("ps4") or contains("ps5") or contains("xbox") or contains("nintendo") or contains("shield") or contains("sonos") or contains("soundbar") or contains("homepod") or contains("alexa") or contains("echo-") or contains("printer") or contains("epson") or contains("canon") or contains("brother") or contains("cctv") or contains("ipcam") or contains("hikvision") or contains("dahua") or contains("reolink") or contains("dvr") or contains("nvr"))));
+
   def is_end_device_profile(d):
     d as $d |
     (($d.name // "") | ascii_downcase) as $l |
     (($d.vendor // "") == "Synology Inc." or ($d.vendor // "") == "Espressif Inc." or ($d.vendor // "") == "Intel Corporate" or
-     ($d.device_type // "") == "nas" or is_iot_dev($d) or is_desktop_or_pc($d) or
+     ($d.device_type // "") == "nas" or is_iot_dev($d) or is_desktop_or_pc($d) or is_media_or_tv($d) or
      ($l | contains("homedrive") or contains("synology")));
 
   def is_router_dev(d):

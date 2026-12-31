@@ -12,9 +12,9 @@ on:
         required: true
         type: string
       version:
-        description: 'Semantic version (defaults to v3.7.72)'
+        description: 'Semantic version (defaults to v3.7.75)'
         required: false
-        default: 'v3.7.72'
+        default: 'v3.7.75'
         type: string
       channel:
         description: 'Release channel metadata (stable or beta)'
@@ -92,7 +92,7 @@ jobs:
           run_num = int(data.get("run_number") or 0)
           min_build = int(os.environ["MIN_BUILD"])
           build_num = max(run_num, min_build)
-          base_ver = (os.environ.get("INPUT_VERSION") or "v3.7.72").strip()
+          base_ver = (os.environ.get("INPUT_VERSION") or "v3.7.75").strip()
           if base_ver[:1] in ("v", "V"):
               base_ver = "v" + base_ver[1:]
           else:

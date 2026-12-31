@@ -58,7 +58,12 @@ if command -v flock >/dev/null 2>&1; then
             send_response < "$CACHE_FILE"
             exit 0
         fi
-        flock -w 5 9 2>/dev/null || true
+        _flk_i=0
+        while ! flock -n 9 2>/dev/null; do
+            _flk_i=$((_flk_i + 1))
+            [ "$_flk_i" -ge 5 ] && break
+            sleep 1
+        done
         if [ -s "$CACHE_FILE" ]; then
             send_response < "$CACHE_FILE"
             exit 0
@@ -154,7 +159,7 @@ R_TEMP_C=$(awk '{sum+=($1/1000); cnt++} END {if (cnt>0) printf "%.1f", sum/cnt; 
 [ -z "$R_TEMP_C" ] && R_TEMP_C=0
 
 read -r OVERLAY_TOTAL OVERLAY_USED OVERLAY_FREE OVERLAY_PCT <<EOF_OV
-$(df -m /overlay 2>/dev/null | awk 'NR>1 {gsub(/%/,"",$5); line=$2" "$3" "$4" "$5} END {if (line!="") print line; else print "0 0 0 0"}')
+$(df -Pm /overlay 2>/dev/null | awk 'NR>1 {gsub(/%/,"",$5); line=$2" "$3" "$4" "$5} END {if (line!="") print line; else print "0 0 0 0"}')
 EOF_OV
 case "$OVERLAY_TOTAL" in ''|*[!0-9]*) OVERLAY_TOTAL=0 ;; esac
 case "$OVERLAY_USED" in ''|*[!0-9]*) OVERLAY_USED=0 ;; esac
@@ -454,8 +459,9 @@ else
     MOBILE_JSON='{"connected":false,"model":"No Device","cellular":{"pci":0,"band":"--","frequency":"--","arfcn":"--","rsrp_dbm":0,"sinr_db":0,"operator":"Offline"}}'
 fi
 
-IFS='	' read -r P_CONN P_PCI P_BAND P_FREQ P_ARFCN P_RSRP P_SINR P_OP P_PA_TEMP P_CELL_IP <<EOF_MOB
-$(printf '%s' "$MOBILE_JSON" | jq -r '[(.connected // false), (.cellular.pci // 0), ((.cellular.band // "--") | tostring), (.cellular.frequency // "--"), (.cellular.arfcn // "--"), (.cellular.rsrp_dbm // 0), (.cellular.sinr_db // 0), (.cellular.operator // "Offline"), (.cellular.pa_temp_c // 0), (.cell_ip // "--")] | @tsv' 2>/dev/null)
+_US="$(printf '\037')"
+IFS="$_US" read -r P_CONN P_PCI P_BAND P_FREQ P_ARFCN P_RSRP P_SINR P_OP P_PA_TEMP P_CELL_IP <<EOF_MOB
+$(printf '%s' "$MOBILE_JSON" | jq -r '[(.connected // false), (.cellular.pci // 0), ((.cellular.band // "--") | tostring), (.cellular.frequency // "--"), (.cellular.arfcn // "--"), (.cellular.rsrp_dbm // 0), (.cellular.sinr_db // 0), (.cellular.operator // "Offline"), (.cellular.pa_temp_c // 0), (.cell_ip // "--")] | map(tostring) | join("\u001f")' 2>/dev/null)
 EOF_MOB
 [ -n "$P_CONN" ] || P_CONN=false
 case "$P_PCI" in ''|*[!0-9-]*) P_PCI=0 ;; esac
@@ -483,8 +489,8 @@ TS_STATE="Stopped"; TS_ONLINE=false; TS_IP=""; TS_HOST="MAXNET"
 if pidof tailscaled >/dev/null 2>&1; then
     TS_RAW=$(curl -s --max-time 1 --unix-socket /var/run/tailscale/tailscaled.sock http://local-tailscaled.sock/localapi/v0/status 2>/dev/null || echo "")
     if [ -n "$TS_RAW" ]; then
-        IFS='	' read -r TS_STATE TS_ONLINE TS_IP TS_HOST <<EOF_TS
-$(printf '%s' "$TS_RAW" | jq -r '[(.BackendState // "Stopped"), (.Self.Online // false), (.Self.TailscaleIPs[0] // ""), (.Self.HostName // "MAXNET")] | @tsv' 2>/dev/null)
+        IFS="$_US" read -r TS_STATE TS_ONLINE TS_IP TS_HOST <<EOF_TS
+$(printf '%s' "$TS_RAW" | jq -r '[(.BackendState // "Stopped"), (.Self.Online // false), (.Self.TailscaleIPs[0] // ""), (.Self.HostName // "MAXNET")] | map(tostring) | join("\u001f")' 2>/dev/null)
 EOF_TS
     fi
 fi
@@ -525,7 +531,7 @@ USB_STORAGE_FREE=""
 USB_STORAGE_USED=""
 USB_STORAGE_PCT=0
 
-STOR_LINE=$(df -h 2>/dev/null | awk '$6 ~ /^\/mnt\/storage\// {print; found=1; exit} $6 ~ /^\/mnt\/(storage|pendrive)/ {if (!alt) alt=$0} END {if (!found && alt) print alt}')
+STOR_LINE=$(df -Ph 2>/dev/null | awk '$6 ~ /^\/mnt\/storage\// {print; found=1; exit} $6 ~ /^\/mnt\/(storage|pendrive)/ {if (!alt) alt=$0} END {if (!found && alt) print alt}')
 if [ -n "$STOR_LINE" ]; then
     USB_STORAGE_MOUNTED=true
     read -r USB_STORAGE_DEV USB_STORAGE_TOTAL USB_STORAGE_USED USB_STORAGE_FREE USB_STORAGE_PCT USB_STORAGE_MOUNT <<EOF_STOR
@@ -698,8 +704,8 @@ WWAN_DISABLED=$(uci -q get wireless.wwan.disabled || echo "0")
 WWAN_STATUS=$(ubus -t 2 call network.interface.wwan status 2>/dev/null)
 WWAN_UP=false; WWAN_DEV=""; WWAN_IP=""; WWAN_GW=""
 if [ -n "$WWAN_STATUS" ]; then
-    IFS='	' read -r WWAN_UP WWAN_DEV WWAN_IP WWAN_GW <<EOF_WWAN
-$(printf '%s' "$WWAN_STATUS" | jq -r '[(.up // false), (.l3_device // .device // ""), (.["ipv4-address"][0].address // ""), (.route[0].nexthop // "")] | @tsv' 2>/dev/null)
+    IFS="$_US" read -r WWAN_UP WWAN_DEV WWAN_IP WWAN_GW <<EOF_WWAN
+$(printf '%s' "$WWAN_STATUS" | jq -r '[(.up // false), (.l3_device // .device // ""), (.["ipv4-address"][0].address // ""), (.route[0].nexthop // "")] | map(tostring) | join("\u001f")' 2>/dev/null)
 EOF_WWAN
 fi
 if [ "$WWAN_DISABLED" != "1" ] && [ "$WWAN_UP" = "true" ]; then
@@ -708,14 +714,14 @@ if [ "$WWAN_DISABLED" != "1" ] && [ "$WWAN_UP" = "true" ]; then
     WWAN_BSSID=$(uci -q get wireless.wwan.bssid 2>/dev/null)
     WWAN_INFO=""
     [ -n "$WWAN_DEV" ] && WWAN_INFO=$(iwinfo "$WWAN_DEV" info 2>/dev/null)
-    IFS='	' read -r IW_SSID IW_BSSID WWAN_BITRATE WWAN_SIGNAL WWAN_BAND <<EOF_IW
+    IFS="$_US" read -r IW_SSID IW_BSSID WWAN_BITRATE WWAN_SIGNAL WWAN_BAND <<EOF_IW
 $(printf '%s\n' "$WWAN_INFO" | awk '
     /ESSID:/        { if (match($0, /"[^"]*"/)) ssid = substr($0, RSTART+1, RLENGTH-2) }
     /Access Point:/ { bssid = $3 }
     /Bit Rate:/     { br = $3 " " $4 }
     /Signal:/       { sig = $2 " " $3 }
     tolower($0) ~ /2\.4/ { is24 = 1 }
-    END { printf "%s\t%s\t%s\t%s\t%s\n", ssid, bssid, br, sig, (is24 ? "2.4 GHz" : "5 GHz") }
+    END { printf "%s\037%s\037%s\037%s\037%s\n", ssid, bssid, br, sig, (is24 ? "2.4 GHz" : "5 GHz") }
 ')
 EOF_IW
     [ -z "$WWAN_SSID" ] && WWAN_SSID="$IW_SSID"

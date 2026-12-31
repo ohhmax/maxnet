@@ -44,17 +44,21 @@ PKG_LOCK_DIR="/tmp/maxnet_pkg_mgr.dir.lock"
 PKG_LIVE_LOG="/tmp/maxnet_pkg_live.log"
 PKG_LIVE_META="/tmp/maxnet_pkg_live.meta"
 
+PKG_META_OWNED=0
 set_pkg_live_meta() {
     # op pkg started_epoch
+    PKG_META_OWNED=1
     printf '%s\t%s\t%s\n' "$1" "$2" "$(date +%s)" > "${PKG_LIVE_META}.tmp.$$" 2>/dev/null && mv -f "${PKG_LIVE_META}.tmp.$$" "$PKG_LIVE_META" 2>/dev/null || rm -f "${PKG_LIVE_META}.tmp.$$"
     : > "$PKG_LIVE_LOG" 2>/dev/null || true
 }
 
 clear_pkg_live_meta() {
+    PKG_META_OWNED=0
     rm -f "$PKG_LIVE_META" "$PKG_LIVE_LOG" 2>/dev/null || true
 }
 
 release_pkg_lock() {
+    [ "${PKG_META_OWNED:-0}" -eq 1 ] && clear_pkg_live_meta
     rm -rf "$PKG_LOCK_DIR" 2>/dev/null || true
     exec 9>&- 2>/dev/null || true
 }
@@ -88,6 +92,10 @@ acquire_pkg_lock() {
                 rm -rf "$PKG_LOCK_DIR" 2>/dev/null || true
                 continue
             fi
+            if [ -z "$_old_pid" ] && [ -n "$(find "$PKG_LOCK_DIR" -maxdepth 0 -mmin +0 2>/dev/null || true)" ] && [ "$_lock_tries" -ge 10 ]; then
+                rm -rf "$PKG_LOCK_DIR" 2>/dev/null || true
+                continue
+            fi
             _lock_tries=$((_lock_tries + 1))
             if [ "$_lock_tries" -ge 60 ]; then
                 echo '{"status":"error","message":"Another package operation is already in progress. Please retry in a moment."}'
@@ -112,11 +120,17 @@ require_post_method() {
 }
 
 check_min_flash_space() {
-    local min_kb="${1:-2048}" avail_kb=0 target="/"
+    local min_kb="${1:-2048}" avail_kb=0 tmp_kb=0 target="/"
     [ -d /overlay ] && target="/overlay"
     avail_kb=$(df -Pk "$target" 2>/dev/null | awk 'NR==2{print $4+0}')
     if [ -n "$avail_kb" ] && [ "$avail_kb" -gt 0 ] && [ "$avail_kb" -lt "$min_kb" ]; then
         return 1
+    fi
+    if [ -d /tmp ]; then
+        tmp_kb=$(df -Pk /tmp 2>/dev/null | awk 'NR==2{print $4+0}')
+        if [ -n "$tmp_kb" ] && [ "$tmp_kb" -gt 0 ] && [ "$tmp_kb" -lt 8192 ]; then
+            return 1
+        fi
     fi
     return 0
 }
@@ -209,7 +223,9 @@ case "$ACTION" in
     STOR_JSON=$(collect_storage_json 2>/dev/null || echo '{"mount":"/overlay","total_kb":0,"used_kb":0,"avail_kb":0,"used_pct":0}')
     AVAIL_KB=$(printf '%s' "$STOR_JSON" | jq -r '.avail_kb // 0' 2>/dev/null || echo 0)
     if ! pkg_repo_cache_ready "$MGR"; then
+        acquire_pkg_lock
         pkg_repo_update "$MGR" >/dev/null 2>&1 || true
+        release_pkg_lock
     fi
     ALREADY=false
     DEP_COUNT=0
@@ -224,7 +240,20 @@ case "$ACTION" in
         fi
         INFO_RAW=$(apk info -- "$PKG" 2>/dev/null || true)
         INFO_META=$(printf '%s\n' "$INFO_RAW" | awk '
-            /installed size:/ { if (!got_sz) { getline; v=$1+0; u=$2; b=v; if(u=="KiB")b=int(v*1024); else if(u=="MiB")b=int(v*1048576); else if(u=="GiB")b=int(v*1073741824); sz=b; got_sz=1 } }
+            function to_bytes(v, u) {
+                v = v + 0
+                if (u == "KiB" || u == "KB") return int(v * 1024)
+                if (u == "MiB" || u == "MB") return int(v * 1048576)
+                if (u == "GiB" || u == "GB") return int(v * 1073741824)
+                return int(v)
+            }
+            /installed size:/ {
+                if (!got_sz) {
+                    sub(/^.*installed size:[[:space:]]*/, "", $0)
+                    if ($0 ~ /^[0-9]+(\.[0-9]+)?/) { sz = to_bytes($1, $2); got_sz = 1 }
+                    else if (getline > 0) { sz = to_bytes($1, $2); got_sz = 1 }
+                }
+            }
             /description:/ { if (!got_desc) { getline; desc=$0; got_desc=1 } }
             END {
                 gsub(/\r/, "", desc);
@@ -251,13 +280,31 @@ case "$ACTION" in
                     if (match(h, /-[0-9]+(\.[0-9]+|[~_]).*$/)) return substr(h, 1, RSTART-1)
                     return h
                 }
+                function to_bytes(v, u) {
+                    v = v + 0
+                    if (u == "KiB" || u == "KB") return int(v * 1024)
+                    if (u == "MiB" || u == "MB") return int(v * 1048576)
+                    if (u == "GiB" || u == "GB") return int(v * 1073741824)
+                    return int(v)
+                }
                 /installed size:/ {
                     nm = norm_name($0)
-                    getline
-                    v = $1 + 0; u = $2; b = v
-                    if (u == "KiB") b = int(v * 1024)
-                    else if (u == "MiB") b = int(v * 1048576)
-                    else if (u == "GiB") b = int(v * 1073741824)
+                    if (nm ~ /installed size:/) {
+                        sub(/installed size:.*$/, "", nm)
+                        sub(/[[:space:]]+$/, "", nm)
+                        if (match(nm, /-[0-9][0-9A-Za-z.~]*-r[0-9]+$/)) nm = substr(nm, 1, RSTART-1)
+                        else if (match(nm, /-[0-9]+(\.[0-9]+|[~_]).*$/)) nm = substr(nm, 1, RSTART-1)
+                    }
+                    rest = $0
+                    sub(/^.*installed size:[[:space:]]*/, "", rest)
+                    if (rest ~ /^[0-9]+(\.[0-9]+)?/) {
+                        n = split(rest, a, /[[:space:]]+/)
+                        b = to_bytes(a[1], a[2])
+                    } else if (getline > 0) {
+                        b = to_bytes($1, $2)
+                    } else {
+                        b = 0
+                    }
                     if (!(nm in seen) || b > seen[nm]) seen[nm] = b
                 }
                 END {
@@ -385,7 +432,7 @@ case "$ACTION" in
     if ! pkg_repo_cache_ready "$MGR"; then
         UPD_OUT=$(pkg_repo_update "$MGR" 2>&1)
         UPD_RET=$?
-        [ "$UPD_RET" -ne 0 ] && CACHE_NOTE="Repository refresh failed:\n$UPD_OUT\n"
+        [ "$UPD_RET" -ne 0 ] && CACHE_NOTE=$(printf 'Repository refresh failed:\n%s\n' "$UPD_OUT")
     fi
     if [ "$MGR" = "apk" ]; then
         [ -r /etc/apk/world ] && cp -f /etc/apk/world /tmp/maxnet_pkg_world.bak 2>/dev/null || true
@@ -405,13 +452,17 @@ case "$ACTION" in
     OUT_JSON=$(printf '%s%s' "$CACHE_NOTE" "$OUT" | jq -Rs .)
     if [ "$RET" -eq 0 ]; then
         DISC=$(discover_packages_json 2>/dev/null || echo '{"status":"ok"}')
+        [ -n "$DISC" ] || DISC='{"status":"ok"}'
         ITEM=$(printf '%s' "$DISC" | jq --arg p "$PKG" '(.integrations // []) | map(select(.package == $p or ((.packages // []) | index($p) != null))) | .[0] // null' 2>/dev/null || echo "null")
+        [ -n "$ITEM" ] || ITEM='null'
+        SUM_JSON=$(printf '%s' "$DISC" | jq '.summary // {}' 2>/dev/null || echo '{}')
+        [ -n "$SUM_JSON" ] || SUM_JSON='{}'
         jq -cn \
             --arg pkg "$PKG" \
             --arg mgr "$MGR" \
             --argjson out "$OUT_JSON" \
-            --argjson item "${ITEM:-null}" \
-            --argjson summary "$(printf '%s' "$DISC" | jq '.summary // {}' 2>/dev/null || echo '{}')" \
+            --argjson item "$ITEM" \
+            --argjson summary "$SUM_JSON" \
             '{
               status: "ok",
               pkg_manager: $mgr,
@@ -422,7 +473,7 @@ case "$ACTION" in
               summary: $summary
             }'
     else
-        jq -cn --arg mgr "$MGR" --arg pkg "$PKG" --arg output "$OUT" '{status:"error",pkg_manager:$mgr,message:("Failed to install package \u0027" + $pkg + "\u0027."),output:$output}'
+        jq -cn --arg mgr "$MGR" --arg pkg "$PKG" --argjson output "$OUT_JSON" '{status:"error",pkg_manager:$mgr,message:("Failed to install package \u0027" + $pkg + "\u0027."),output:$output}'
     fi
     exit 0
     ;;
@@ -476,7 +527,10 @@ case "$ACTION" in
                 ;;
         esac
         DISC=$(discover_packages_json 2>/dev/null || echo '{"status":"ok"}')
-        jq -cn --arg mgr "$MGR" --arg pkg "${PKG:-all}" --arg msg "Upgraded $TARGET_LABEL successfully." --argjson out "$OUT_JSON" --argjson summary "$(printf '%s' "$DISC" | jq '.summary // {}' 2>/dev/null || echo '{}')" \
+        [ -n "$DISC" ] || DISC='{"status":"ok"}'
+        SUM_JSON=$(printf '%s' "$DISC" | jq '.summary // {}' 2>/dev/null || echo '{}')
+        [ -n "$SUM_JSON" ] || SUM_JSON='{}'
+        jq -cn --arg mgr "$MGR" --arg pkg "${PKG:-all}" --arg msg "Upgraded $TARGET_LABEL successfully." --argjson out "$OUT_JSON" --argjson summary "$SUM_JSON" \
             '{status:"ok", pkg_manager:$mgr, package:$pkg, message:$msg, output:$out, summary:$summary}'
     else
         jq -cn --arg mgr "$MGR" --arg pkg "${PKG:-all}" --arg msg "Failed to upgrade $TARGET_LABEL." --argjson out "$OUT_JSON" \
@@ -561,11 +615,14 @@ Package '$PKG' is still required by another installed package."
                 ;;
         esac
         DISC=$(discover_packages_json 2>/dev/null || echo '{"status":"ok"}')
+        [ -n "$DISC" ] || DISC='{"status":"ok"}'
+        SUM_JSON=$(printf '%s' "$DISC" | jq '.summary // {}' 2>/dev/null || echo '{}')
+        [ -n "$SUM_JSON" ] || SUM_JSON='{}'
         jq -cn \
             --arg pkg "$PKG" \
             --arg mgr "$MGR" \
             --argjson out "$OUT_JSON" \
-            --argjson summary "$(printf '%s' "$DISC" | jq '.summary // {}' 2>/dev/null || echo '{}')" \
+            --argjson summary "$SUM_JSON" \
             '{
               status: "ok",
               pkg_manager: $mgr,
@@ -593,7 +650,9 @@ Package '$PKG' is still required by another installed package."
     fi
     AUTO_REFETCH=false
     if ! pkg_repo_cache_ready "$MGR"; then
+        acquire_pkg_lock
         pkg_repo_update "$MGR" >/dev/null 2>&1 && AUTO_REFETCH=true
+        release_pkg_lock
     fi
 
     RAW_TERM="${QUERY:-*}"
@@ -606,7 +665,7 @@ Package '$PKG' is still required by another installed package."
 
     if [ "$MGR" = "apk" ]; then
         # apk list returns both uninstalled and [installed] duplicate entries; deduplicate and prioritize non-i18n/non-kmod
-        RAW_TSV=$(apk list -- "$PATTERN" 2>/dev/null | awk -v q="$RAW_TERM" -v want_i18n="$WANT_I18N" '
+        RAW_TSV=$(timeout 20 apk list -- "$PATTERN" 2>/dev/null | awk -v q="$RAW_TERM" -v want_i18n="$WANT_I18N" '
         NF >= 1 {
             line = $0
             nv = $1
@@ -649,17 +708,30 @@ Package '$PKG' is still required by another installed package."
         if [ -n "$BATCH_NAMES" ]; then
             SIZE_MAP=$(apk info -s -- $BATCH_NAMES 2>/dev/null | awk '
                 function norm_name(h) {
-                    sub(/ installed size:$/, "", h)
+                    sub(/ installed size:.*$/, "", h)
                     if (match(h, /-[0-9][0-9A-Za-z.~]*-r[0-9]+$/)) return substr(h, 1, RSTART-1)
                     if (match(h, /-[0-9]+(\.[0-9]+|[~_]).*$/)) return substr(h, 1, RSTART-1)
                     return h
                 }
+                function to_bytes(v, u) {
+                    v = v + 0
+                    if (u == "KiB" || u == "KB") return int(v * 1024)
+                    if (u == "MiB" || u == "MB") return int(v * 1048576)
+                    if (u == "GiB" || u == "GB") return int(v * 1073741824)
+                    return int(v)
+                }
                 /installed size:/ {
-                    nm = norm_name($0); getline
-                    v = $1 + 0; u = $2; b = v
-                    if (u == "KiB") b = int(v * 1024)
-                    else if (u == "MiB") b = int(v * 1048576)
-                    else if (u == "GiB") b = int(v * 1073741824)
+                    nm = norm_name($0)
+                    rest = $0
+                    sub(/^.*installed size:[[:space:]]*/, "", rest)
+                    if (rest ~ /^[0-9]+(\.[0-9]+)?/) {
+                        split(rest, a, /[[:space:]]+/)
+                        b = to_bytes(a[1], a[2])
+                    } else if (getline > 0) {
+                        b = to_bytes($1, $2)
+                    } else {
+                        b = 0
+                    }
                     if (!(nm in sz) || b > sz[nm]) sz[nm] = b
                 }
                 END {

@@ -57,7 +57,7 @@ export function handleSettingsBack() {
         return;
       }
       if (window._currentAdbDeviceDetail && window._currentAdbSubView && window._currentAdbSubView !== 'controls') {
-        closeAdbDeviceDetail(true);
+        switchAdbSubView('controls', true);
         return;
       }
       if (window._currentAdbDeviceDetail) {
@@ -123,6 +123,7 @@ export function closeSettingPage(triggerHistoryBack = true) {
       if (window._currentSettingPage === 'acc-encrypted-dns' && window._ednsReturnToNetwork) {
         window._ednsReturnToNetwork = false;
         openSettingPage('acc-network', false);
+        try { history.replaceState({ tab: 'settings', page: 'acc-network' }, '', '#setting=acc-network'); } catch (e) {}
         return;
       }
       if (window._currentSettingPage === 'acc-diag-output' && typeof stopDiagExecution === 'function') {
@@ -978,6 +979,7 @@ export function initNavigationSearch() {
           }
           window._currentAdbSubView = 'controls';
           closeAdbDeviceDetail(false);
+          return;
         }
         // 2b2. If USB Tethering Device Detail View is open, return to device list!
         if (window._currentUsbWanDeviceDetail) {
@@ -1161,6 +1163,8 @@ export function initNavigationSearch() {
   window.addEventListener('load', () => {
         // Ensure base + guard history entries exist so Back never unexpectedly exits
         installBackGuard();
+        if (!localStorage.getItem('maxnet_token')) return;
+        if (window._currentSettingPage) return;
   
         if (window.location.hash.startsWith('#setting=')) {
           const rawSetting = decodeURIComponent(window.location.hash.replace('#setting=', ''));
@@ -1208,6 +1212,7 @@ export function initNavigationSearch() {
             if (topModal.id === 'dhcpHistoryModalOverlay') { closeDhcpHistoryModal(); return; }
             if (topModal.id === 'sslHelpModalOverlay') { closeSslHelpModal(); return; }
             if (topModal.id === 'factoryResetModalOverlay') { closeFactoryResetModal(); return; }
+            if (topModal.id === 'trafficSortFilterModal') { closeTrafficSortFilterModal(false); return; }
             if (topModal.id === 'betaWarningModalOverlay') { closeBetaWarningModal(); return; }
             if (topModal.id === 'firmwareFlashModalOverlay') { closeFirmwareFlashModal(); return; }
             if (topModal.id === 'ramBootModalOverlay') { closeRamBootModal(); return; }

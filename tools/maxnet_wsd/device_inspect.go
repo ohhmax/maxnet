@@ -137,32 +137,17 @@ func isNetScheduleBlockingAt(s *deviceNetSchedule, now time.Time) (shouldBlock b
 		}
 		return true, false
 	case "schedule":
-		if len(s.Days) > 0 {
-			isoDay := int(now.Weekday())
-			if isoDay == 0 {
-				isoDay = 7
-			}
-			ok := false
-			for _, d := range s.Days {
-				if d == isoDay {
-					ok = true
-					break
-				}
-			}
-			if !ok {
-				return false, false
-			}
-		}
+		wd := isoWeekday(now)
 		st, ok1 := parseHHMMMinutes(s.StartTime)
 		et, ok2 := parseHHMMMinutes(s.EndTime)
 		if !ok1 || !ok2 || st == et {
-			return true, false
+			return dayListContains(s.Days, wd), false
 		}
 		cur := now.Hour()*60 + now.Minute()
 		if st < et {
-			return cur >= st && cur < et, false
+			return dayListContains(s.Days, wd) && cur >= st && cur < et, false
 		}
-		return cur >= st || cur < et, false
+		return (cur >= st && dayListContains(s.Days, wd)) || (cur < et && dayListContains(s.Days, prevISOWeekday(wd))), false
 	default:
 		return true, false
 	}

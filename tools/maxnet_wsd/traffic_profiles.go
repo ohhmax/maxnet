@@ -340,35 +340,17 @@ func isProfileCapActiveAt(masterEnabled bool, t daypartTemplate, now time.Time) 
 }
 
 func isWindowMatch(t daypartTemplate, now time.Time) bool {
-	if t.AllDay {
-		return true
-	}
-	if len(t.Days) > 0 {
-		isoDay := int(now.Weekday())
-		if isoDay == 0 {
-			isoDay = 7
-		}
-		ok := false
-		for _, d := range t.Days {
-			if d == isoDay {
-				ok = true
-				break
-			}
-		}
-		if !ok {
-			return false
-		}
-	}
+	wd := isoWeekday(now)
 	st, ok1 := parseHHMMMinutes(t.StartTime)
 	et, ok2 := parseHHMMMinutes(t.EndTime)
-	if !ok1 || !ok2 || st == et {
-		return true
+	if t.AllDay || !ok1 || !ok2 || st == et {
+		return dayListContains(t.Days, wd)
 	}
 	cur := now.Hour()*60 + now.Minute()
 	if st < et {
-		return cur >= st && cur < et
+		return dayListContains(t.Days, wd) && cur >= st && cur < et
 	}
-	return cur >= st || cur < et
+	return (cur >= st && dayListContains(t.Days, wd)) || (cur < et && dayListContains(t.Days, prevISOWeekday(wd)))
 }
 
 func mbpsToNftRate(mbps float64) (kbytesPerSec int, burstKB int) {
@@ -550,9 +532,12 @@ func (m *daypartManager) syncTrafficProfileEnforcement(forceDelete bool) {
 		if c.DataLimitMB <= 0 {
 			continue
 		}
-		limBytes := uint64(c.DataLimitMB * 1024 * 1024)
-		if limBytes > maxQuotaLimitBytes {
+		rawBytes := c.DataLimitMB * 1024 * 1024
+		var limBytes uint64
+		if rawBytes >= float64(maxQuotaLimitBytes) {
 			limBytes = maxQuotaLimitBytes
+		} else {
+			limBytes = uint64(rawBytes)
 		}
 		q, exists := devQuotaCache[key]
 		if exists && q != nil && q.Source == "manual" {

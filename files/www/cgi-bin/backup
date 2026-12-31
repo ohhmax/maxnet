@@ -31,9 +31,23 @@ set -- \
     etc/maxnet_hardware.json \
     etc/maxnet_security.json \
     etc/maxnet_wifi_blocked_macs \
+    etc/maxnet_cloudflared.json \
+    etc/maxnet_v2ray.json \
+    etc/pppoe-server.json \
+    etc/pppoe-subscribers.json \
+    etc/maxnet_adblock.json \
+    etc/maxnet_device_blocks.json \
+    etc/maxnet_daypart.json \
+    etc/maxnet_kernel_tuning.json \
+    etc/maxnet_wifi_hotspots.json \
+    etc/maxnet_device_quotas.json \
+    etc/maxnet_device_net_sched.json \
     etc/topology_layers.json \
     etc/tailscale_funnel.json
 [ -d /etc/stubby ] && set -- "$@" etc/stubby
+[ -d /etc/cloudflared ] && set -- "$@" etc/cloudflared
+[ -d /etc/v2ray ] && set -- "$@" etc/v2ray
+[ -d /etc/ppp ] && set -- "$@" etc/ppp
 tar -czf "$ARCHIVE" -C / "$@" 2>/dev/null || true
 
 if [ ! -s "$ARCHIVE" ]; then

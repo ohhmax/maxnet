@@ -180,7 +180,7 @@ EOF_SESS
     export CURRENT_AUTH_TOKEN="$AUTH_TOKEN"
 
     # Lightweight RAM-only WebUI API trace (max 24 KB, zero flash wear, secrets redacted)
-    _api_ep="${SCRIPT_NAME:-${REQUEST_URI:-unknown}}"
+    _api_ep="${SCRIPT_NAME:-${REQUEST_URI:-$0}}"
     case "$_api_ep" in
         */status*|*/observatory*|*/home_view*) ;;
         *)

@@ -90,16 +90,20 @@ export async function installVpnSuitePkg(pkgName, btnEl) {
       const descEl = document.getElementById(pkgName === 'cloudflared' ? 'cfHubDesc' : 'v2rayHubDesc');
       if (descEl) descEl.textContent = 'Installing package...';
       try {
-        const res = await apiFetch('/cgi-bin/packages', {
+        const res = await apiFetch('/cgi-bin/packages?action=install', {
           method: 'POST',
+          timeoutMs: 240000,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'install', pkg: pkgName })
         });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const ok = data && data.status === 'ok';
-        showToast((data && data.message) || (ok ? `${pkgName} installed` : `Install failed`), ok ? 'success' : 'error');
+        const rawOut = (!ok && data && data.output) ? String(data.output).trim().split(/\r?\n/).filter(Boolean).pop() : '';
+        const errBase = (data && data.message) || (ok ? `${pkgName} installed` : 'Install failed');
+        showToast(rawOut && !errBase.includes(rawOut) ? `${errBase} (${rawOut.slice(0, 100)})` : errBase, ok ? 'success' : 'error');
         if (typeof fetchDiscoveredIntegrations === 'function') await fetchDiscoveredIntegrations(true);
-        await refreshVpnHubStates();
+        await refreshVpnHubStates(true);
       } catch (e) {
         showToast('Install error: ' + e.message, 'error');
       } finally {
@@ -329,7 +333,6 @@ export function onCfDashUrlInput(rawUrl) {
 
 export async function fetchCloudflareConfig() {
       if (S._cfPollInflight) return;
-      if (!S._cfState || !S._cfState.installed) { renderCloudflareUI(); return; }
       S._cfPollInflight = true;
       try {
         const res = await apiFetch('/cgi-bin/cloudflare?action=status');
@@ -622,7 +625,6 @@ export function renderV2rayUI() {
     }
 
 export async function fetchV2rayConfig() {
-      if (!S._v2rayState || !S._v2rayState.installed) { renderV2rayUI(); return; }
       try {
         const res = await apiFetch('/cgi-bin/v2ray?action=status');
         if (!res.ok) return;
@@ -705,9 +707,11 @@ export async function saveV2rayConfig(payload) {
           return true;
         }
         showToast((data && data.message) || 'Failed to apply V2Ray config', 'error');
+        renderV2rayUI();
         return false;
       } catch (e) {
         showToast('V2Ray API error: ' + e.message, 'error');
+        renderV2rayUI();
         return false;
       }
     }
@@ -1255,7 +1259,10 @@ export async function startV2rayCameraScan() {
         S._v2rayCamStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
         const vid = document.getElementById('v2rayCamVideo');
         const wrap = document.getElementById('v2rayCamWrap');
-        if (!vid || !wrap) return;
+        if (!vid || !wrap) {
+          stopV2rayCameraScan();
+          return;
+        }
         vid.srcObject = S._v2rayCamStream;
         wrap.style.display = 'block';
         S._v2rayCamTimer = setInterval(async () => {
@@ -1605,7 +1612,7 @@ export async function startTailscaleWebLogin() {
         const res = await apiFetch('/cgi-bin/tailscale', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'up' })
+          body: JSON.stringify({ action: 'up', force_new: true })
         });
         const data = await res.json();
         if (!res.ok || data.status !== 'ok') throw new Error(data.message || 'Tailscale could not start');
@@ -1637,6 +1644,11 @@ export async function checkTailscaleAuthUrl(token) {
           setTailscaleLoginState(true);
           showToast('Tailscale connected & running!', 'success');
           fetchTailscale();
+          return;
+        }
+        if (data.login_error) {
+          if (subEl) subEl.textContent = `${data.login_error} Click the login icon to retry.`;
+          showToast(data.login_error, 'error');
           return;
         }
         S.tailscaleLoginPollCount++;
@@ -1694,29 +1706,39 @@ export async function loginTailscaleWithKey() {
         return;
       }
       try {
-        await apiFetch('/cgi-bin/tailscale', {
+        const res = await apiFetch('/cgi-bin/tailscale', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'up', authkey: key })
         });
-        showToast("Connecting to Tailnet with Auth Key...", "info");
+        const data = await res.json().catch(() => null);
+        if (!res.ok || (data && data.status === 'error')) {
+          showToast((data && data.message) || `Failed to connect Tailscale (HTTP ${res.status})`, 'error');
+          return;
+        }
+        showToast((data && data.message) || "Connecting to Tailnet with Auth Key...", "info");
         setTimeout(fetchTailscale, 3000);
       } catch (e) {
-        console.error("loginTailscaleWithKey error", e);
+        showToast('Tailscale connect error: ' + e.message, 'error');
       }
     }
 
 export async function restartTailscale() {
       try {
-        await apiFetch('/cgi-bin/tailscale', {
+        const res = await apiFetch('/cgi-bin/tailscale', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'restart' })
         });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || (data && data.status === 'error')) {
+          showToast((data && data.message) || `Tailscale restart failed (HTTP ${res.status})`, 'error');
+          return;
+        }
         showToast("Tailscale service restarted.", "success");
         setTimeout(fetchTailscale, 2000);
       } catch (e) {
-        console.error("restartTailscale error", e);
+        showToast('Tailscale restart error: ' + e.message, 'error');
       }
     }
 
@@ -2264,12 +2286,21 @@ export async function toggleSmbService(arg) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ action: 'toggle', enable: enabled })
         });
-        const data = await res.json();
-        const isUp = !!(data && (data.running !== undefined ? data.running : data.smb_running));
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || data.status === 'error') {
+          const masterToggle = document.getElementById('smbMasterToggle');
+          if (masterToggle) masterToggle.checked = !enabled;
+          showToast((data && data.message) || `Failed to toggle SMB (HTTP ${res.status})`, 'error');
+          fetchSmbConfig();
+          return;
+        }
+        const isUp = !!(data.running !== undefined ? data.running : data.smb_running);
         showToast(data.message || (isUp ? 'Samba service running' : 'Samba service stopped'), 'success');
         fetchSmbConfig();
         if (typeof fetchData === 'function') fetchData();
       } catch (e) {
+        const masterToggle = document.getElementById('smbMasterToggle');
+        if (masterToggle) masterToggle.checked = !enabled;
         showToast('Failed to toggle SMB: ' + e.message, 'error');
       }
     }

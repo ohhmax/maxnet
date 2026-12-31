@@ -772,6 +772,7 @@ apply_wwan_uci() {
     uci set network.wwan6.proto='dhcpv6'
     uci set network.wwan6.reqaddress='try'
     uci set network.wwan6.reqprefix='auto'
+    uci set network.wwan6.iface_464xlat='0'
     uci -q delete network.repeater_bridge
     if [ "$PROTO" = "dhcp" ] && type get_node_dhcp_hostname >/dev/null 2>&1; then
         uci set "network.wwan.hostname=$(get_node_dhcp_hostname "$EFF_ROLE")"

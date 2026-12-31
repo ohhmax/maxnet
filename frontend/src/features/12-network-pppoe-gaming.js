@@ -217,8 +217,23 @@ export async function toggleUsbTethering(enabled) {
         showToast('USB Tethering disabled', 'info');
       }
       try {
-        await apiFetch('/cgi-bin/device?action=settings_tether&enabled=' + (enabled ? '1' : '0'), { method: 'POST' });
-      } catch (e) {}
+        const res = await apiFetch('/cgi-bin/device?action=settings_tether&enabled=' + (enabled ? '1' : '0'), { method: 'POST' });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || (data && data.status === 'error')) {
+          throw new Error((data && data.message) || `HTTP ${res.status}`);
+        }
+      } catch (e) {
+        const tog = document.getElementById('usbTetherToggle');
+        if (tog) tog.checked = !enabled;
+        if (enabled) {
+          if (stateEl) stateEl.textContent = 'State: Disabled • USB tethering interface usb0 brought down';
+          if (badgeEl) { badgeEl.className = 'setting-status-badge badge-disabled'; badgeEl.textContent = 'DISCONNECTED'; }
+        } else {
+          if (stateEl) stateEl.textContent = 'State: Active (usb0) • Primary upstream internet gateway over USB';
+          if (badgeEl) { badgeEl.className = 'setting-status-badge badge-active'; badgeEl.textContent = '5G SA ONLINE'; }
+        }
+        showToast('Failed to toggle USB tethering: ' + (e && e.message ? e.message : 'error'), 'error');
+      }
     }
 
 export async function toggleUsbTetherDns(enabled) {
@@ -1683,7 +1698,8 @@ export async function loadPppoeConfig() {
           const uptimeEl = document.getElementById('pppoeClientUptime');
           if (uptimeEl) {
             if (client.connected) {
-              uptimeEl.textContent = `UP (${Math.floor(client.uptime / 60)}m)`;
+              const _upNum = Number(client.uptime);
+              uptimeEl.textContent = Number.isFinite(_upNum) && _upNum >= 0 ? `UP (${Math.floor(_upNum / 60)}m)` : 'UP';
               uptimeEl.style.color = '#10b981';
             } else {
               uptimeEl.textContent = client.enabled ? 'Connecting...' : 'Offline';

@@ -15,7 +15,7 @@ ACTION=$(echo "$QUERY_STRING" | sed -n 's/^.*action=\([^&]*\).*$/\1/p')
 [ -z "$ACTION" ] && ACTION="get"
 
 case "$ACTION" in
-    get_client_pass|get_users|server_set|client_set|disconnect|add_user|update_user|del_user)
+    get_client_pass|get_users|server_set|client_set|disconnect|add_user|update_user|del_user|install_server)
         require_post_method
         ;;
 esac
@@ -621,8 +621,24 @@ if [ "$ACTION" = "install_server" ]; then
         exit 0
     fi
     if [ -x /usr/bin/apk ] || command -v apk >/dev/null 2>&1; then
-        OUT=$(timeout 120 apk add rp-pppoe-server 2>&1)
+        _lk="/tmp/maxnet_pkg_mgr.dir.lock"
+        _lk_i=0
+        while ! mkdir "$_lk" 2>/dev/null; do
+            _op=$(tr -cd '0-9' < "$_lk/pid" 2>/dev/null || true)
+            if [ -n "$_op" ] && ! kill -0 "$_op" 2>/dev/null; then rm -rf "$_lk" 2>/dev/null || true; continue; fi
+            _lk_i=$((_lk_i + 1))
+            [ "$_lk_i" -ge 30 ] && { echo '{"status":"error","message":"Another package operation is already in progress."}'; exit 0; }
+            sleep 1
+        done
+        printf '%s\n' "$$" > "$_lk/pid" 2>/dev/null || true
+        trap 'rm -rf "$_lk" 2>/dev/null || true' EXIT INT TERM HUP
+        if ! ls /var/cache/apk/APKINDEX.* /var/cache/apk/*.adb >/dev/null 2>&1; then
+            timeout 60 apk update </dev/null >/dev/null 2>&1 || true
+        fi
+        OUT=$(timeout 120 apk add rp-pppoe-server </dev/null 2>&1)
         RC=$?
+        rm -rf "$_lk" 2>/dev/null || true
+        trap - EXIT INT TERM HUP
     elif command -v opkg >/dev/null 2>&1; then
         OUT=$(timeout 120 sh -c 'opkg update >/dev/null 2>&1; opkg install rp-pppoe-server' 2>&1)
         RC=$?

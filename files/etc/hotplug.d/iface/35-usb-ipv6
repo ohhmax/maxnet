@@ -55,6 +55,54 @@ canon_v6_pfx64() {
         }'
 }
 
+flock_wait_fd9() {
+    command -v flock >/dev/null 2>&1 || return 0
+    local _i=0
+    while ! flock -n 9 2>/dev/null; do
+        _i=$((_i + 1))
+        [ "$_i" -ge 5 ] && return 1
+        sleep 1
+    done
+    return 0
+}
+
+sync_wan_usb6_464xlat() {
+    local dev="$1" act="$2" v6_dns="" cur_val="" has_v4=0 has_nat64=0
+    command -v uci >/dev/null 2>&1 || return 0
+    uci -q get network.wan_usb6 >/dev/null 2>&1 || return 0
+    cur_val=$(uci -q get network.wan_usb6.iface_464xlat 2>/dev/null || echo "")
+    if [ "$act" != "ifdown" ] && [ -n "$dev" ] && [ -d "/sys/class/net/$dev" ]; then
+        if ip -4 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet '; then
+            has_v4=1
+        elif ip -6 addr show dev "$dev" scope global 2>/dev/null | grep -q 'inet6 [23]'; then
+            v6_dns=$(get_iface_dns6 "wan_usb6")
+            if [ -n "$v6_dns" ] && command -v nslookup >/dev/null 2>&1; then
+                if timeout 3 nslookup -type=AAAA ipv4only.arpa "$v6_dns" 2>/dev/null | awk '/^Address:[[:space:]]*[0-9a-fA-F:]+$/ && !found { if (NR>2) { found=1 } } END { exit !found }'; then
+                    has_nat64=1
+                fi
+            fi
+        fi
+    fi
+    if [ "$has_v4" -eq 0 ] && [ "$has_nat64" -eq 1 ]; then
+        if [ "$cur_val" != "1" ]; then
+            uci -q set network.wan_usb6.iface_464xlat='1'
+            uci commit network 2>/dev/null || true
+            logger -t maxnet_usb6 "Enabled 464xlat on wan_usb6 (IPv6-only + DNS64 detected on $dev)"
+        fi
+        if command -v ubus >/dev/null 2>&1 && ! ubus -t 2 call network.interface.wan_usb6_4 status >/dev/null 2>&1; then
+            ubus -t 2 call network add_dynamic '{"name":"wan_usb6_4","ifname":"@wan_usb6","proto":"464xlat","tunlink":"wan_usb6","zone":"wan"}' >/dev/null 2>&1 || true
+        fi
+    else
+        if [ "$cur_val" != "0" ]; then
+            uci -q set network.wan_usb6.iface_464xlat='0'
+            uci commit network 2>/dev/null || true
+        fi
+        if command -v ubus >/dev/null 2>&1 && ubus -t 2 call network.interface.wan_usb6_4 status >/dev/null 2>&1; then
+            ubus -t 2 call network.interface.wan_usb6_4 remove >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
 sync_ipv4only_arpa_dns64() {
     local act="$1" ifc="$2" v6_dns="" want="" cur_srvs="" old_cnt=0 exact=0 changed=0 _s _alt
     command -v uci >/dev/null 2>&1 || return 0
@@ -70,7 +118,7 @@ sync_ipv4only_arpa_dns64() {
     fi
     [ -n "$v6_dns" ] && want="/ipv4only.arpa/${v6_dns}"
     (
-        flock -w 5 9 || exit 0
+        flock_wait_fd9 || exit 0
         cur_srvs=$(uci -d '
 ' -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)
         while IFS= read -r _s; do
@@ -113,8 +161,109 @@ EOF_D64_DEL
     ) 9>/tmp/maxnet_dns64_pin.lock
 }
 
+sync_wan6_relay() {
+    local act="$1" op_mode="" v6_en="" w6_dis="" st="" l3_dev="" has_pd=0 has_g6=0 need_relay=0
+    command -v uci >/dev/null 2>&1 || return 0
+    op_mode=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
+    v6_en=$(uci -q get network.globals.ipv6_enabled 2>/dev/null || echo "1")
+    w6_dis=$(uci -q get network.wan6.disabled 2>/dev/null || echo "0")
+
+    if [ "$act" != "ifdown" ] && { [ "$op_mode" = "router" ] || [ "$op_mode" = "wisp" ]; } && [ "$v6_en" != "0" ] && [ "$w6_dis" != "1" ]; then
+        if command -v ubus >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+            st=$(ubus -t 2 call network.interface.wan6 status 2>/dev/null || true)
+            if [ -n "$st" ]; then
+                if printf '%s' "$st" | jq -e '.up == true' >/dev/null 2>&1; then
+                    l3_dev=$(printf '%s' "$st" | jq -r '.l3_device // .device // empty' 2>/dev/null || true)
+                    if printf '%s' "$st" | jq -e '((.["ipv6-prefix"] // []) | length) > 0' >/dev/null 2>&1; then
+                        has_pd=1
+                    fi
+                fi
+            fi
+        fi
+        if [ -z "$l3_dev" ]; then
+            l3_dev="${DEVICE:-$(uci -q get network.wan6.device 2>/dev/null || true)}"
+            case "$l3_dev" in @*) l3_dev="" ;; esac
+        fi
+        if [ "$has_pd" -eq 0 ] && [ -n "$l3_dev" ] && [ -d "/sys/class/net/$l3_dev" ]; then
+            if ip -6 addr show dev "$l3_dev" scope global 2>/dev/null | awk '
+                /inet6 [23][0-9a-fA-F:]+/ { got=1; next }
+                got && /valid_lft/ { if ($0 !~ /preferred_lft 0sec/) { ok=1; exit } got=0 }
+                END { exit !ok }'; then
+                has_g6=1
+            fi
+        fi
+        [ "$has_pd" -eq 0 ] && [ "$has_g6" -eq 1 ] && need_relay=1
+    fi
+
+    (
+        flock_wait_fd9 || exit 0
+        local _changed=0 _lan_ndp=""
+        if [ "$need_relay" -eq 1 ]; then
+            sysctl -w "net.ipv6.conf.${l3_dev}.proxy_ndp=1" >/dev/null 2>&1 || true
+            sysctl -w "net.ipv6.conf.${l3_dev}.accept_untracked_na=1" >/dev/null 2>&1 || true
+            sysctl -w "net.ipv6.conf.br-lan.proxy_ndp=1" >/dev/null 2>&1 || true
+            sysctl -w "net.ipv6.conf.br-lan.accept_untracked_na=1" >/dev/null 2>&1 || true
+            if [ "$(uci -q get dhcp.wan6.master 2>/dev/null)" != "1" ] || \
+               [ "$(uci -q get dhcp.wan6.ra 2>/dev/null)" != "relay" ] || \
+               [ "$(uci -q get dhcp.wan6.dhcpv6 2>/dev/null)" != "relay" ] || \
+               [ "$(uci -q get dhcp.wan6.ndp 2>/dev/null)" != "relay" ] || \
+               [ "$(uci -q get dhcp.lan.ndp 2>/dev/null)" != "hybrid" ]; then
+                uci -q set dhcp.wan6=dhcp
+                uci -q set dhcp.wan6.interface='wan6'
+                uci -q set dhcp.wan6.master='1'
+                uci -q set dhcp.wan6.ra='relay'
+                uci -q set dhcp.wan6.dhcpv6='relay'
+                uci -q set dhcp.wan6.ndp='relay'
+                uci -q set dhcp.wan6.ignore='1'
+                uci -q set dhcp.lan.ndp='hybrid'
+                _changed=1
+                logger -t maxnet_wan6 "Enabled odhcpd IPv6 relay on wan6 ($l3_dev, no PD prefix)"
+            fi
+        else
+            if [ "$(uci -q get dhcp.wan6.master 2>/dev/null)" = "1" ] || \
+               [ "$(uci -q get dhcp.wan6.ra 2>/dev/null)" = "relay" ] || \
+               [ "$(uci -q get dhcp.wan6.ndp 2>/dev/null)" = "relay" ]; then
+                uci -q set dhcp.wan6=dhcp
+                uci -q set dhcp.wan6.interface='wan6'
+                uci -q delete dhcp.wan6.master 2>/dev/null || true
+                uci -q set dhcp.wan6.ra='disabled'
+                uci -q set dhcp.wan6.dhcpv6='disabled'
+                uci -q set dhcp.wan6.ndp='disabled'
+                uci -q set dhcp.wan6.ignore='1'
+                _changed=1
+                logger -t maxnet_wan6 "Disabled odhcpd IPv6 relay on wan6 (act=${act}, pd=${has_pd})"
+            fi
+            if { [ "$op_mode" = "router" ] || [ "$op_mode" = "wisp" ]; } && \
+               [ "$(uci -q get dhcp.wan_usb6.master 2>/dev/null)" != "1" ]; then
+                _lan_ndp=$(uci -q get dhcp.lan.ndp 2>/dev/null || echo "")
+                if [ "$_lan_ndp" = "hybrid" ] || [ "$_lan_ndp" = "relay" ]; then
+                    uci -q set dhcp.lan.ndp='disabled'
+                    _changed=1
+                fi
+            fi
+        fi
+        if [ "$_changed" -eq 1 ]; then
+            uci commit dhcp 2>/dev/null || true
+            if pgrep -x odhcpd >/dev/null 2>&1; then
+                /etc/init.d/odhcpd reload >/dev/null 2>&1 || /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+            else
+                /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
+            fi
+        fi
+    ) 9>/tmp/maxnet_odhcpd_sync.lock
+}
+
 case "$INTERFACE" in
-    wan6|wwan6)
+    wan6)
+        sync_ipv4only_arpa_dns64 "$ACTION" "$INTERFACE"
+        sync_wan6_relay "$ACTION"
+        if [ "$ACTION" != "ifdown" ]; then
+            # Retry briefly in case RA assigns a global /64 shortly after netifd fires ifup
+            ( sleep 4; sync_wan6_relay "$ACTION" ) </dev/null >/dev/null 2>&1 &
+        fi
+        exit 0
+        ;;
+    wwan6)
         sync_ipv4only_arpa_dns64 "$ACTION" "$INTERFACE"
         exit 0
         ;;
@@ -127,7 +276,10 @@ PFX_FILE="/tmp/maxnet_usb_v6_prefix_${DEV_KEY:-default}"
 GEN_FILE="/tmp/maxnet_usb_v6_gen_${DEV_KEY:-default}"
 
 if [ "$ACTION" = "ifdown" ]; then
-    [ "$INTERFACE" = "wan_usb6" ] && sync_ipv4only_arpa_dns64 "$ACTION" "$INTERFACE"
+    if [ "$INTERFACE" = "wan_usb6" ]; then
+        sync_ipv4only_arpa_dns64 "$ACTION" "$INTERFACE"
+        sync_wan_usb6_464xlat "$DEV" "$ACTION"
+    fi
     [ -n "$DEV_KEY" ] && rm -f "$PFX_FILE" 2>/dev/null || true
     # If no other USB interface still holds a live global IPv6 prefix, disable wan_usb6 relay cleanly
     _has_other_usb_v6=0
@@ -145,7 +297,7 @@ if [ "$ACTION" = "ifdown" ]; then
     done
     if [ "$_has_other_usb_v6" -eq 0 ]; then
         (
-            flock -w 5 9 || exit 0
+            flock_wait_fd9 || exit 0
             _op_mode=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
             _changed_dhcp=0
             if [ "$(uci -q get dhcp.wan_usb6.master 2>/dev/null)" = "1" ] || \
@@ -160,7 +312,8 @@ if [ "$ACTION" = "ifdown" ]; then
                 uci -q set dhcp.wan_usb6.ignore='1'
                 _changed_dhcp=1
             fi
-            if { [ "$_op_mode" = "router" ] || [ "$_op_mode" = "wisp" ]; }; then
+            if { [ "$_op_mode" = "router" ] || [ "$_op_mode" = "wisp" ]; } && \
+               [ "$(uci -q get dhcp.wan6.master 2>/dev/null)" != "1" ]; then
                 _lan_ndp=$(uci -q get dhcp.lan.ndp 2>/dev/null || echo "")
                 if [ "$_lan_ndp" = "hybrid" ] || [ "$_lan_ndp" = "relay" ]; then
                     uci -q set dhcp.lan.ndp='disabled'
@@ -337,7 +490,7 @@ printf '%s' "$MY_GEN" > "$GEN_FILE" 2>/dev/null || true
             esac
         fi
         (
-            flock -w 5 9 || exit 0
+            flock_wait_fd9 || exit 0
             printf '%s\n' "$CUR_PFX" > "$PFX_FILE" 2>/dev/null || true
             # Enable odhcpd relay dynamically only in router|wisp mode with IPv6 enabled on wan_usb6/usb0
             _op_mode=$(uci -q get maxnet_mesh.local.mode 2>/dev/null || echo "router")
@@ -362,6 +515,9 @@ printf '%s' "$MY_GEN" > "$GEN_FILE" 2>/dev/null || true
             fi
         ) 9>/tmp/maxnet_odhcpd_sync.lock
         ip -6 neigh flush dev br-lan nud failed 2>/dev/null || true
+    fi
+    if [ "$INTERFACE" = "wan_usb6" ] || [ "$DEV" = "usb0" ]; then
+        sync_wan_usb6_464xlat "$DEV" "$ACTION"
     fi
 ) </dev/null >/dev/null 2>&1 &
 exit 0

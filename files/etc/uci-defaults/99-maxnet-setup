@@ -183,6 +183,14 @@ if [ "$(uci -q get maxnet_mesh.local.mode || echo router)" = "router" ]; then
 	uci -q set dhcp.wan_usb6.dhcpv6="disabled"
 	uci -q set dhcp.wan_usb6.ndp="disabled"
 	uci -q set dhcp.wan_usb6.ignore="1"
+	# Keep wan6 relay disabled until 35-usb-ipv6 confirms a live non-PD global /64 on wan6
+	uci -q set dhcp.wan6=dhcp
+	uci -q set dhcp.wan6.interface="wan6"
+	uci -q delete dhcp.wan6.master 2>/dev/null || true
+	uci -q set dhcp.wan6.ra="disabled"
+	uci -q set dhcp.wan6.dhcpv6="disabled"
+	uci -q set dhcp.wan6.ndp="disabled"
+	uci -q set dhcp.wan6.ignore="1"
 fi
 uci commit dhcp
 
@@ -335,6 +343,15 @@ if ! uci get network.wan_usb6 >/dev/null 2>&1; then
 	uci set network.wan_usb6.reqaddress="try"
 	uci set network.wan_usb6.reqprefix="auto"
 	uci set network.wan_usb6.metric="20"
+	uci set network.wan_usb6.iface_464xlat="0"
+elif [ -z "$(uci -q get network.wan_usb6.iface_464xlat)" ]; then
+	uci set network.wan_usb6.iface_464xlat="0"
+fi
+if uci -q get network.wan6 >/dev/null 2>&1 && [ -z "$(uci -q get network.wan6.iface_464xlat)" ]; then
+	uci set network.wan6.iface_464xlat="0"
+fi
+if uci -q get network.wwan6 >/dev/null 2>&1 && [ "$(uci -q get network.wwan6.iface_464xlat)" != "0" ]; then
+	uci set network.wwan6.iface_464xlat="0"
 fi
 uci commit network
 
@@ -367,6 +384,32 @@ if ! uci -q get firewall.ipv6_p2p_nat >/dev/null 2>&1; then
 	uci set firewall.ipv6_p2p_nat.path="/usr/lib/maxnet/fw4_ipv6_p2p.sh"
 	uci set firewall.ipv6_p2p_nat.fw4_compatible="1"
 	uci set firewall.ipv6_p2p_nat.enabled="1"
+fi
+# Ensure Tailscale kernel TUN zone & forwardings exist on upgraded routers (idempotent)
+_ts_z=$(fw_find_zone_by_name "tailscale" 2>/dev/null || true)
+if [ -z "$_ts_z" ] && ! uci -q get firewall.tailscale >/dev/null 2>&1; then
+	uci set firewall.tailscale=zone
+	uci set firewall.tailscale.name="tailscale"
+	uci add_list firewall.tailscale.device="tailscale0"
+	uci set firewall.tailscale.input="ACCEPT"
+	uci set firewall.tailscale.output="ACCEPT"
+	uci set firewall.tailscale.forward="ACCEPT"
+	uci set firewall.tailscale.masq="1"
+fi
+if ! uci -q get firewall.ts_to_lan >/dev/null 2>&1; then
+	uci set firewall.ts_to_lan=forwarding
+	uci set firewall.ts_to_lan.src="tailscale"
+	uci set firewall.ts_to_lan.dest="lan"
+fi
+if ! uci -q get firewall.ts_to_wan >/dev/null 2>&1; then
+	uci set firewall.ts_to_wan=forwarding
+	uci set firewall.ts_to_wan.src="tailscale"
+	uci set firewall.ts_to_wan.dest="wan"
+fi
+if ! uci -q get firewall.lan_to_ts >/dev/null 2>&1; then
+	uci set firewall.lan_to_ts=forwarding
+	uci set firewall.lan_to_ts.src="lan"
+	uci set firewall.lan_to_ts.dest="tailscale"
 fi
 if [ -r /usr/lib/maxnet/net_helpers.sh ]; then
 	. /usr/lib/maxnet/net_helpers.sh

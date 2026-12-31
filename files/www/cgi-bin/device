@@ -2107,6 +2107,8 @@ PA_TEMP=$(echo "$RAW" | awk -F'mValue=' '/mName=PATHM/ {split($2,a,","); print a
 
 RAM_TOT=$(echo "$RAW" | awk '/MemTotal:/ {print int($2/1024); exit}')
 RAM_AVAIL=$(echo "$RAW" | awk '/MemAvailable:/ {print int($2/1024); exit}')
+case "$RAM_TOT" in ''|*[!0-9]*) RAM_TOT=0 ;; esac
+case "$RAM_AVAIL" in ''|*[!0-9]*) RAM_AVAIL=0 ;; esac
 RAM_USED=$(( RAM_TOT - RAM_AVAIL ))
 [ "$RAM_USED" -lt 0 ] && RAM_USED=0
 RAM_PCT=0

@@ -1493,7 +1493,7 @@ export function showTopoNodeDetail(target, isPort, e) {
 
         const ip = target.ip || router.ip || getInitialGatewayHostIp();
         const mac = target.mac || router.mac || '--';
-        const fw = cache.firmware || window._lastDataCache?.system?.version || S._lastFirmwareUpdateData?.current || 'v3.7.71';
+        const fw = cache.firmware || window._lastDataCache?.system?.version || S._lastFirmwareUpdateData?.current || 'v3.7.75';
         const uptime = router.uptime || cache.uptime || '--';
         const cpu = (router.cpu_load || cache.system_info?.cpu_usage || '1') + '%';
 
@@ -4260,25 +4260,47 @@ export function updateLiveTopologySpeeds(rxVal, txVal) {
         rtrRxTxEl.textContent = rxTxStr;
       }
 
+function _resolveTopoGwStatus(d, geoSnap) {
+      const data = d || window._lastDataCache || {};
+      const activeUplink = data.network?.uplink || data.topology_layers?.tree?.active_uplink || {};
+      const uplinkMode = String(activeUplink.mode || '').toLowerCase();
+      const uplinkConnected = activeUplink.connected === true || activeUplink.connected === 1 || activeUplink.connected === 'true' || activeUplink.up === true;
+      const isUsbWanConn = (Array.isArray(data.usb_devices) && data.usb_devices.some(u => u && u.device_type !== 'storage' && u.device_type !== 'ssd' && u.device_type !== 'pendrive' && !u.has_storage && (u.is_wan || u.has_tethering || (u.net_interface && u.net_interface.startsWith('usb'))))) || !!(data.mobile && data.mobile.connected);
+      const isBridge = uplinkMode === 'mesh_bridge' || uplinkMode === 'ap_bridge' || uplinkMode === 'bridge' || data.operation_mode === 'mesh_node' || data.operation_mode === 'ap' || data.operation_mode === 'bridge' || data.mesh?.mode === 'mesh_node' || data.mesh?.mode === 'ap' || data.mesh?.mode === 'bridge';
+      const isRep = !isBridge && (uplinkConnected ? uplinkMode === 'repeater' : !!(data.repeater?.connected || data.topology_layers?.tree?.repeater_uplink?.connected || window._repeaterConnected));
+      const isUsb = !isBridge && (uplinkConnected ? uplinkMode === 'usb_tether' : isUsbWanConn);
+      const isEth = !isBridge && uplinkConnected && !['usb_tether', 'repeater', 'disconnected'].includes(uplinkMode);
+      const hasAnyWan = isBridge || isUsb || isEth || isRep || (data.router?.wan_online === true) || (Number(data.multilink?.active_count || 0) > 0);
+      const snap = geoSnap || ((window._topoGeoSnap && ((window._topoGeoSnap.pings || []).length || window._topoGeoSnap.router_geo || (window._topoGeoSnap.countries || []).length)) ? window._topoGeoSnap : (window._settingsObsSnap || {}));
+      const pings = Array.isArray(snap?.pings) ? snap.pings : [];
+      const inetPings = pings.filter(p => p && (p.key === 'cf' || p.key === 'gg'));
+      const onlineInetPing = inetPings.find(p => p.online && Number(p.rtt_ms) >= 0) || pings.find(p => p && p.online && Number(p.rtt_ms) >= 0) || null;
+      const gwPingEntry = pings.find(p => p && p.key === 'gw');
+      const probeFinished = inetPings.some(p => p.online || Number(p.rtt_ms) >= 0) || !!(gwPingEntry && gwPingEntry.host && (gwPingEntry.online || Number(gwPingEntry.rtt_ms) >= 0));
+      const hasExplicitOffline = data.router?.wan_online === false || data.internet?.connected === false || data.internet?.online === false || activeUplink.has_internet === false;
+      const pingMs = onlineInetPing
+        ? Math.round(Number(onlineInetPing.rtt_ms))
+        : (Number(window._topoRealtimePingMs ?? data.router?.wan_ping_ms ?? data.internet?.rtt_ms ?? data.ping?.rtt_ms ?? activeUplink.rtt_ms) > 0
+          ? Math.round(Number(window._topoRealtimePingMs ?? data.router?.wan_ping_ms ?? data.internet?.rtt_ms ?? data.ping?.rtt_ms ?? activeUplink.rtt_ms))
+          : null);
+      const online = !!(hasAnyWan && !hasExplicitOffline && !(probeFinished && !onlineInetPing));
+      return { online, pingMs, hasAnyWan, onlineInetPing, snap };
+    }
+
       const gwPingEl = document.getElementById("topoGwPingText");
       const gwTitleEl = document.getElementById("topoGwTitleText");
-      const cachePing = window._topoRealtimePingMs ?? window._lastDataCache?.router?.wan_ping_ms;
       const cacheData = window._lastDataCache;
-      const cacheOnline = cacheData?.router?.wan_online
-        ?? cacheData?.network?.uplink?.connected
-        ?? cacheData?.network?.uplink?.up
-        ?? (cacheData?.multilink ? (Number(cacheData.multilink.active_count || 0) > 0 || cacheData.mobile?.connected === true) : (cacheData?.mobile?.connected));
-      if (gwTitleEl && cacheOnline !== undefined) {
-        gwTitleEl.textContent = cacheOnline ? 'Connected' : 'Disconnected';
-        gwTitleEl.style.fill = cacheOnline ? '#10b981' : '#ef4444';
-      }
-      if (gwPingEl) {
-        const pVal = Number(cachePing);
-        gwPingEl.textContent = cacheOnline === false
-          ? 'No Internet'
-          : (Number.isFinite(pVal) && pVal > 0 ? `Ping ${Math.round(pVal)} ms` : gwPingEl.textContent);
-        if (cacheOnline !== undefined) {
-          gwPingEl.style.fill = cacheOnline ? (isLightMode ? '#475569' : '#94a3b8') : '#ef4444';
+      if (cacheData && (gwTitleEl || gwPingEl)) {
+        const _gwSt = _resolveTopoGwStatus(cacheData);
+        if (gwTitleEl) {
+          gwTitleEl.textContent = _gwSt.online ? 'Connected' : 'Disconnected';
+          gwTitleEl.style.fill = _gwSt.online ? '#10b981' : (isLightMode ? '#e11d48' : '#fb7185');
+        }
+        if (gwPingEl) {
+          gwPingEl.textContent = !_gwSt.online
+            ? 'No Internet'
+            : (Number.isFinite(_gwSt.pingMs) && _gwSt.pingMs > 0 ? `Ping ${_gwSt.pingMs} ms` : (gwPingEl.textContent || 'Ping --'));
+          gwPingEl.style.fill = _gwSt.online ? (isLightMode ? '#475569' : '#94a3b8') : (isLightMode ? '#e11d48' : '#fb7185');
         }
       }
 
@@ -4695,6 +4717,9 @@ export function loadTopoGeoTrafficSnapshot(force = false) {
             pings: Array.isArray(data.pings) ? data.pings : []
           };
           window._topoGeoSnap = nextSnap;
+          const _livePing = (nextSnap.pings || []).find(p => p && (p.key === 'cf' || p.key === 'gg') && p.online && Number(p.rtt_ms) >= 0)
+            || (nextSnap.pings || []).find(p => p && p.online && Number(p.rtt_ms) >= 0);
+          if (_livePing) window._topoRealtimePingMs = Math.round(Number(_livePing.rtt_ms));
           const next = _topoGeoSig(nextSnap);
           const ov = document.getElementById('tabOverview');
           if (prev !== next && ov && ov.style.display !== 'none' && typeof buildUsbBwSvg === 'function') {
@@ -4861,21 +4886,26 @@ export function buildUsbBwSvg() {
       const _geoDbSnap = (window._topoGeoSnap && ((window._topoGeoSnap.top_devices || []).length || window._topoGeoSnap.router_geo))
         ? window._topoGeoSnap
         : (window._settingsObsSnap || {});
-      const _geoSnapEarly = (window._topoGeoSnap && (window._topoGeoSnap.router_geo || (window._topoGeoSnap.countries || []).length))
+      const _geoSnapEarly = (window._topoGeoSnap && ((window._topoGeoSnap.pings || []).length || window._topoGeoSnap.router_geo || (window._topoGeoSnap.countries || []).length))
         ? window._topoGeoSnap
         : (window._settingsObsSnap || {});
-      const _cfPingEarly = (Array.isArray(_geoSnapEarly.pings) ? _geoSnapEarly.pings : []).find(p => p.online && Number(p.rtt_ms) > 0);
+      const _pingsEarly = Array.isArray(_geoSnapEarly.pings) ? _geoSnapEarly.pings : [];
+      const _inetPingsEarly = _pingsEarly.filter(p => p && (p.key === 'cf' || p.key === 'gg'));
+      const _cfPingEarly = _inetPingsEarly.find(p => p.online && Number(p.rtt_ms) >= 0) || _pingsEarly.find(p => p && p.online && Number(p.rtt_ms) >= 0) || null;
+      const _gwPingEntryEarly = _pingsEarly.find(p => p && p.key === 'gw');
+      const _pingProbeDone = _inetPingsEarly.some(p => p.online || Number(p.rtt_ms) >= 0) || !!(_gwPingEntryEarly && _gwPingEntryEarly.host && (_gwPingEntryEarly.online || Number(_gwPingEntryEarly.rtt_ms) >= 0));
       const _gwPingMs = _cfPingEarly
         ? Math.round(Number(_cfPingEarly.rtt_ms))
-        : (Number(d.internet?.rtt_ms || d.ping?.rtt_ms || activeUplink.rtt_ms) > 0
-          ? Math.round(Number(d.internet?.rtt_ms || d.ping?.rtt_ms || activeUplink.rtt_ms))
+        : (Number(window._topoRealtimePingMs || d.router?.wan_ping_ms || d.internet?.rtt_ms || d.ping?.rtt_ms || activeUplink.rtt_ms) > 0
+          ? Math.round(Number(window._topoRealtimePingMs || d.router?.wan_ping_ms || d.internet?.rtt_ms || d.ping?.rtt_ms || activeUplink.rtt_ms))
           : null);
       const _gwInternetOk = !!(
         hasAnyWan &&
+        d.router?.wan_online !== false &&
         d.internet?.connected !== false &&
         d.internet?.online !== false &&
         activeUplink.has_internet !== false &&
-        !(Array.isArray(_geoSnapEarly.pings) && _geoSnapEarly.pings.length > 0 && !_cfPingEarly)
+        !(_pingProbeDone && !_cfPingEarly)
       );
       const _gwStatusCol = _gwInternetOk ? topoTheme.edgeEmerald : (isLight ? '#e11d48' : '#fb7185');
       const _hasLatencyPill = !!(prefs.showLatency && _cfPingEarly);
@@ -5406,6 +5436,7 @@ export function buildUsbBwSvg() {
         const wanWireCol = isRepeaterActive
           ? topoTheme.edgeCyan
           : (isUsbActiveWan && isUsb3 ? topoTheme.edgeAmber : topoTheme.edgeEmerald);
+        const rootWanTel = resolveRootWanPortTelemetry(tree, d);
         const isAnim = (prefs.animMode === 'flowing' || !prefs.animMode);
         const isGlow = (prefs.animMode === 'glow');
         _registerFocusEdge('wan-uplink', 'root');
@@ -5467,7 +5498,6 @@ export function buildUsbBwSvg() {
           liveWanIpStr = window._lastDataCache.multilink.links[0].ip;
         }
 
-        const rootWanTel = resolveRootWanPortTelemetry(tree, d);
         // Clean formatting for negotiated link speed (blank when unknown — never fake fallbacks)
         let formattedBitrate = '';
         if (repInfo.bitrate) {
